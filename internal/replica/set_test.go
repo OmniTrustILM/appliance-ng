@@ -2,6 +2,7 @@ package replica
 
 import (
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -161,3 +162,24 @@ func TestSetCommitsOnlyWhatItsCommitAllows(t *testing.T) {
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+// TestWalkFailsOnADirectoryRemovedMeanwhile fails a listing that could not read a directory, as one pruned while the
+// files are listed, rather than return it incomplete; a missing data directory holds no files.
+func TestWalkFailsOnADirectoryRemovedMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, backupFile, "backup")
+	write(t, dir, bundleFile, "{}")
+	s := NewSet(dir)
+	err := s.walk(func(rel string, _ fs.DirEntry) error {
+		if rel == backupFile {
+			return os.RemoveAll(filepath.Join(dir, "bundles"))
+		}
+		return nil
+	})
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("walk with a directory removed meanwhile: %v, want it failed", err)
+	}
+	if files, err := NewSet(filepath.Join(dir, "missing")).List(); err != nil || len(files) != 0 {
+		t.Errorf("missing data directory: %v, %v", files, err)
+	}
+}

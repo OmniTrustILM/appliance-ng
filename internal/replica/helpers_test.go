@@ -44,7 +44,9 @@ type network struct {
 	mu        sync.Mutex
 	followers map[string]*Set
 	down      map[string]bool
-	calls     []call
+	// fail is how many more replaces each follower answers with a failure, as with a full disk.
+	fail  map[string]int
+	calls []call
 }
 
 func (n *network) follower(addr string) (*Set, error) {
@@ -60,6 +62,17 @@ func (n *network) record(c call) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.calls = append(n.calls, c)
+}
+
+// failing reports whether the follower at addr answers this replace with a failure, counting it.
+func (n *network) failing(addr string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.fail[addr] == 0 {
+		return false
+	}
+	n.fail[addr]--
+	return true
 }
 
 func (n *network) setDown(addr string, down bool) {
@@ -80,6 +93,9 @@ func (n *network) Replace(_ context.Context, addr, path string, body io.Reader, 
 	s, err := n.follower(addr)
 	if err != nil {
 		return err
+	}
+	if n.failing(addr) {
+		return errors.Join(peer.ErrAnswered, errors.New("500 Internal Server Error: the file could not be written"))
 	}
 	n.record(call{method: "replace", addr: addr, path: path, keep: keep})
 	return s.Replace(path, body, keep, commitNow)
@@ -120,6 +136,7 @@ func newCluster(t *testing.T) *cluster {
 	c.net = &network{
 		followers: map[string]*Set{firstAddr: NewSet(c.first), secondAddr: NewSet(c.second)},
 		down:      map[string]bool{},
+		fail:      map[string]int{},
 	}
 	c.copier = &Copier{
 		Files: NewSet(c.leader),

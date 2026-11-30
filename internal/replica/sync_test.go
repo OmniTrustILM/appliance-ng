@@ -1,8 +1,10 @@
 package replica
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"os"
@@ -373,5 +375,61 @@ func TestOneNodeRoundOnlyReports(t *testing.T) {
 	}
 	if len(c.net.calls) != 0 {
 		t.Errorf("calls %v, want none", c.net.calls)
+	}
+}
+
+// TestAwaitRetriesAFollowerThatFails tries a follower that answers with a failure again within AwaitRetry: one that
+// recovers holds the file when Await returns, and one that keeps failing is logged and fails nothing.
+func TestAwaitRetriesAFollowerThatFails(t *testing.T) {
+	c := newCluster(t)
+	c.net.setDown(secondAddr, true)
+	c.copier.Every = time.Millisecond
+	c.copier.AwaitRetry = time.Second
+	var logs bytes.Buffer
+	c.copier.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	write(t, c.leader, backupFile, "backup")
+	c.net.fail[firstAddr] = 2
+	if err := c.copier.Await(context.Background(), filepath.Join(c.leader, backupFile)); err != nil {
+		t.Fatalf("await: %v", err)
+	}
+	if got := contents(t, c.first); !maps.Equal(got, map[string]string{backupFile: "backup"}) {
+		t.Errorf("recovered follower holds %v, want the backup", got)
+	}
+
+	write(t, c.leader, bundleFile, "{}")
+	c.net.fail[firstAddr] = 1 << 30
+	c.copier.AwaitRetry = 20 * time.Millisecond
+	if err := c.copier.Await(context.Background(), filepath.Join(c.leader, bundleFile)); err != nil {
+		t.Fatalf("await: %v", err)
+	}
+	if _, held := contents(t, c.first)[bundleFile]; held {
+		t.Error("the failing follower holds the bundle")
+	}
+	if !strings.Contains(logs.String(), "failed to store the new file") {
+		t.Errorf("no warning of the failing follower:\n%s", logs.String())
+	}
+}
+
+// TestFileChangedSinceListedIsLeftToTheNextRound skips an audit file rotated, or a file removed, after the files
+// were listed, copies the others and reports the follower behind.
+func TestFileChangedSinceListedIsLeftToTheNextRound(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	write(t, c.leader, backupFile, "backup")
+	write(t, c.leader, bundleFile, "{}")
+	local, err := c.copier.Files.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, c.leader, "audit.log", "{\"n\":9}\n")
+	if err := os.Remove(filepath.Join(c.leader, bundleFile)); err != nil {
+		t.Fatal(err)
+	}
+	behind, err := c.copier.sync(context.Background(), firstAddr, local, nil)
+	if err != nil || !behind {
+		t.Errorf("sync: behind %v, %v; want behind without an error", behind, err)
+	}
+	if got := contents(t, c.first); !maps.Equal(got, map[string]string{backupFile: "backup"}) {
+		t.Errorf("follower holds %v, want only the unchanged backup", got)
 	}
 }

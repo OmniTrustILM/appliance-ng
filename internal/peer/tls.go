@@ -67,22 +67,29 @@ func HolderIdentity(node string) string {
 
 // Leader returns the host name of the node whose manager holds the Lease, read with reader, or ErrNoLeader.
 func Leader(ctx context.Context, reader client.Reader) (string, error) {
+	_, node, err := leaderLease(ctx, reader)
+	return node, err
+}
+
+// leaderLease reads the Lease with reader and returns it with the host name of the node whose manager holds it, or
+// ErrNoLeader.
+func leaderLease(ctx context.Context, reader client.Reader) (*coordinationv1.Lease, string, error) {
 	lease := &coordinationv1.Lease{}
 	err := reader.Get(ctx, client.ObjectKey{Namespace: kube.SystemNamespace, Name: LeaseName}, lease)
 	switch {
 	case apierrors.IsNotFound(err):
-		return "", ErrNoLeader
+		return nil, "", ErrNoLeader
 	case err != nil:
-		return "", fmt.Errorf("read the leader election Lease: %w", err)
+		return nil, "", fmt.Errorf("read the leader election Lease: %w", err)
 	}
 	if lease.Spec.HolderIdentity == nil {
-		return "", ErrNoLeader
+		return nil, "", ErrNoLeader
 	}
 	node, _, found := strings.Cut(*lease.Spec.HolderIdentity, "_")
 	if !found || node == "" {
-		return "", ErrNoLeader
+		return nil, "", ErrNoLeader
 	}
-	return node, nil
+	return lease, node, nil
 }
 
 // LeaderAddress returns a function that returns the address of the leader's voting node, read with reader, the
@@ -90,24 +97,46 @@ func Leader(ctx context.Context, reader client.Reader) (string, error) {
 // asks only while it does not lead, so the Lease still naming self means no manager leads yet.
 func LeaderAddress(reader client.Reader, self string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		name, err := Leader(ctx, reader)
+		_, name, err := leaderLease(ctx, reader)
 		if err != nil {
 			return "", err
 		}
-		if name == self {
-			return "", ErrNoLeader
-		}
-		nodes, err := readVotingNodes(ctx, reader)
-		if err != nil {
-			return "", err
-		}
-		for _, n := range nodes {
-			if n.NodeName == name {
-				return n.Address.String(), nil
-			}
-		}
-		return "", fmt.Errorf("the leader's node %s is not a voting node with an address", name)
+		return leaderNodeAddress(ctx, reader, name, self)
 	}
+}
+
+// FreshLeaderAddress returns a function that returns the address of the leader's voting node as LeaderAddress does,
+// for reader the API server past the cache, and ErrNoLeader once the holder has not renewed the Lease within its
+// duration at now: a received copy commits only while its sender holds the Lease.
+func FreshLeaderAddress(reader client.Reader, self string, now func() time.Time) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		lease, name, err := leaderLease(ctx, reader)
+		if err != nil {
+			return "", err
+		}
+		if lease.Spec.RenewTime == nil || lease.Spec.LeaseDurationSeconds == nil ||
+			!now().Before(lease.Spec.RenewTime.Add(time.Duration(*lease.Spec.LeaseDurationSeconds)*time.Second)) {
+			return "", fmt.Errorf("%w: the Lease of %s expired", ErrNoLeader, name)
+		}
+		return leaderNodeAddress(ctx, reader, name, self)
+	}
+}
+
+// leaderNodeAddress returns the address of the voting node name, read with reader, or ErrNoLeader when it is self.
+func leaderNodeAddress(ctx context.Context, reader client.Reader, name, self string) (string, error) {
+	if name == self {
+		return "", ErrNoLeader
+	}
+	nodes, err := readVotingNodes(ctx, reader)
+	if err != nil {
+		return "", err
+	}
+	for _, n := range nodes {
+		if n.NodeName == name {
+			return n.Address.String(), nil
+		}
+	}
+	return "", fmt.Errorf("the leader's node %s is not a voting node with an address", name)
 }
 
 // Node is a voting node: its host name in the spec, the name of its Kubernetes node, which keys its peer Secret, and

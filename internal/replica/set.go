@@ -127,10 +127,14 @@ func (s *Set) Clean() error {
 	})
 }
 
-// walk calls fn with every regular file of the trees of the copied files; a missing data directory has none.
+// walk calls fn with every regular file of the trees of the copied files; a missing data directory has none. A
+// directory that cannot be read, such as one removed meanwhile, fails the walk, which would otherwise be incomplete.
 func (s *Set) walk(fn func(rel string, d fs.DirEntry) error) error {
-	err := filepath.WalkDir(s.dir, func(name string, d fs.DirEntry, err error) error {
+	return filepath.WalkDir(s.dir, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if name == s.dir && errors.Is(err, fs.ErrNotExist) {
+				return fs.SkipDir
+			}
 			return err
 		}
 		rel, err := s.Path(name)
@@ -144,10 +148,6 @@ func (s *Set) walk(fn func(rel string, d fs.DirEntry) error) error {
 		}
 		return fn(rel, d)
 	})
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
 }
 
 // enter returns nil for a directory to walk, the data directory and the trees of the backups and bundles, and

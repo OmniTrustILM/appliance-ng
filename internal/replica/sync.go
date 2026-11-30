@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +20,14 @@ import (
 // entries reach the followers within it.
 const Every = 5 * time.Second
 
+// AwaitRetry is how long Await keeps retrying a follower that answers with a failure, such as a full disk.
+const AwaitRetry = time.Minute
+
 // ErrFenced stops a copy or a removal of a manager that does not hold a fresh lease.
 var ErrFenced = errors.New("this manager no longer leads; the copy is left to the new leader")
+
+// errChanged leaves a file that changed since it was listed, as an audit file rotated meanwhile, to the next round.
+var errChanged = errors.New("the file changed since it was listed")
 
 // Peer reaches the copies of the other voting nodes' managers, each by its node's address.
 type Peer interface {
@@ -44,8 +52,10 @@ type Copier struct {
 	// Report records, by host name, whether each follower's copies are behind.
 	Report func(ctx context.Context, behind map[string]bool) error
 	Log    *slog.Logger
-	// Every is how often Run compares; zero is Every.
+	// Every is how often Run compares, and how often Await retries a follower; zero is Every.
 	Every time.Duration
+	// AwaitRetry is how long Await retries a follower that answers with a failure; zero is AwaitRetry.
+	AwaitRetry time.Duration
 
 	mu sync.Mutex
 	// locks keeps one copy at a time per follower address.
@@ -57,11 +67,7 @@ type Copier struct {
 
 // Run copies to every follower every Every until ctx ends.
 func (c *Copier) Run(ctx context.Context) error {
-	every := c.Every
-	if every == 0 {
-		every = Every
-	}
-	ticker := time.NewTicker(every)
+	ticker := time.NewTicker(c.every())
 	defer ticker.Stop()
 	c.held, c.reported = nil, nil
 	for {
@@ -132,6 +138,14 @@ func (c *Copier) syncAll(ctx context.Context, followers []peer.Node, behind map[
 	return true
 }
 
+// every is how often Run compares.
+func (c *Copier) every() time.Duration {
+	if c.Every == 0 {
+		return Every
+	}
+	return c.Every
+}
+
 // removedSince returns the paths this leader held at its last round and no longer holds in local, and remembers
 // local for the next round.
 func (c *Copier) removedSince(local []peer.File) []string {
@@ -167,10 +181,9 @@ func (c *Copier) sync(ctx context.Context, addr string, local []peer.File, remov
 	if err != nil {
 		return true, err
 	}
-	for _, f := range local {
-		if err := c.copy(ctx, addr, f, remote); err != nil {
-			return true, err
-		}
+	late, err := c.copyFiles(ctx, addr, local, remote)
+	if err != nil {
+		return true, err
 	}
 	for _, path := range removed {
 		if _, held := remote[path]; !held {
@@ -183,7 +196,24 @@ func (c *Copier) sync(ctx context.Context, addr string, local []peer.File, remov
 			return false, fmt.Errorf("remove %s from the peer at %s: %w", path, addr, err)
 		}
 	}
-	return false, nil
+	return late, nil
+}
+
+// copyFiles sends files to the follower at addr as copy does. A file that changed since it was listed is left to the
+// next round; behind reports it.
+func (c *Copier) copyFiles(ctx context.Context, addr string, files []peer.File, remote map[string]peer.File) (behind bool, err error) {
+	for _, f := range files {
+		err := c.copy(ctx, addr, f, remote)
+		if errors.Is(err, errChanged) {
+			c.Log.Debug("a file changed while it was copied; the next round copies it", "path", f.Path)
+			behind = true
+			continue
+		}
+		if err != nil {
+			return true, err
+		}
+	}
+	return behind, nil
 }
 
 // Await copies the file at name on this node, or every copied file under the directory name, to every voting node
@@ -218,42 +248,77 @@ func (c *Copier) Await(ctx context.Context, name string) error {
 	return errors.Join(errs...)
 }
 
-// copyAll copies files to the follower n; only a fenced copy fails, a follower that does not answer is logged.
+// copyAll copies files to the follower n; only a fenced copy fails. A follower that does not answer is logged; one
+// that answers with a failure is tried again every Every for AwaitRetry, then logged and left behind for Run.
 func (c *Copier) copyAll(ctx context.Context, n peer.Node, files []peer.File) error {
-	addr := n.Address.String()
+	retry := c.AwaitRetry
+	if retry == 0 {
+		retry = AwaitRetry
+	}
+	until := time.Now().Add(retry)
+	for {
+		err := c.copyOnce(ctx, n.Address.String(), files)
+		switch {
+		case err == nil || errors.Is(err, ErrFenced):
+			return err
+		case !errors.Is(err, peer.ErrAnswered):
+			c.Log.Warn("a voting node does not hold the new file yet; it is caught up once it answers", "node", n.HostName,
+				"error", err)
+			return nil
+		case !time.Now().Before(until) || sleep(ctx, c.every()) != nil:
+			c.Log.Warn("a voting node failed to store the new file; its copies stay behind until one succeeds",
+				"node", n.HostName, "error", err)
+			return nil
+		}
+	}
+}
+
+// copyOnce copies files to the follower at addr once.
+func (c *Copier) copyOnce(ctx context.Context, addr string, files []peer.File) error {
 	defer c.lock(addr)()
 	remote, err := c.remote(ctx, addr)
-	for i := 0; err == nil && i < len(files); i++ {
-		err = c.copy(ctx, addr, files[i], remote)
-	}
-	if errors.Is(err, ErrFenced) {
+	if err != nil {
 		return err
 	}
-	if err != nil {
-		c.Log.Warn("a voting node does not hold the new file yet; it is caught up once it answers", "node", n.HostName,
-			"error", err)
+	_, err = c.copyFiles(ctx, addr, files, remote)
+	return err
+}
+
+// sleep waits for d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
 	}
-	return nil
 }
 
 // copy sends f to the follower at addr unless remote shows it holds it: from the end of its copy for an append-only
 // file whose copy is a prefix of f, else whole, keeping the follower's copy aside when it holds entries this leader
-// lacks.
+// lacks. The file is opened once, compared and sent from that descriptor; errChanged leaves it when it is no longer
+// the file listed.
 func (c *Copier) copy(ctx context.Context, addr string, f peer.File, remote map[string]peer.File) error {
 	r, held := remote[f.Path]
 	if held && r.Size == f.Size && r.SHA256 == f.SHA256 {
 		return nil
 	}
-	offset, keep := c.mode(f, r, held)
-	if keep {
-		c.Log.Warn("a voting node's audit file holds entries the leader lacks; it is kept aside on that node", "peer", addr,
-			"path", f.Path)
-	}
 	file, err := c.Files.open(f.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s is gone", errChanged, f.Path)
+	}
 	if err != nil {
 		return fmt.Errorf("open %s: %w", f.Path, err)
 	}
 	defer func() { _ = file.Close() }()
+	if !unchanged(file, f) {
+		return fmt.Errorf("%w: %s", errChanged, f.Path)
+	}
+	offset, keep := c.mode(file, f, r, held)
+	if keep {
+		c.Log.Warn("a voting node's audit file holds entries the leader lacks; it is kept aside on that node", "peer", addr,
+			"path", f.Path)
+	}
 	body := io.NewSectionReader(file, offset, f.Size-offset)
 	if err := c.fence(); err != nil {
 		return err
@@ -269,13 +334,30 @@ func (c *Copier) copy(ctx context.Context, addr string, f peer.File, remote map[
 	return nil
 }
 
-// mode returns where to send f from given r, the follower's copy if held: the end of r when f extends it, else 0, and
-// whether the follower must keep r aside, an append-only copy that diverged.
-func (c *Copier) mode(f, r peer.File, held bool) (offset int64, keep bool) {
+// unchanged reports whether file, opened as f.Path, is still the file f listed: as long, or for an append-only file at
+// least as long and starting with what was listed.
+func unchanged(file *os.File, f peer.File) bool {
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	if k, _ := kindOf(f.Path); k != appendOnly {
+		return info.Size() == f.Size
+	}
+	if info.Size() < f.Size {
+		return false
+	}
+	sum, err := hashPrefix(io.NewSectionReader(file, 0, f.Size), f.Size)
+	return err == nil && sum == f.SHA256
+}
+
+// mode returns where to send f, open as file, from given r, the follower's copy if held: the end of r when f extends
+// it, else 0, and whether the follower must keep r aside, an append-only copy that diverged.
+func (c *Copier) mode(file io.ReaderAt, f, r peer.File, held bool) (offset int64, keep bool) {
 	if !held {
 		return 0, false
 	}
-	if c.extends(f, r) {
+	if extends(file, f, r) {
 		return r.Size, false
 	}
 	k, _ := kindOf(f.Path)
@@ -301,12 +383,12 @@ func (c *Copier) diverged(r peer.File) bool {
 	return true
 }
 
-// extends reports whether f is append-only and r, the follower's copy, is a shorter prefix of it.
-func (c *Copier) extends(f, r peer.File) bool {
+// extends reports whether f, open as file, is append-only and r, the follower's copy, is a shorter prefix of it.
+func extends(file io.ReaderAt, f, r peer.File) bool {
 	if k, _ := kindOf(f.Path); k != appendOnly || r.Size >= f.Size {
 		return false
 	}
-	sum, err := c.Files.prefixSum(f.Path, r.Size)
+	sum, err := hashPrefix(io.NewSectionReader(file, 0, r.Size), r.Size)
 	return err == nil && sum == r.SHA256
 }
 

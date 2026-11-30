@@ -324,7 +324,7 @@ func addConsole(mgr crmanager.Manager, log *slog.Logger, addrs listeners, handle
 		API: handler, Leading: lease.Leading, Leader: leader, Forward: peer.NewForwarder(log, id).Forward,
 		Recheck: manager.RetryPeriod, Log: log,
 	}
-	copies := peer.Files(log, files, lease.Leading, lease.Following, leader)
+	copies := peer.Files(log, files, lease.Leading, lease.Following, leader, peer.FreshLeaderAddress(mgr.GetAPIReader(), node, time.Now))
 	peerMux := http.NewServeMux()
 	peerMux.Handle(peer.FilesPath, copies)
 	peerMux.Handle(peer.FilesPath+"/", copies)

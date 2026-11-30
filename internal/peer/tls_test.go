@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
@@ -165,6 +167,35 @@ func TestVotingNodes(t *testing.T) {
 	})
 	if nodes, err := VotingNodes(context.Background(), renamed, a); err != nil || len(nodes) != 1 || nodes[0].NodeName != "talos-x1" {
 		t.Errorf("voting nodes %v, %v", nodes, err)
+	}
+}
+
+// TestFreshLeaderAddress names the leader only while its Lease was renewed within its duration.
+func TestFreshLeaderAddress(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		renewed  *metav1.MicroTime
+		duration *int32
+		ok       bool
+	}{
+		"renewed":       {renewed: ptr.To(metav1.NewMicroTime(now.Add(-5 * time.Second))), duration: ptr.To[int32](15), ok: true},
+		"expired":       {renewed: ptr.To(metav1.NewMicroTime(now.Add(-16 * time.Second))), duration: ptr.To[int32](15)},
+		"never renewed": {duration: ptr.To[int32](15)},
+		"no duration":   {renewed: ptr.To(metav1.NewMicroTime(now))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := lease(HolderIdentity(followerNode))
+			l.Spec.RenewTime, l.Spec.LeaseDurationSeconds = tc.renewed, tc.duration
+			r := fakeReader(t, append(kubeNodes(), clusterAppliance(), l)...)
+			addr, err := FreshLeaderAddress(r, leaderNode, func() time.Time { return now })(ctx)
+			if tc.ok && (err != nil || addr != followerIP) || !tc.ok && !errors.Is(err, ErrNoLeader) {
+				t.Errorf("address %q, %v; want accepted %v", addr, err, tc.ok)
+			}
+		})
+	}
+	if _, err := FreshLeaderAddress(fakeReader(t), leaderNode, time.Now)(ctx); !errors.Is(err, ErrNoLeader) {
+		t.Errorf("without a Lease: %v", err)
 	}
 }
 

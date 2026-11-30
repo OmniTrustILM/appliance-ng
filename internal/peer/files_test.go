@@ -93,7 +93,7 @@ func (m *memStore) Remove(path string, commit Commit) error {
 func fileServer(t *testing.T, ca *testCA, store FileStore, leading func() bool, leaderAddr string, timeout time.Duration) int {
 	t.Helper()
 	leader := func(context.Context) (string, error) { return leaderAddr, nil }
-	return fileServerOn(t, ca, Files(quiet, store, leading, followUnless(leading), leader), timeout)
+	return fileServerOn(t, ca, Files(quiet, store, leading, followUnless(leading), leader, leader), timeout)
 }
 
 // followUnless runs a commit unless leading reports that this manager leads, as the lease does.
@@ -238,7 +238,8 @@ func TestFilesOnlyFromLeader(t *testing.T) {
 	}
 
 	store := &memStore{files: map[string][]byte{}}
-	h := Files(quiet, store, never, followUnless(never), func(context.Context) (string, error) { return "192.0.2.1", nil })
+	leader := func(context.Context) (string, error) { return "192.0.2.1", nil }
+	h := Files(quiet, store, never, followUnless(never), leader, leader)
 	for _, r := range []*http.Request{
 		httptest.NewRequest(http.MethodPut, FilesPath+"/backups/x?offset=-1", bytes.NewReader(nil)),
 		httptest.NewRequest(http.MethodPost, FilesPath, nil),
@@ -261,23 +262,32 @@ func TestFilesOnlyFromLeader(t *testing.T) {
 }
 
 // TestFilesRefuseACopyOnceTheLeadChanged checks the sender again right before a copy commits: a copy received while
-// this manager took the lead, or while another manager became the leader, changes nothing.
+// this manager took the lead, while another manager became the leader, or once the sender's Lease expired while the
+// cache still names it, changes nothing.
 func TestFilesRefuseACopyOnceTheLeadChanged(t *testing.T) {
 	ca := newCA(t)
-	var leads atomic.Bool
+	var leads, expired atomic.Bool
 	var leaderAddr atomic.Value
 	leaderAddr.Store("127.0.0.1")
 	store := &memStore{files: map[string][]byte{"backups/x": []byte("kept")}}
 	leading := leads.Load
 	leader := func(context.Context) (string, error) { return leaderAddr.Load().(string), nil }
-	c := fileClient(t, ca, fileServerOn(t, ca, Files(quiet, store, leading, followUnless(leading), leader), 0))
+	fresh := func(ctx context.Context) (string, error) {
+		if expired.Load() {
+			return "", ErrNoLeader
+		}
+		return leader(ctx)
+	}
+	c := fileClient(t, ca, fileServerOn(t, ca, Files(quiet, store, leading, followUnless(leading), leader, fresh), 0))
 	ctx := context.Background()
 
 	for name, flip := range map[string]func(){
 		"this manager leads":    func() { leads.Store(true) },
 		"another manager leads": func() { leaderAddr.Store("10.0.1.13") },
+		"the Lease expired":     func() { expired.Store(true) },
 	} {
 		leads.Store(false)
+		expired.Store(false)
 		leaderAddr.Store("127.0.0.1")
 		store.received = flip
 		if err := c.Replace(ctx, "127.0.0.1", "backups/x", strings.NewReader("old"), 3, false); err == nil || !strings.Contains(err.Error(), "403") {

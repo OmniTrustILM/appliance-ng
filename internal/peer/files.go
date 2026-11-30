@@ -29,6 +29,8 @@ var (
 	ErrPath = errors.New("the path is not one of the copied files")
 	// ErrOffset refuses an append at an offset where the file does not end.
 	ErrOffset = errors.New("the file does not end at the offset")
+	// ErrAnswered marks the failure a peer answered with, as opposed to a peer that could not be reached.
+	ErrAnswered = errors.New("the peer answered with a failure")
 	// ErrNotFollower refuses a copy on a manager that leads, or from a peer that is not the leader.
 	ErrNotFollower = errors.New("only the leader copies files to a follower")
 )
@@ -56,8 +58,9 @@ type FileStore interface {
 // Files returns the handler of FilesPath, which lists, writes and removes the files in store, only while this
 // manager does not lead and only for the leader, whose address leader returns. A copy takes as long as it keeps
 // sending, in place of the server's timeouts. following runs the commit of each change unless this manager leads,
-// keeping it from taking the lead meanwhile; the sender is checked again right before.
-func Files(log *slog.Logger, store FileStore, leading func() bool, following func(func() error) error, leader func(context.Context) (string, error)) http.Handler {
+// keeping it from taking the lead meanwhile; right before, the sender is checked again against freshLeader, which
+// reads the Lease past the cache and refuses one that expired.
+func Files(log *slog.Logger, store FileStore, leading func() bool, following func(func() error) error, leader, freshLeader func(context.Context) (string, error)) http.Handler {
 	return console.StreamDeadlines(stallTimeout, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if leading() || !fromLeader(r, leader) {
 			http.Error(w, ErrNotFollower.Error(), http.StatusForbidden)
@@ -65,7 +68,7 @@ func Files(log *slog.Logger, store FileStore, leading func() bool, following fun
 		}
 		commit := func(apply func() error) error {
 			return following(func() error {
-				if !fromLeader(r, leader) {
+				if !fromLeader(r, freshLeader) {
 					return ErrNotFollower
 				}
 				return apply()
@@ -228,7 +231,8 @@ func (c *FileClient) do(ctx context.Context, method, addr, path string, body io.
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		_ = resp.Body.Close()
-		err := fmt.Errorf("%s %s on the peer at %s: %s: %s", method, u.Path, addr, resp.Status, strings.TrimSpace(string(msg)))
+		err := fmt.Errorf("%w: %s %s on the peer at %s: %s: %s", ErrAnswered, method, u.Path, addr, resp.Status,
+			strings.TrimSpace(string(msg)))
 		switch resp.StatusCode {
 		case http.StatusBadRequest:
 			err = errors.Join(ErrPath, err)
