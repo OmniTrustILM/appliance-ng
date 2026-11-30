@@ -176,12 +176,20 @@ func (l *Log) Write(e Entry) error {
 }
 
 // follow reopens the current file when the leader's copy replaced it while this manager followed, and takes its
-// size, which the leader's copies append to.
+// size, which the leader's copies append to. A file that grew past this manager ends a torn last line first, as
+// opening it does.
 func (l *Log) follow() error {
 	info, err := os.Stat(l.path(0))
 	if err == nil {
 		if open, err := l.file.Stat(); err == nil && os.SameFile(info, open) {
-			l.size = info.Size()
+			if info.Size() == l.size {
+				return nil
+			}
+			size, err := endLine(l.file)
+			if err != nil {
+				return err
+			}
+			l.size, l.torn = size, false
 			return nil
 		}
 	}

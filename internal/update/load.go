@@ -555,6 +555,8 @@ func (l *Loader) pruneDirs(kind string, keep []string) {
 		if slices.Contains(keep, t) {
 			continue
 		}
+		// The metadata goes first, so that a removal cut off never leaves a directory that looks complete.
+		_ = os.Remove(filepath.Join(l.deps.Dir, kind, t, bundle.MetadataFile))
 		if err := os.RemoveAll(filepath.Join(l.deps.Dir, kind, t)); err != nil {
 			l.deps.Log.Warn("could not remove a pruned bundle", "kind", kind, "bundle", t)
 		}

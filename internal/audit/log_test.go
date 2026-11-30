@@ -566,6 +566,36 @@ func TestWriteFollowsLeadersCopy(t *testing.T) {
 	}
 }
 
+// TestWriteAfterATornCopiedLine starts a line of its own after a copy that appended a torn line to the open file.
+func TestWriteAfterATornCopiedLine(t *testing.T) {
+	l, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	if err := l.Write(entry(1)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(l.path(0), os.O_WRONLY|os.O_APPEND, fileMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(`{"action":"to`)); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if err := l.Write(entry(2)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := l.Tail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Entry{entry(2), entry(1)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("entries %v, want the torn line skipped and both entries kept", got)
+	}
+}
+
 func TestIsFile(t *testing.T) {
 	for name, want := range map[string]bool{
 		"audit.log": true, "audit.log.1": true, "audit.log.9": true, "audit.log.10": false, "audit.log.0": false,

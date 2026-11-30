@@ -433,3 +433,46 @@ func TestFileChangedSinceListedIsLeftToTheNextRound(t *testing.T) {
 		t.Errorf("follower holds %v, want only the unchanged backup", got)
 	}
 }
+
+// TestBundleMetadataCopiedLast sends a bundle's metadata after the other files of its directory, in Await and in a
+// round, leaves it with a file that changed meanwhile, and removes it first.
+func TestBundleMetadataCopiedLast(t *testing.T) {
+	const dir = "bundles/platform/1.1.0-amd64/"
+	files := []string{dir + "bundle.json", dir + "ilm-operator.yaml", dir + "manager.yaml", dir + "notes.md"}
+	c := newCluster(t)
+	for _, f := range files {
+		write(t, c.leader, f, f)
+	}
+	c.net.setDown(secondAddr, true)
+	if err := c.copier.Await(context.Background(), filepath.Join(c.leader, dir)); err != nil {
+		t.Fatal(err)
+	}
+	c.net.setDown(secondAddr, false)
+	var sent []string
+	for _, call := range c.net.calls {
+		if call.addr == firstAddr {
+			sent = append(sent, call.path)
+		}
+	}
+	if want := append(slices.Clone(files[1:]), files[0]); !slices.Equal(sent, want) {
+		t.Errorf("sent %v, want the metadata last %v", sent, want)
+	}
+
+	local, err := c.copier.Files.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, c.leader, files[2], "changed")
+	behind, err := c.copier.sync(context.Background(), secondAddr, local, nil)
+	if err != nil || !behind {
+		t.Errorf("sync: behind %v, %v; want behind", behind, err)
+	}
+	if got := contents(t, c.second); len(got) != 2 || got[files[0]] != "" || got[files[2]] != "" {
+		t.Errorf("second follower holds %v, want the unchanged files without the metadata", got)
+	}
+
+	c.copier.held = map[string]bool{files[0]: true, files[1]: true, files[2]: true, files[3]: true}
+	if removed := c.copier.removedSince(nil); len(removed) != 4 || removed[0] != files[0] {
+		t.Errorf("removed %v, want the metadata first", removed)
+	}
+}

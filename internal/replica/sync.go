@@ -1,6 +1,7 @@
 package replica
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -160,6 +163,8 @@ func (c *Copier) removedSince(local []peer.File) []string {
 		}
 	}
 	c.held = held
+	// A bundle's metadata goes first, so that a removal cut off never leaves a directory that looks complete.
+	slices.SortFunc(removed, func(a, b string) int { return cmp.Compare(listKey(b), listKey(a)) })
 	return removed
 }
 
@@ -200,13 +205,18 @@ func (c *Copier) sync(ctx context.Context, addr string, local []peer.File, remov
 }
 
 // copyFiles sends files to the follower at addr as copy does. A file that changed since it was listed is left to the
-// next round; behind reports it.
+// next round, with the metadata of its bundle, which List puts after it; behind reports it.
 func (c *Copier) copyFiles(ctx context.Context, addr string, files []peer.File, remote map[string]peer.File) (behind bool, err error) {
+	skipped := map[string]bool{}
 	for _, f := range files {
+		if bundleMarker(f.Path) && skipped[path.Dir(f.Path)] {
+			behind = true
+			continue
+		}
 		err := c.copy(ctx, addr, f, remote)
 		if errors.Is(err, errChanged) {
 			c.Log.Debug("a file changed while it was copied; the next round copies it", "path", f.Path)
-			behind = true
+			behind, skipped[path.Dir(f.Path)] = true, true
 			continue
 		}
 		if err != nil {

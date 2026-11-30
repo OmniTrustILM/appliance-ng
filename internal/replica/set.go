@@ -20,6 +20,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
+	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 )
 
@@ -100,7 +101,8 @@ func (s *Set) Path(name string) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
-// List returns the copied files, ordered by path.
+// List returns the copied files, ordered by path but for the metadata of each bundle, which marks the bundle complete
+// and comes after the other files of its directory, so that it is copied last.
 func (s *Set) List() ([]peer.File, error) {
 	var files []peer.File
 	err := s.walk(func(rel string, _ fs.DirEntry) error {
@@ -114,7 +116,21 @@ func (s *Set) List() ([]peer.File, error) {
 		files = append(files, f)
 		return err
 	})
+	slices.SortStableFunc(files, func(a, b peer.File) int { return strings.Compare(listKey(a.Path), listKey(b.Path)) })
 	return files, err
+}
+
+// bundleMarker reports whether rel is the metadata of a bundle, which a bundle directory is complete with.
+func bundleMarker(rel string) bool {
+	return strings.HasPrefix(rel, bundlesDir+"/") && path.Base(rel) == bundle.MetadataFile
+}
+
+// listKey orders rel in List: its path, with a bundle's metadata after every other name of its directory.
+func listKey(rel string) string {
+	if bundleMarker(rel) {
+		return path.Dir(rel) + "/\xff"
+	}
+	return rel
 }
 
 // Clean removes the copies a restart cut off while they were received.
