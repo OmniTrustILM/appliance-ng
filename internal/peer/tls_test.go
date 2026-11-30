@@ -199,6 +199,26 @@ func TestFreshLeaderAddress(t *testing.T) {
 	}
 }
 
+// stalledReader is a reader whose every read waits until its context ends.
+type stalledReader struct{ client.Reader }
+
+func (stalledReader) Get(ctx context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestFreshLeaderAddressBoundsItsReads fails, rather than waits, when the API server does not answer.
+func TestFreshLeaderAddressBoundsItsReads(t *testing.T) {
+	before := leaseReadTimeout
+	leaseReadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { leaseReadTimeout = before })
+	start := time.Now()
+	_, err := FreshLeaderAddress(stalledReader{}, leaderNode, time.Now)(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+		t.Errorf("read of a stalled API server: %v after %v, want it failed in time", err, time.Since(start))
+	}
+}
+
 func TestLeader(t *testing.T) {
 	ctx := context.Background()
 	reader := fakeReader(t, append(kubeNodes(), clusterAppliance(), lease(HolderIdentity(followerNode)))...)

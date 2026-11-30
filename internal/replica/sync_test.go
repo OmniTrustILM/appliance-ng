@@ -476,3 +476,21 @@ func TestBundleMetadataCopiedLast(t *testing.T) {
 		t.Errorf("removed %v, want the metadata first", removed)
 	}
 }
+
+// TestSyncStaysBehindWhenARemovalFails keeps a follower behind for a file left to the next round when a removal
+// after it fails.
+func TestSyncStaysBehindWhenARemovalFails(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	write(t, c.first, backupFile, "old backup")
+	local, err := c.copier.Files.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, c.leader, "audit.log", "{\"n\":9}\n")
+	c.fenced = true
+	behind, err := c.copier.sync(context.Background(), firstAddr, local, []string{backupFile})
+	if !errors.Is(err, ErrFenced) || !behind {
+		t.Errorf("sync: behind %v, %v; want behind and fenced", behind, err)
+	}
+}

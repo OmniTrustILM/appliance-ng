@@ -105,11 +105,17 @@ func LeaderAddress(reader client.Reader, self string) func(context.Context) (str
 	}
 }
 
+// leaseReadTimeout bounds the reads of FreshLeaderAddress.
+var leaseReadTimeout = verifyTimeout
+
 // FreshLeaderAddress returns a function that returns the address of the leader's voting node as LeaderAddress does,
 // for reader the API server past the cache, and ErrNoLeader once the holder has not renewed the Lease within its
 // duration at now: a received copy commits only while its sender holds the Lease.
 func FreshLeaderAddress(reader client.Reader, self string, now func() time.Time) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
+		// A commit waits for the reads while the lead cannot be taken, so a stalled read fails the commit instead.
+		ctx, cancel := context.WithTimeout(ctx, leaseReadTimeout)
+		defer cancel()
 		lease, name, err := leaderLease(ctx, reader)
 		if err != nil {
 			return "", err

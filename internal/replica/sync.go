@@ -195,10 +195,10 @@ func (c *Copier) sync(ctx context.Context, addr string, local []peer.File, remov
 			continue
 		}
 		if err := c.fence(); err != nil {
-			return false, err
+			return late, err
 		}
 		if err := c.Peer.Remove(ctx, addr, path); err != nil {
-			return false, fmt.Errorf("remove %s from the peer at %s: %w", path, addr, err)
+			return late, fmt.Errorf("remove %s from the peer at %s: %w", path, addr, err)
 		}
 	}
 	return late, nil
