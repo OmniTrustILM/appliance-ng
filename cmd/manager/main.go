@@ -226,9 +226,8 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if err != nil {
 		return err
 	}
-	id := peer.NewIdentity(log, mgr.GetAPIReader(), os.Getenv(kube.NodeNameEnv))
-	files := replica.NewSet(data)
-	copier, err := addCopier(mgr, log, lease, id, files)
+	peers := peering{id: peer.NewIdentity(log, mgr.GetAPIReader(), os.Getenv(kube.NodeNameEnv)), files: replica.NewSet(data)}
+	copier, err := addCopier(mgr, log, lease, peers)
 	if err != nil {
 		return err
 	}
@@ -269,7 +268,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		UpdatesDir: filepath.Join(data, updatesDir),
 		Platform:   ops.jobs,
 	})
-	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, id, files); err != nil {
+	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, peers); err != nil {
 		return err
 	}
 	return mgr.Start(ctx)
@@ -297,9 +296,16 @@ func newManager(cfg *rest.Config, scheme *runtime.Scheme, lease *manager.Lease) 
 	return mgr, nil
 }
 
+// peering is what the managers reach each other with: the node's peer identity and the copied files.
+type peering struct {
+	id    *peer.Identity
+	files *replica.Set
+}
+
 // addCopier adds to mgr the copies of the files on the leader to the other voting nodes, reached with the peer
 // identity id, after removing the copies a restart cut off on this node.
-func addCopier(mgr crmanager.Manager, log *slog.Logger, lease *manager.Lease, id *peer.Identity, files *replica.Set) (*replica.Copier, error) {
+func addCopier(mgr crmanager.Manager, log *slog.Logger, lease *manager.Lease, peers peering) (*replica.Copier, error) {
+	id, files := peers.id, peers.files
 	if err := files.Clean(); err != nil {
 		log.Warn("could not remove the copies a restart cut off", "error", err)
 	}
@@ -317,7 +323,8 @@ func addCopier(mgr crmanager.Manager, log *slog.Logger, lease *manager.Lease, id
 // it to the leader elsewhere, the peer listener, which serves it to the other managers while this one leads and
 // receives the leader's copies of files while it follows, and the refresh of their certificates. The leader and the
 // voting nodes are read from the cache.
-func addConsole(mgr crmanager.Manager, log *slog.Logger, addrs listeners, handler http.Handler, cert *console.Certificate, lease *manager.Lease, id *peer.Identity, files *replica.Set) error {
+func addConsole(mgr crmanager.Manager, log *slog.Logger, addrs listeners, handler http.Handler, cert *console.Certificate, lease *manager.Lease, peers peering) error {
+	id, files := peers.id, peers.files
 	node, cache := os.Getenv(kube.NodeNameEnv), mgr.GetCache()
 	leader := peer.LeaderAddress(cache, node)
 	router := &peer.Router{

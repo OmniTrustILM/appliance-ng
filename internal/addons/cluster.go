@@ -20,11 +20,14 @@ const (
 	unreachableSeconds = 60
 )
 
+// certManager names cert-manager's namespace and the Deployments of its parts.
+const certManager = "cert-manager"
+
 // singleReplica are the Deployments of the add-ons that run one replica and are not on ILM's request path.
 var singleReplica = []struct{ namespace, name string }{
-	{"cert-manager", "cert-manager"},
-	{"cert-manager", "cert-manager-cainjector"},
-	{"cert-manager", "cert-manager-webhook"},
+	{certManager, certManager},
+	{certManager, certManager + "-cainjector"},
+	{certManager, certManager + "-webhook"},
 	{"rabbitmq-system", "rabbitmq-cluster-operator"},
 	{"rabbitmq-system", "messaging-topology-operator"},
 	{"keycloak", "keycloak-operator"},
