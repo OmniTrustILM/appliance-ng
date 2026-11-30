@@ -13,6 +13,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -71,6 +73,16 @@ func Open(dir string) (*Log, error) {
 		return nil, err
 	}
 	return l, nil
+}
+
+// IsFile reports whether name is the name of an audit file, the current one or a rotated one.
+func IsFile(name string) bool {
+	if name == FileName {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(name, FileName+".")
+	index, err := strconv.Atoi(suffix)
+	return ok && err == nil && index > 0 && index < MaxFiles && strconv.Itoa(index) == suffix
 }
 
 func (l *Log) path(index int) string {
@@ -138,6 +150,9 @@ func (l *Log) Write(e Entry) error {
 	if l.file == nil {
 		return errors.New("the audit log is closed")
 	}
+	if err := l.follow(); err != nil {
+		return err
+	}
 	// A failed rotation keeps the current file open, so the entry is still written and the next write retries.
 	if l.size > 0 && l.size+int64(len(line)) > l.maxBytes {
 		if err := l.rotate(); err != nil && l.file == nil {
@@ -158,6 +173,29 @@ func (l *Log) Write(e Entry) error {
 		return fmt.Errorf("sync the audit file: %w", err)
 	}
 	return nil
+}
+
+// follow reopens the current file when the leader's copy replaced it while this manager followed, and takes its
+// size, which the leader's copies append to. A file that grew past this manager ends a torn last line first, as
+// opening it does.
+func (l *Log) follow() error {
+	info, err := os.Stat(l.path(0))
+	if err == nil {
+		if open, err := l.file.Stat(); err == nil && os.SameFile(info, open) {
+			if info.Size() == l.size {
+				return nil
+			}
+			size, err := endLine(l.file)
+			if err != nil {
+				return err
+			}
+			l.size, l.torn = size, false
+			return nil
+		}
+	}
+	_ = l.file.Close()
+	l.file = nil
+	return l.openFile()
 }
 
 // rotate shifts every file one suffix up, dropping the oldest, and starts an empty current file. Whatever fails, it

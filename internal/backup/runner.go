@@ -131,6 +131,12 @@ type AuditWriter interface {
 	Write(e audit.Entry) error
 }
 
+// Replicas copies a new file to the other voting nodes.
+type Replicas interface {
+	// Await returns once every voting node that answers holds the file at name.
+	Await(ctx context.Context, name string) error
+}
+
 // RunnerDeps is what the Runner needs.
 type RunnerDeps struct {
 	// Client writes the Appliance status.
@@ -152,7 +158,9 @@ type RunnerDeps struct {
 	Targets target.Deps
 	// CBOMStore is the host:port of the CBOM repository's store on the appliance; empty is its Service's cluster IP.
 	CBOMStore string
-	Log       *slog.Logger
+	// Replicas copies each local backup to the other voting nodes before it is reported done; nil copies nothing.
+	Replicas Replicas
+	Log      *slog.Logger
 }
 
 type localFile interface {
@@ -529,6 +537,7 @@ func (r *Runner) execute(ctx context.Context, a *v1alpha1.Appliance, recipient a
 		return v1alpha1.BackupRecord{}, fmt.Errorf("%w while writing the %s: %s", ErrFailed, stage, failure)
 	}
 	r.deps.Log.Info("backup written", "reason", reason, "name", rec.Name, "sizeBytes", rec.SizeBytes, "database", rec.Database)
+	r.awaitCopies(ctx, rec.Name, o.pin != "")
 
 	results := r.copyToTargets(ctx, a, rec, targets)
 	var failed []string
@@ -555,6 +564,24 @@ func (r *Runner) execute(ctx context.Context, a *v1alpha1.Appliance, recipient a
 		return rec, fmt.Errorf("%w while copying to the targets: %s", ErrFailed, strings.Join(failed, ", "))
 	}
 	return rec, nil
+}
+
+// awaitCopies waits until the voting nodes that answer hold the local backup name, and its pin when pinned, which keeps
+// the way back of an update on any of them. A node that does not answer is caught up later and fails nothing.
+func (r *Runner) awaitCopies(ctx context.Context, name string, pinned bool) {
+	if r.deps.Replicas == nil {
+		return
+	}
+	names := []string{name}
+	if pinned {
+		names = append(names, name+pinSuffix)
+	}
+	for _, n := range names {
+		if err := r.deps.Replicas.Await(ctx, filepath.Join(r.deps.Dir, n)); err != nil {
+			r.deps.Log.Warn("could not copy the backup to the other voting nodes", "name", n, "error", err)
+			return
+		}
+	}
 }
 
 // startTime is the second the backup is named after: now, or the next second when a backup of this second exists,

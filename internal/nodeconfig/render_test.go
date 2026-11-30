@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"maps"
 	"math/big"
 	"net/netip"
 	"slices"
@@ -17,9 +18,11 @@ import (
 	coreconfig "github.com/siderolabs/talos/pkg/machinery/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
+	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
 	"github.com/siderolabs/talos/pkg/machinery/config/container"
 	"github.com/siderolabs/talos/pkg/machinery/config/encoder"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/cri"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/security"
@@ -384,7 +387,7 @@ func TestNoMirrorsWithoutZot(t *testing.T) {
 }
 
 func TestRegistryMirrorOfAHostWithAPort(t *testing.T) {
-	docs := nodeconfig.RegistryMirrors(nil, []string{"ghcr.io", "localhost:5005"})
+	docs := nodeconfig.RegistryMirrors(nil, []string{"ghcr.io", "localhost:5005"}, nil)
 	mirrors := map[string]*cri.RegistryMirrorConfigV1Alpha1{}
 	for _, doc := range docs {
 		if m, ok := doc.(*cri.RegistryMirrorConfigV1Alpha1); ok {
@@ -406,5 +409,124 @@ func TestRegistryMirrorOfAHostWithAPort(t *testing.T) {
 		if ep.EndpointOverridePath == nil || !*ep.EndpointOverridePath {
 			t.Errorf("%s: overridePath is not set", host)
 		}
+	}
+}
+
+// TestWorkerMirrorsListVotingNodes sends a worker's pulls to the zot of every voting node in turn, trusting the CA
+// for each of them.
+func TestWorkerMirrorsListVotingNodes(t *testing.T) {
+	voting := []netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr("10.0.1.12")}
+	docs := nodeconfig.RegistryMirrors([]byte("ca"), []string{"ghcr.io", "localhost:5005"}, voting)
+	mirrors := map[string][]string{}
+	tls := map[string]string{}
+	for _, doc := range docs {
+		switch d := doc.(type) {
+		case *cri.RegistryMirrorConfigV1Alpha1:
+			for _, ep := range d.RegistryEndpoints {
+				if ep.EndpointOverridePath == nil || !*ep.EndpointOverridePath {
+					t.Errorf("%s: overridePath is not set on %s", d.Name(), ep.EndpointURL.String())
+				}
+				mirrors[d.Name()] = append(mirrors[d.Name()], ep.EndpointURL.String())
+			}
+		case *cri.RegistryTLSConfigV1Alpha1:
+			tls[d.Name()] = d.TLSCA
+		}
+	}
+	for host, want := range map[string][]string{
+		"ghcr.io":        {"https://10.0.1.11:5443/v2/ghcr.io", "https://10.0.1.12:5443/v2/ghcr.io"},
+		"localhost:5005": {"https://10.0.1.11:5443/v2/localhost_5005", "https://10.0.1.12:5443/v2/localhost_5005"},
+	} {
+		if !slices.Equal(mirrors[host], want) {
+			t.Errorf("%s: endpoints %v, want %v", host, mirrors[host], want)
+		}
+	}
+	want := map[string]string{"10.0.1.11:5443": "ca", "10.0.1.12:5443": "ca"}
+	if !maps.Equal(tls, want) {
+		t.Errorf("TLS configs %v, want %v", tls, want)
+	}
+}
+
+// timings returns the kubelet's status update frequency and the controller manager's grace period in docs.
+func timings(docs []config.Document) (frequency any, grace []string) {
+	for _, doc := range docs {
+		switch d := doc.(type) {
+		case *k8s.KubeletConfigV1Alpha1:
+			frequency = d.KubeletConfig.Object["nodeStatusUpdateFrequency"]
+		case *k8s.KubeControllerManagerConfigV1Alpha1:
+			grace = d.PodArgs.ToMap()["node-monitor-grace-period"]
+		}
+	}
+	return frequency, grace
+}
+
+// TestNodeDetectionTimings: the patch sets the kubelet's status update frequency on every node and the controller
+// manager's grace period on a voting node, keeping the rest of their documents; the first node's generated
+// configuration holds both.
+func TestNodeDetectionTimings(t *testing.T) {
+	const kubeletImage, managerImage = "ghcr.io/siderolabs/kubelet:v1.35.0", "registry.k8s.io/kube-controller-manager:v1.35.0"
+	for name, tc := range map[string]struct {
+		voting bool
+		grace  []string
+	}{
+		"voting": {true, []string{"16s"}},
+		"worker": {false, nil},
+	} {
+		kubelet := k8s.NewKubeletConfigV1Alpha1()
+		kubelet.KubeletImage = kubeletImage
+		manager := k8s.NewKubeControllerManagerConfigV1Alpha1()
+		manager.PodImage = managerImage
+		running := []config.Document{kubelet, manager}
+
+		patch := nodeconfig.NodeDetectionPatch(running, tc.voting)
+		p, err := configpatcher.LoadPatch(patch)
+		if err != nil {
+			t.Fatalf("%s: load patch: %v", name, err)
+		}
+		cfg, err := container.New(running...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := configpatcher.Apply(configpatcher.WithConfig(cfg), []configpatcher.Patch{p})
+		if err != nil {
+			t.Fatalf("%s: apply patch: %v", name, err)
+		}
+		patched, err := out.Config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if frequency, grace := timings(patched.Documents()); frequency != "4s" || !slices.Equal(grace, tc.grace) {
+			t.Errorf("%s: status update frequency %v, grace period %v; want 4s and %v", name, frequency, grace, tc.grace)
+		}
+		for _, doc := range patched.Documents() {
+			if c, ok := doc.(interface{ Image() string }); ok && c.Image() != kubeletImage && c.Image() != managerImage {
+				t.Errorf("%s: the patch changed the image of %s to %q", name, doc.Kind(), c.Image())
+			}
+		}
+		if again := nodeconfig.NodeDetectionPatch(patched.Documents(), tc.voting); again != nil {
+			t.Errorf("%s: patch %q for documents that hold the timings", name, again)
+		}
+	}
+
+	if frequency, grace := timings(generated(t).Documents()); frequency != "4s" || !slices.Equal(grace, []string{"16s"}) {
+		t.Errorf("generated: status update frequency %v, grace period %v; want 4s and 16s", frequency, grace)
+	}
+	if patch := nodeconfig.NodeDetectionPatch(nil, true); patch != nil {
+		t.Errorf("patch %q for a node without the documents", patch)
+	}
+}
+
+// TestRenderWorkerMirrorsVotingNodes: a worker's mirrors send its pulls to the voting nodes' zot.
+func TestRenderWorkerMirrorsVotingNodes(t *testing.T) {
+	voting := []netip.Addr{netip.MustParseAddr("192.0.2.11")}
+	docs := render(t, appliance(), nodeconfig.Node{IP: nodeIP, Link: runningLink(),
+		Registry: &nodeconfig.Registry{CA: []byte("ca"), Upstreams: []string{"ghcr.io"}, Voting: voting}})
+	var names []string
+	for _, doc := range docs {
+		if tls, ok := doc.(*cri.RegistryTLSConfigV1Alpha1); ok {
+			names = append(names, tls.Name())
+		}
+	}
+	if want := []string{"192.0.2.11:5443"}; !slices.Equal(names, want) {
+		t.Errorf("mirror TLS for %v, want the voting node's zot %v", names, want)
 	}
 }

@@ -381,3 +381,96 @@ func TestHeldTalosNodeRefusesChangesWhenLeaseLost(t *testing.T) {
 		t.Errorf("a stale leader's read: %v, %d reads", err, fake.versions)
 	}
 }
+
+// recordingTalosCluster is a Talos cluster whose nodes are fake and which counts the changes that reach it.
+type recordingTalosCluster struct {
+	talos.Cluster
+	node            *recordingNode
+	removed, resets int
+}
+
+func (c *recordingTalosCluster) Local() talos.Node      { return c.node }
+func (c *recordingTalosCluster) Node(string) talos.Node { return c.node }
+func (c *recordingTalosCluster) RemoveEtcdMember(context.Context, uint64) error {
+	c.removed++
+	return nil
+}
+func (c *recordingTalosCluster) Reset(context.Context, string) error { c.resets++; return nil }
+
+// TestHeldTalosClusterRefusesChangesWhenLeaseLost: the nodes of a cluster a leader acquired, and the cluster's own
+// changes, are refused once the lease is lost.
+func TestHeldTalosClusterRefusesChangesWhenLeaseLost(t *testing.T) {
+	ctx := context.Background()
+	lease, _, clock, _ := heldLease(t)
+	fake := &recordingTalosCluster{node: &recordingNode{}}
+	cluster, err := lease.Cluster(func(context.Context) (talos.Cluster, error) { return fake, nil })(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.Node("node-b").PatchConfig(ctx, nil); err != nil || fake.node.patches != 1 {
+		t.Fatalf("the leader's patch: %v, %d patches", err, fake.node.patches)
+	}
+	if err := cluster.Reset(ctx, "node-b"); err != nil || fake.resets != 1 {
+		t.Fatalf("the leader's reset: %v", err)
+	}
+
+	clock.advance(30 * time.Second)
+	for name, change := range map[string]func() error{
+		"patch":       func() error { return cluster.Node("node-b").PatchConfig(ctx, nil) },
+		"local patch": func() error { return cluster.Local().PatchConfig(ctx, nil) },
+		"reset":       func() error { return cluster.Reset(ctx, "node-b") },
+		"etcd member": func() error { return cluster.RemoveEtcdMember(ctx, 1) },
+	} {
+		if err := change(); !errors.Is(err, ErrNotLeader) {
+			t.Errorf("a stale leader's %s: %v, want %v", name, err, ErrNotLeader)
+		}
+	}
+	if fake.node.patches != 1 || fake.resets != 1 || fake.removed != 0 {
+		t.Errorf("Talos got %d patches, %d resets, %d removals; want the leader's only", fake.node.patches, fake.resets, fake.removed)
+	}
+	if _, err := lease.Cluster(func(context.Context) (talos.Cluster, error) { return fake, nil })(ctx); !errors.Is(err, ErrNotLeader) {
+		t.Errorf("a stale leader reaches the cluster: %v", err)
+	}
+}
+
+// TestTakingTheLeadWaitsForACommit keeps a manager from taking the lead while a copy received from the leader
+// commits, and refuses every commit once it leads.
+func TestTakingTheLeadWaitsForACommit(t *testing.T) {
+	ctx := context.Background()
+	lock := &memoryLock{identity: peer.HolderIdentity("node-a")}
+	clock := &testClock{now: time.Now()}
+	lease := newLease(lock, clock.Now, nil)
+	committing, release := make(chan struct{}), make(chan struct{})
+	committed := make(chan error, 1)
+	go func() {
+		committed <- lease.Following(func() error {
+			close(committing)
+			<-release
+			return nil
+		})
+	}()
+	<-committing
+	took := make(chan error, 1)
+	go func() { took <- lease.Create(ctx, resourcelock.LeaderElectionRecord{HolderIdentity: lock.identity}) }()
+	select {
+	case <-took:
+		t.Fatal("took the lead while a copy commits")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if lease.Leading() {
+		t.Error("leads while a copy commits")
+	}
+	close(release)
+	if err := <-committed; err != nil {
+		t.Errorf("commit: %v", err)
+	}
+	if err := <-took; err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Following(func() error {
+		t.Error("a copy committed on the leader")
+		return nil
+	}); !errors.Is(err, peer.ErrNotFollower) {
+		t.Errorf("commit on the leader: %v, want %v", err, peer.ErrNotFollower)
+	}
+}

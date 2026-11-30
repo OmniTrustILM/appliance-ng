@@ -45,7 +45,7 @@ func loadSteps(t *testing.T) []kube.Step {
 }
 
 func TestOrderSteps(t *testing.T) {
-	want := []string{"cilium", "storage", "cert-manager", "cnpg", "rabbitmq", "keycloak", "traefik", "ilm-operator", "registry"}
+	want := []string{"cilium", "coredns", "storage", "cert-manager", "cnpg", "rabbitmq", "keycloak", "traefik", "ilm-operator", "registry"}
 	var got []string
 	for _, step := range loadSteps(t) {
 		got = append(got, step.Name)
@@ -388,17 +388,100 @@ func TestTraefikRedirectsHTTPWithTheLowestPriority(t *testing.T) {
 
 const zotImage = "ghcr.io/project-zot/zot-minimal:v2.1.23"
 
-// zotPod returns the zot Deployment's pod spec.
+// zotPod returns the zot DaemonSet's pod spec.
 func zotPod(t *testing.T) map[string]any {
 	t.Helper()
 	for _, doc := range docs(t, "zot.yaml") {
-		if doc["kind"] != "Deployment" {
+		if doc["kind"] != "DaemonSet" {
 			continue
 		}
 		return doc["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
 	}
-	t.Fatal("zot.yaml has no Deployment")
+	t.Fatal("zot.yaml has no DaemonSet")
 	return nil
+}
+
+// daemonSet returns the DaemonSet name of the add-on file, failing when the file holds a Deployment of that name.
+func daemonSet(t *testing.T, file, name string) *appsv1.DaemonSet {
+	t.Helper()
+	var found *appsv1.DaemonSet
+	for _, doc := range docs(t, file) {
+		if doc["metadata"].(map[string]any)["name"] != name {
+			continue
+		}
+		switch doc["kind"] {
+		case "Deployment":
+			t.Errorf("%s has a Deployment %s", file, name)
+		case "DaemonSet":
+			data, err := yaml.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = &appsv1.DaemonSet{}
+			if err := yaml.Unmarshal(data, found); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if found == nil {
+		t.Fatalf("%s has no DaemonSet %s", file, name)
+	}
+	return found
+}
+
+// TestZotAndTraefikAreDaemonSets runs zot and Traefik on every voting node, replaced one node at a time, and waits
+// for their rollout.
+func TestZotAndTraefikAreDaemonSets(t *testing.T) {
+	waits := map[string]kube.WaitFor{}
+	for _, step := range loadSteps(t) {
+		for _, w := range step.Wait {
+			waits[w.Namespace+"/"+w.Name] = w
+		}
+	}
+	for _, c := range []struct{ file, namespace, name string }{
+		{"zot.yaml", kube.SystemNamespace, "zot"},
+		{"traefik.yaml", "traefik", "traefik"},
+	} {
+		ds := daemonSet(t, c.file, c.name)
+		pod := ds.Spec.Template.Spec
+		if len(pod.NodeSelector) != 1 || pod.NodeSelector["node-role.kubernetes.io/control-plane"] != "" {
+			t.Errorf("%s: node selector %v, want the voting nodes", c.name, pod.NodeSelector)
+		}
+		if u := ds.Spec.UpdateStrategy; u.Type != appsv1.RollingUpdateDaemonSetStrategyType || u.RollingUpdate == nil ||
+			u.RollingUpdate.MaxUnavailable == nil || u.RollingUpdate.MaxUnavailable.IntValue() != 1 ||
+			(u.RollingUpdate.MaxSurge != nil && u.RollingUpdate.MaxSurge.IntValue() != 0) {
+			t.Errorf("%s: update strategy %+v, want one node at a time without a second pod", c.name, u)
+		}
+		if w := waits[c.namespace+"/"+c.name]; w.Kind != "DaemonSet" || w.For != "Rollout" {
+			t.Errorf("%s: wait %+v, want its DaemonSet rollout", c.name, w)
+		}
+	}
+	ports := map[int32]int32{}
+	for _, p := range daemonSet(t, "traefik.yaml", "traefik").Spec.Template.Spec.Containers[0].Ports {
+		ports[p.HostPort] = p.ContainerPort
+	}
+	if ports[80] == 0 || ports[443] == 0 {
+		t.Errorf("Traefik host ports %v, want 80 and 443 on every voting node", ports)
+	}
+}
+
+// TestZotOnlyOnVotingNodes serves the registry from the voting nodes only, on the node address for the other nodes as
+// well as on the loopback address for the node itself.
+func TestZotOnlyOnVotingNodes(t *testing.T) {
+	pod := zotPod(t)
+	if fmt.Sprint(pod["nodeSelector"]) != "map[node-role.kubernetes.io/control-plane:]" {
+		t.Errorf("zot node selector %v, want the voting nodes", pod["nodeSelector"])
+	}
+	if _, ok := pod["tolerations"]; ok {
+		t.Errorf("zot tolerates %v; a worker would run it too", pod["tolerations"])
+	}
+	if address := zotConfig(t).HTTP.Address; address != "0.0.0.0" {
+		t.Errorf("zot listens on %q, want every address of the node, its loopback and node address", address)
+	}
+	cert := zotCertificate(t)
+	if ips, _ := cert["ipAddresses"].([]any); fmt.Sprint(ips) != "[127.0.0.1]" {
+		t.Errorf("zot-tls IP addresses %v, want the loopback address, to which the manager adds the voting nodes'", ips)
+	}
 }
 
 func TestZotAddonPinned(t *testing.T) {
@@ -494,58 +577,77 @@ func checkStorage(t *testing.T, dedupe *bool, delay string, policies []retention
 	}
 }
 
-func TestZotConfigReadAnonymousPushAuth(t *testing.T) {
-	var raw string
-	var cert map[string]any
+// zotConfigFile is zot's configuration.
+type zotConfigFile struct {
+	Storage struct {
+		RootDirectory string `json:"rootDirectory"`
+		GC            bool   `json:"gc"`
+		Dedupe        *bool  `json:"dedupe"`
+		Retention     struct {
+			Delay    string            `json:"delay"`
+			Policies []retentionPolicy `json:"policies"`
+		} `json:"retention"`
+	} `json:"storage"`
+	HTTP struct {
+		Address string   `json:"address"`
+		Port    string   `json:"port"`
+		Compat  []string `json:"compat"`
+		TLS     struct {
+			Cert string `json:"cert"`
+			Key  string `json:"key"`
+		} `json:"tls"`
+		Auth struct {
+			Htpasswd struct {
+				Path string `json:"path"`
+			} `json:"htpasswd"`
+		} `json:"auth"`
+		AccessControl struct {
+			Repositories map[string]struct {
+				AnonymousPolicy []string `json:"anonymousPolicy"`
+				Policies        []struct {
+					Users   []string `json:"users"`
+					Actions []string `json:"actions"`
+				} `json:"policies"`
+			} `json:"repositories"`
+		} `json:"accessControl"`
+	} `json:"http"`
+	Extensions map[string]any `json:"extensions"`
+}
+
+// zotDoc returns the spec of the object of kind named name in zot.yaml, or its data for a ConfigMap.
+func zotDoc(t *testing.T, kind, name string) map[string]any {
+	t.Helper()
 	for _, doc := range docs(t, "zot.yaml") {
-		switch {
-		case doc["kind"] == "ConfigMap" && doc["metadata"].(map[string]any)["name"] == "zot-config":
-			raw = doc["data"].(map[string]any)["config.json"].(string)
-		case doc["kind"] == "Certificate" && doc["metadata"].(map[string]any)["name"] == "zot-tls":
-			cert = doc["spec"].(map[string]any)
+		if doc["kind"] != kind || doc["metadata"].(map[string]any)["name"] != name {
+			continue
 		}
+		if kind == "ConfigMap" {
+			return doc["data"].(map[string]any)
+		}
+		return doc["spec"].(map[string]any)
 	}
-	var config struct {
-		Storage struct {
-			RootDirectory string `json:"rootDirectory"`
-			GC            bool   `json:"gc"`
-			Dedupe        *bool  `json:"dedupe"`
-			Retention     struct {
-				Delay    string            `json:"delay"`
-				Policies []retentionPolicy `json:"policies"`
-			} `json:"retention"`
-		} `json:"storage"`
-		HTTP struct {
-			Address string   `json:"address"`
-			Port    string   `json:"port"`
-			Compat  []string `json:"compat"`
-			TLS     struct {
-				Cert string `json:"cert"`
-				Key  string `json:"key"`
-			} `json:"tls"`
-			Auth struct {
-				Htpasswd struct {
-					Path string `json:"path"`
-				} `json:"htpasswd"`
-			} `json:"auth"`
-			AccessControl struct {
-				Repositories map[string]struct {
-					AnonymousPolicy []string `json:"anonymousPolicy"`
-					Policies        []struct {
-						Users   []string `json:"users"`
-						Actions []string `json:"actions"`
-					} `json:"policies"`
-				} `json:"repositories"`
-			} `json:"accessControl"`
-		} `json:"http"`
-		Extensions map[string]any `json:"extensions"`
-	}
-	if err := yaml.Unmarshal([]byte(raw), &config); err != nil {
+	t.Fatalf("zot.yaml has no %s %s", kind, name)
+	return nil
+}
+
+// zotConfig returns zot's configuration from the ConfigMap zot-config.
+func zotConfig(t *testing.T) zotConfigFile {
+	t.Helper()
+	var config zotConfigFile
+	if err := yaml.Unmarshal([]byte(zotDoc(t, "ConfigMap", "zot-config")["config.json"].(string)), &config); err != nil {
 		t.Fatalf("zot-config config.json: %v", err)
 	}
-	if config.HTTP.Address != "127.0.0.1" {
-		t.Errorf("address = %q, want 127.0.0.1", config.HTTP.Address)
-	}
+	return config
+}
+
+// zotCertificate returns the spec of zot's Certificate zot-tls.
+func zotCertificate(t *testing.T) map[string]any {
+	t.Helper()
+	return zotDoc(t, "Certificate", "zot-tls")
+}
+
+func TestZotConfigReadAnonymousPushAuth(t *testing.T) {
+	config, cert := zotConfig(t), zotCertificate(t)
 	if config.HTTP.Port != strconv.Itoa(registry.Port) {
 		t.Errorf("port = %q, want %d", config.HTTP.Port, registry.Port)
 	}
@@ -572,7 +674,7 @@ func TestZotConfigReadAnonymousPushAuth(t *testing.T) {
 		t.Errorf("policies = %+v, want %s to push", repo.Policies, registry.PushUser)
 	}
 	issuer, _ := cert["issuerRef"].(map[string]any)
-	if cert == nil || issuer["name"] != "appliance-ca" || issuer["kind"] != "ClusterIssuer" || cert["secretName"] != "zot-tls" {
+	if issuer["name"] != "appliance-ca" || issuer["kind"] != "ClusterIssuer" || cert["secretName"] != "zot-tls" {
 		t.Errorf("zot-tls Certificate spec = %v, want one from ClusterIssuer appliance-ca into Secret zot-tls", cert)
 	}
 }

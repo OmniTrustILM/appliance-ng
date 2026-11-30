@@ -408,14 +408,14 @@ func TestLoadStepsFromEmbeddedAddons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(steps) != 9 {
-		t.Fatalf("got %d steps, want 9", len(steps))
+	if len(steps) != 10 {
+		t.Fatalf("got %d steps, want 10", len(steps))
 	}
 	// zot comes last, so that a registry that does not start holds back no other add-on.
 	if last := steps[len(steps)-1]; last.Name != "registry" {
 		t.Errorf("last step = %q, want registry", last.Name)
 	}
-	if got := steps[1].NamespaceLabels["local-path-storage"]["pod-security.kubernetes.io/enforce"]; got != "privileged" {
+	if got := steps[2].NamespaceLabels["local-path-storage"]["pod-security.kubernetes.io/enforce"]; got != "privileged" {
 		t.Errorf("storage namespace label = %q", got)
 	}
 }

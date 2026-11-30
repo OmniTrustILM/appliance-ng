@@ -105,6 +105,11 @@ func ListLocal(dir string) ([]v1alpha1.BackupRecord, error) {
 	return out, nil
 }
 
+// Partial reports whether name is the name of a backup file that is still being written.
+func Partial(name string) bool {
+	return strings.HasSuffix(name, partSuffix)
+}
+
 // RemoveStale deletes the partial files a backup interrupted by a crash or a restart left in dir.
 func RemoveStale(dir string) error {
 	parts, err := filepath.Glob(filepath.Join(dir, "*"+partSuffix))

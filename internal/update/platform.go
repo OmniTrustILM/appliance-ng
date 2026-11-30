@@ -108,7 +108,25 @@ func (j *Jobs) imagesStep(ctx context.Context, jb *job) error {
 	if err := reg.TagImages(ctx, md.Images); err != nil {
 		return &Error{Reason: ImagesMissing, step: StepImages, err: err}
 	}
+	j.awaitPeerTags(ctx, reg, md)
 	return nil
+}
+
+// awaitPeerTags waits until the registry of every other voting node that answers tags the images of md as reg does,
+// which each node does on its own from the leader's tags, so that a node whose pods the next steps replace pulls
+// the new images offline. A node that does not answer, or does not tag them in time, is a warning; it fails nothing.
+func (j *Jobs) awaitPeerTags(ctx context.Context, reg ImageTagger, md *bundle.Metadata) {
+	want, err := reg.TaggedImages(ctx, md.Images)
+	if err != nil {
+		j.deps.Log.Warn("could not read the bundle's tags to await them on the other voting nodes", "error", err)
+		return
+	}
+	w := peerWait{peers: j.deps.Peers, timeout: j.deps.PeerTimeout, poll: j.deps.PeerPoll, log: j.deps.Log}
+	w.await(ctx, func(ctx context.Context, p Peer) (bool, error) {
+		have, err := p.TaggedImages(ctx, want)
+		return len(have) == len(want), err
+	}, "a voting node's registry does not tag the bundle's images yet; it tags them later",
+		"kind", md.Kind, "version", md.Version)
 }
 
 // bundle reads the metadata of the bundle of kind and version, fetching the bundle online when it is not loaded.

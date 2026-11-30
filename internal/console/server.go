@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -40,6 +41,31 @@ func NewPeerServer(log *slog.Logger, listen string, handler http.Handler, tlsCon
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 }
+
+// StreamDeadlines lets a request to next take as long as it keeps sending, in place of the server's timeouts: each
+// read of its body moves the read and write deadlines timeout on.
+func StreamDeadlines(timeout time.Duration, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = &deadlineReader{body: r.Body, rc: http.NewResponseController(w), timeout: timeout}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// deadlineReader sets the read and write deadlines before each read; a connection without deadlines reads without.
+type deadlineReader struct {
+	body    io.ReadCloser
+	rc      *http.ResponseController
+	timeout time.Duration
+}
+
+func (d *deadlineReader) Read(p []byte) (int, error) {
+	deadline := time.Now().Add(d.timeout)
+	_ = d.rc.SetReadDeadline(deadline)
+	_ = d.rc.SetWriteDeadline(deadline)
+	return d.body.Read(p)
+}
+
+func (d *deadlineReader) Close() error { return d.body.Close() }
 
 // healthPath is the console's health check.
 const healthPath = "/healthz"

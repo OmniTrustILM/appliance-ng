@@ -1271,3 +1271,51 @@ func TestBackupOfAnExternalDatabaseNeedsItsDumper(t *testing.T) {
 		t.Error("backed up an external database without its dumper")
 	}
 }
+
+// replicasFunc awaits the copies of a file with a function.
+type replicasFunc func(ctx context.Context, name string) error
+
+func (f replicasFunc) Await(ctx context.Context, name string) error { return f(ctx, name) }
+
+// TestBackupDoneWhenReachableFollowersHoldIt reports a backup done only after the copies to the voting nodes that
+// answer are awaited, and still reports it done when awaiting fails.
+func TestBackupDoneWhenReachableFollowersHoldIt(t *testing.T) {
+	f := newFixture(t)
+	var awaited []string
+	f.runner.deps.Replicas = replicasFunc(func(_ context.Context, name string) error {
+		if b := getAppliance(t).Status.Backup; b != nil && b.Last != nil {
+			t.Errorf("backup %s reported done before its copies", b.Last.Name)
+		}
+		if _, err := os.Stat(name); err != nil {
+			t.Errorf("awaited a file that is not there: %v", err)
+		}
+		awaited = append(awaited, name)
+		return errors.New("this manager no longer leads")
+	})
+	rec := mustRun(t, f, RunManual, nil)
+	if want := []string{filepath.Join(f.dir, rec.Name)}; !slices.Equal(awaited, want) {
+		t.Errorf("awaited %v, want %v", awaited, want)
+	}
+	if b := getAppliance(t).Status.Backup; b == nil || b.Last == nil || b.Last.Name != rec.Name {
+		t.Errorf("backup status %+v", b)
+	}
+}
+
+// TestPinnedBackupAwaitsItsPin awaits the copies of an update backup's pin with the backup, so that a voting node
+// that takes over keeps the way back of the update.
+func TestPinnedBackupAwaitsItsPin(t *testing.T) {
+	f := newFixture(t)
+	var awaited []string
+	f.runner.deps.Replicas = replicasFunc(func(_ context.Context, name string) error {
+		if _, err := os.Stat(name); err != nil {
+			t.Errorf("awaited a file that is not there: %v", err)
+		}
+		awaited = append(awaited, name)
+		return nil
+	})
+	rec := mustRun(t, f, RunManual, nil, Pin("system"))
+	archive := filepath.Join(f.dir, rec.Name)
+	if want := []string{archive, archive + pinSuffix}; !slices.Equal(awaited, want) {
+		t.Errorf("awaited %v, want %v", awaited, want)
+	}
+}

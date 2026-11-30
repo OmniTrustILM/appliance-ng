@@ -1,7 +1,6 @@
 package update_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
@@ -24,6 +23,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	ggcr "github.com/google/go-containerregistry/pkg/registry"
@@ -75,7 +75,7 @@ type env struct {
 	dir     string
 	uploads string
 	audit   *fakeAudit
-	logs    *bytes.Buffer
+	logs    *syncBuffer
 	lock    *fakeLock
 	// noSpace makes the free space check refuse.
 	noSpace bool
@@ -84,6 +84,13 @@ type env struct {
 	rel         *release.Manifest
 	// upstreams are the mirrored registries the loader is given, the release's own when empty.
 	upstreams []string
+	// replicas awaits the copies of the bundles the loader stores; nil copies nothing.
+	replicas update.Replicas
+	// peers are the registries of the other voting nodes; leader is the leader's, nil while this node leads.
+	peers  []update.Peer
+	leader update.Peer
+	// peerTimeout bounds a load's wait for the peers' registries, the default when zero.
+	peerTimeout time.Duration
 }
 
 // sourceHost names the registry the bundle images and the online bundles come from. Image references with a port
@@ -138,7 +145,7 @@ func newEnv(t *testing.T) *env {
 		t: t, src: sourceHost, repo: fmt.Sprintf("%s/appliance-ng/%d", sourceHost, repoCount.Add(1)), key: bundletest.NewKey(t),
 		zotHost: zotHost, zotPool: pool, zot: registry.New(zotHost, pool, registry.PushUser, ""),
 		dir: filepath.Join(root, "bundles"), uploads: filepath.Join(root, "updates"),
-		audit: &fakeAudit{}, logs: &bytes.Buffer{}, lock: &fakeLock{},
+		audit: &fakeAudit{}, logs: &syncBuffer{}, lock: &fakeLock{},
 		rel: &release.Manifest{
 			Version: "1.0.0", Compatibility: release.Compatibility{Operator: ">=1.0.0 <2.0.0", MinAppliance: "1.0.0"},
 			// The release mirrors the registry the bundle images come from.
@@ -202,12 +209,18 @@ func (e *env) loaderWith(online update.Online) *update.Loader {
 		Log:       slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Release:   e.rel,
 		Upstreams: e.upstreams,
+		Replicas:  e.replicas,
+		Peers:     func(context.Context) ([]update.Peer, error) { return e.peers, nil },
+		Leader:    func(context.Context) (update.Peer, error) { return e.leader, nil },
 		Dir:       e.dir,
 		Uploads:   e.uploads,
 		Online:    online,
 		Key:       &e.key.PublicKey,
 		Arch:      testArch,
 		Space:     e.space,
+		// The peers' registries are asked often, so that a load waits little for them.
+		PeerTimeout: e.peerTimeout,
+		PeerPoll:    10 * time.Millisecond,
 	})
 }
 

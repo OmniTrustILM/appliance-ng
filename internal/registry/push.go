@@ -70,6 +70,21 @@ func (c *Client) PushBundle(ctx context.Context, b Source, md bundle.Metadata, p
 	return nil
 }
 
+// BundleIndex returns the index of the bundle of kind tagged tag, <version>-<arch>, in the registry, which reads
+// the bundle's images from the registry as they are used. A manager reads it from another voting node's registry to
+// fill its own with PushBundle.
+func (c *Client) BundleIndex(ctx context.Context, kind, tag string) (v1.ImageIndex, error) {
+	repo, err := c.repository(bundleRepository(kind))
+	if err != nil {
+		return nil, err
+	}
+	index, err := remote.Index(repo.Tag(tag), c.options(ctx)...)
+	if err != nil {
+		return nil, fmt.Errorf("read bundle %s %s from %s: %w", kind, tag, c.host, err)
+	}
+	return index, nil
+}
+
 // targets returns the reference by digest under its upstream name of each image, so that a bad reference is refused
 // before anything is pushed.
 func (c *Client) targets(images []bundle.Image) ([]name.Digest, error) {
@@ -146,6 +161,30 @@ func (c *Client) TagImages(ctx context.Context, images []bundle.ImageRef) error 
 		slog.InfoContext(ctx, "tagged bundle image", "ref", images[i].Ref, "digest", images[i].Digest)
 	}
 	return nil
+}
+
+// TaggedImages returns the images whose upstream tag the registry holds pointing at the image, as TagImages tags
+// them; images without a tag are left out.
+func (c *Client) TaggedImages(ctx context.Context, images []bundle.ImageRef) ([]bundle.ImageRef, error) {
+	var tagged []bundle.ImageRef
+	for _, im := range images {
+		_, tag, err := c.imageRefs(im)
+		if err != nil {
+			return nil, err
+		}
+		if tag.TagStr() == "" {
+			continue
+		}
+		desc, err := remote.Head(tag, c.options(ctx)...)
+		switch {
+		case isNotFound(err):
+		case err != nil:
+			return nil, fmt.Errorf("image %s: %w", im.Ref, err)
+		case desc.Digest.String() == im.Digest:
+			tagged = append(tagged, im)
+		}
+	}
+	return tagged, nil
 }
 
 // imageRefs returns the reference by digest of im in the registry and its upstream tag, empty when its reference

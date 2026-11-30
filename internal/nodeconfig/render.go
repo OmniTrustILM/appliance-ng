@@ -38,6 +38,9 @@ type Registry struct {
 	CA []byte
 	// Upstreams are the registries zot holds images of.
 	Upstreams []string
+	// Voting are the addresses of the voting nodes, whose zot a worker pulls through; empty on a voting node, which
+	// pulls through its own.
+	Voting []netip.Addr
 }
 
 // Secrets is what the Secrets the Appliance references add to its documents.
@@ -101,7 +104,7 @@ func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Documen
 		}
 	}
 	if node.Registry != nil {
-		docs = append(docs, RegistryMirrors(node.Registry.CA, node.Registry.Upstreams)...)
+		docs = append(docs, RegistryMirrors(node.Registry.CA, node.Registry.Upstreams, node.Registry.Voting)...)
 	}
 	return docs, nil
 }

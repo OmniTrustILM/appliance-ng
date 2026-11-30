@@ -195,7 +195,7 @@ type ClusterNode struct {
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=8
-	// +kubebuilder:validation:items:Pattern=`^[a-z0-9][a-z0-9-]{0,30}$`
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$`
 	Tags []string `json:"tags,omitempty"`
 	// Maintenance marks the node as taken out of service by the administrator.
 	// +optional
@@ -375,7 +375,7 @@ type ComponentSpec struct {
 	Name string `json:"name"`
 	// NodeTag places a connector on the nodes with this tag; empty runs it on any node.
 	// +optional
-	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9-]{0,30}$`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$`
 	NodeTag string `json:"nodeTag,omitempty"`
 }
 
@@ -706,6 +706,14 @@ type NodeStatus struct {
 	// +optional
 	// +listType=set
 	Tags []string `json:"tags,omitempty"`
+	// CopyBehind tells whether the node lacks some of the leader's audit log, local backups or bundle files; it is
+	// caught up once it answers.
+	// +optional
+	CopyBehind bool `json:"copyBehind,omitempty"`
+	// ConfigPending tells whether the node does not run the cluster's configuration yet; it is applied again until
+	// the node takes it.
+	// +optional
+	ConfigPending bool `json:"configPending,omitempty"`
 }
 
 // UpdatesStatus is the state of the update bundles.

@@ -3,13 +3,16 @@ package manager
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -126,6 +129,57 @@ func volumeStatus(size, free uint64) *v1alpha1.VolumeStatus {
 	// free*5 < size, without overflowing; size is at most MaxInt64.
 	low := free < (size+lowSpaceDivisor-1)/lowSpaceDivisor
 	return &v1alpha1.VolumeStatus{SizeBytes: int64(size), FreeBytes: int64(free / step * step), LowSpace: low} //nolint:gosec
+}
+
+// RecordCopies returns the function that records, in the Appliance status written with c, whether the copies of each
+// voting node by host name are behind. It sets only copyBehind, on the node's entry, adding the entry when there is
+// none.
+func RecordCopies(c client.Client) func(ctx context.Context, behind map[string]bool) error {
+	return func(ctx context.Context, behind map[string]bool) error {
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			a := &v1alpha1.Appliance{}
+			if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+				return err
+			}
+			before := a.Status.DeepCopy()
+			setCopyBehind(&a.Status, behind)
+			if equality.Semantic.DeepEqual(before, &a.Status) {
+				return nil
+			}
+			return c.Status().Update(ctx, a, client.FieldOwner(fieldManager))
+		})
+		if err != nil {
+			return fmt.Errorf("record which nodes' copies are behind: %w", err)
+		}
+		return nil
+	}
+}
+
+func setCopyBehind(st *v1alpha1.ApplianceStatus, behind map[string]bool) {
+	setNodeFlag(st, behind, func(n *v1alpha1.NodeStatus, v bool) { n.CopyBehind = v })
+}
+
+func setConfigPending(st *v1alpha1.ApplianceStatus, pending map[string]bool) {
+	setNodeFlag(st, pending, func(n *v1alpha1.NodeStatus, v bool) { n.ConfigPending = v })
+}
+
+// setNodeFlag sets one field, with set, on the cluster node entries of st from values, by host name, adding the entry
+// of a host that has none.
+func setNodeFlag(st *v1alpha1.ApplianceStatus, values map[string]bool, set func(*v1alpha1.NodeStatus, bool)) {
+	if len(values) == 0 {
+		return
+	}
+	if st.Cluster == nil {
+		st.Cluster = &v1alpha1.ClusterStatus{}
+	}
+	for _, host := range slices.Sorted(maps.Keys(values)) {
+		i := slices.IndexFunc(st.Cluster.Nodes, func(n v1alpha1.NodeStatus) bool { return n.HostName == host })
+		if i < 0 {
+			st.Cluster.Nodes = append(st.Cluster.Nodes, v1alpha1.NodeStatus{HostName: host})
+			i = len(st.Cluster.Nodes) - 1
+		}
+		set(&st.Cluster.Nodes[i], values[host])
+	}
 }
 
 // nodeObservation is what the node reports of itself for the status; an empty field keeps the last known value.

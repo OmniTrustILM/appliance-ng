@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -11,7 +12,10 @@ import (
 	"time"
 
 	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
+	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
+	"github.com/siderolabs/talos/pkg/machinery/config/container"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/cri"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
 	corev1 "k8s.io/api/core/v1"
@@ -42,6 +46,7 @@ type fakeNodeConfig struct {
 	removed    [][]string
 	replaceErr error
 	readErr    error
+	patches    []string
 
 	talosVersion, kubernetesVersion string
 	versionsErr                     error
@@ -83,6 +88,31 @@ func (f *fakeNodeConfig) ReplaceDocuments(_ context.Context, docs []configdoc.Do
 	return nil
 }
 
+// PatchConfig applies patch to the running documents, as Talos merges it.
+func (f *fakeNodeConfig) PatchConfig(_ context.Context, patch []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.patches = append(f.patches, string(patch))
+	p, err := configpatcher.LoadPatch(patch)
+	if err != nil {
+		return err
+	}
+	cfg, err := container.New(f.docs...)
+	if err != nil {
+		return err
+	}
+	out, err := configpatcher.Apply(configpatcher.WithConfig(cfg), []configpatcher.Patch{p})
+	if err != nil {
+		return err
+	}
+	patched, err := out.Config()
+	if err != nil {
+		return err
+	}
+	f.docs = patched.Documents()
+	return nil
+}
+
 func (f *fakeNodeConfig) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -111,8 +141,15 @@ func (f *fakeNodeConfig) document(t *testing.T, id string) configdoc.Document {
 // firstBootDocuments are the node documents first boot generates for spec, with its static address on testLink.
 func firstBootDocuments(t *testing.T, spec v1alpha1.ApplianceSpec) []configdoc.Document {
 	t.Helper()
-	link := nodeconfig.LinkConfig(testLink, netip.MustParsePrefix(spec.FirstNode().Address), netip.MustParseAddr(spec.FirstNode().Gateway))
-	docs, err := nodeconfig.Render(&v1alpha1.Appliance{Spec: spec}, nodeconfig.Node{Entry: spec.FirstNode(), IP: "192.0.2.10", Link: link}, nodeconfig.Secrets{})
+	return nodeDocuments(t, spec, *spec.FirstNode())
+}
+
+// nodeDocuments are the node documents of the node of entry of spec, with its static address on testLink.
+func nodeDocuments(t *testing.T, spec v1alpha1.ApplianceSpec, entry v1alpha1.ClusterNode) []configdoc.Document {
+	t.Helper()
+	address := netip.MustParsePrefix(entry.Address)
+	link := nodeconfig.LinkConfig(testLink, address, netip.MustParseAddr(entry.Gateway))
+	docs, err := nodeconfig.Render(&v1alpha1.Appliance{Spec: spec}, nodeconfig.Node{Entry: &entry, IP: address.Addr().String(), Link: link}, nodeconfig.Secrets{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,14 +159,20 @@ func firstBootDocuments(t *testing.T, spec v1alpha1.ApplianceSpec) []configdoc.D
 // createNode creates the Kubernetes node with the boot ID bootID and the internal address of importedSpec.
 func createNode(t *testing.T, bootID string) *corev1.Node {
 	t.Helper()
+	return createKubeNode(t, "talos-node", "192.0.2.10", bootID)
+}
+
+// createKubeNode creates the Kubernetes node name with the internal address ip and the boot ID bootID.
+func createKubeNode(t *testing.T, name, ip, bootID string) *corev1.Node {
+	t.Helper()
 	ctx := context.Background()
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "talos-node"}}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	if err := testClient.Create(ctx, node); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = testClient.Delete(ctx, node) })
 	node.Status.NodeInfo.BootID = bootID
-	node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "192.0.2.10"}}
+	node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}}
 	if err := testClient.Status().Update(ctx, node); err != nil {
 		t.Fatal(err)
 	}
@@ -154,8 +197,38 @@ func editSpec(t *testing.T, edit func(*v1alpha1.ApplianceSpec)) {
 	}
 }
 
+// fakeTalosCluster reaches each node by its name in nodes, and any other name at fallback.
+type fakeTalosCluster struct {
+	talos.Cluster
+	mu       sync.Mutex
+	nodes    map[string]talos.Node
+	fallback talos.Node
+	named    []string // the names of the nodes reached, per call
+}
+
+func (c *fakeTalosCluster) Node(name string) talos.Node {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.named = append(c.named, name)
+	if n, ok := c.nodes[name]; ok {
+		return n
+	}
+	return c.fallback
+}
+
+// newNodeReconciler returns a node reconciler that reaches every node at node.
 func newNodeReconciler(node talos.Node) *NodeReconciler {
-	return &NodeReconciler{Client: testClient, Recorder: events.NewFakeRecorder(10), Talos: func(context.Context) (talos.Node, error) { return node, nil }}
+	return newClusterReconciler(&fakeTalosCluster{fallback: node})
+}
+
+// newClusterReconciler returns a node reconciler that reaches the nodes through cluster; the manager's own node is
+// the one named talos-node.
+func newClusterReconciler(cluster *fakeTalosCluster) *NodeReconciler {
+	return &NodeReconciler{
+		Client: testClient, Recorder: events.NewFakeRecorder(10),
+		Talos: func(context.Context) (talos.Node, error) { return cluster.Node("talos-node"), nil },
+		Nodes: func(context.Context) (talos.Cluster, error) { return cluster, nil },
+	}
 }
 
 func reconcileNode(t *testing.T, r *NodeReconciler) (ctrl.Result, error) {
@@ -264,7 +337,7 @@ func TestNodeReconcilerRecordsDriftCorrections(t *testing.T) {
 	if replaced, _ := node.lastCall(); !slices.Equal(replaced, []string{network.ResolverKind, network.TimeSyncKind}) {
 		t.Fatalf("replaced %v, want the name and time servers back", replaced)
 	}
-	if e := nextEvent(r); e != "Normal DriftCorrected restored the node's ResolverConfig, TimeSyncConfig" {
+	if e := nextEvent(r); e != "Normal DriftCorrected restored the ResolverConfig, TimeSyncConfig of node talos-node" {
 		t.Errorf("event %q, want DriftCorrected naming the document kinds", e)
 	}
 	mustReconcileNode(t, r)
@@ -311,7 +384,11 @@ func TestProxyChangeRequiresReboot(t *testing.T) {
 
 func TestNodeReconcilerWaits(t *testing.T) {
 	createAppliance(t, importedSpec())
-	r := &NodeReconciler{Client: testClient, Recorder: events.NewFakeRecorder(10), Talos: func(context.Context) (talos.Node, error) { return nil, ErrNoTalosAccess }}
+	r := &NodeReconciler{
+		Client: testClient, Recorder: events.NewFakeRecorder(10),
+		Talos: func(context.Context) (talos.Node, error) { return nil, ErrNoTalosAccess },
+		Nodes: func(context.Context) (talos.Cluster, error) { return nil, ErrNoTalosAccess },
+	}
 
 	res, err := reconcileNode(t, r)
 	if err != nil || res.RequeueAfter != talosAccessRequeue {
@@ -327,6 +404,15 @@ func TestNodeReconcilerWaits(t *testing.T) {
 	wantNodeConfigured(t, metav1.ConditionFalse, reasonWaitingForTalosAccess, false)
 }
 
+// wantNodeRetry reconciles r once and wants a node that failed tried again after nodeRetry, with no error, as the
+// failure is the node's alone.
+func wantNodeRetry(t *testing.T, r *NodeReconciler) {
+	t.Helper()
+	if res, err := reconcileNode(t, r); err != nil || res.RequeueAfter != nodeRetry {
+		t.Fatalf("reconcile = %+v, %v; want the failed node tried again after %v", res, err, nodeRetry)
+	}
+}
+
 func TestNodeReconcilerReportsFailuresWithFixedMessages(t *testing.T) {
 	createAppliance(t, importedSpec())
 	createNode(t, testBootID)
@@ -335,19 +421,33 @@ func TestNodeReconcilerReportsFailuresWithFixedMessages(t *testing.T) {
 	r := newNodeReconciler(node)
 	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.DNS.Servers = []string{"192.0.2.54"} })
 
-	if _, err := reconcileNode(t, r); !errors.Is(err, cause) {
-		t.Fatalf("reconcile = %v, want the failure returned for a retry", err)
-	}
+	wantNodeRetry(t, r)
 	wantNodeConfigured(t, metav1.ConditionFalse, reasonFailed, false)
 	if c := condition(t, getAppliance(t), v1alpha1.ConditionNodeConfigured); strings.Contains(c.Message, "secret") {
 		t.Errorf("message %q quotes the error", c.Message)
 	}
 
 	node.replaceErr, node.readErr = nil, cause
-	if _, err := reconcileNode(t, r); !errors.Is(err, cause) {
-		t.Fatalf("reconcile = %v, want the read failure returned", err)
-	}
+	wantNodeRetry(t, r)
 	wantNodeConfigured(t, metav1.ConditionFalse, reasonFailed, false)
+}
+
+// TestRebootNotRecordedWithoutBootID records no reboot for a node that reports no boot ID yet, which no boot of it
+// could ever clear.
+func TestRebootNotRecordedWithoutBootID(t *testing.T) {
+	createAppliance(t, importedSpec())
+	createNode(t, "")
+	node := &fakeNodeConfig{docs: firstBootDocuments(t, importedSpec())}
+	r := newNodeReconciler(node)
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.Proxy.HTTP = "http://proxy2.example.com:3128" })
+
+	mustReconcileNode(t, r)
+	if got, ok := getAppliance(t).Annotations[RebootBootIDAnnotation]; ok {
+		t.Errorf("recorded boot IDs %q, want none", got)
+	}
+	if node.calls() != 1 {
+		t.Errorf("%d changes, want the proxy applied", node.calls())
+	}
 }
 
 func TestFailedProxyChangeStillRequiresReboot(t *testing.T) {
@@ -359,9 +459,7 @@ func TestFailedProxyChangeStillRequiresReboot(t *testing.T) {
 	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.Proxy.HTTP = "http://proxy2.example.com:3128" })
 
 	// The apply may have reached the node before it failed, so the reboot is recorded first and stays.
-	if _, err := reconcileNode(t, r); !errors.Is(err, cause) {
-		t.Fatalf("reconcile = %v, want the failure returned for a retry", err)
-	}
+	wantNodeRetry(t, r)
 	wantNodeConfigured(t, metav1.ConditionFalse, reasonFailed, true)
 	if got := getAppliance(t).Annotations[RebootBootIDAnnotation]; got != testBootID {
 		t.Errorf("recorded boot ID %q, want %q", got, testBootID)
@@ -514,7 +612,8 @@ func startNodeManager(t *testing.T, node talos.Node) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &NodeReconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder(fieldManager), Talos: func(context.Context) (talos.Node, error) { return node, nil }}
+	r := newNodeReconciler(node)
+	r.Client, r.Recorder = mgr.GetClient(), mgr.GetEventRecorder(fieldManager)
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
@@ -571,5 +670,287 @@ func TestNodeSetupWithManagerFollowsTheSecrets(t *testing.T) {
 	waitForCalls(t, node, 2)
 	if got := node.document(t, cri.RegistryAuthConfig+"/"+testRegistry).(*cri.RegistryAuthConfigV1Alpha1).RegistryPassword; got != "second" {
 		t.Errorf("registry password %q, want the new one", got)
+	}
+}
+
+// clusterSpec is importedSpec with a second node, node2.example.com at 192.0.2.20 with the role role, and a third,
+// node3.example.com, that has not joined yet.
+func clusterSpec(role v1alpha1.NodeRole) v1alpha1.ApplianceSpec {
+	spec := importedSpec()
+	spec.Cluster.Nodes = append(spec.Cluster.Nodes,
+		v1alpha1.ClusterNode{HostName: "node2.example.com", Address: "192.0.2.20/24", Gateway: "192.0.2.1", Role: role},
+		v1alpha1.ClusterNode{HostName: "node3.example.com", Address: "192.0.2.30/24", Gateway: "192.0.2.1", Role: role},
+	)
+	return spec
+}
+
+// startCluster creates the Appliance with spec and the Kubernetes nodes of its first two entries, talos-node and
+// node2, and returns the Talos nodes of those entries, running the node documents of their entries, and the
+// reconciler that reaches them.
+func startCluster(t *testing.T, spec v1alpha1.ApplianceSpec) (first, second *fakeNodeConfig, cluster *fakeTalosCluster, r *NodeReconciler) {
+	t.Helper()
+	createAppliance(t, spec)
+	createNode(t, testBootID)
+	createKubeNode(t, "node2", "192.0.2.20", "boot-2")
+	first = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[0])}
+	second = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[1])}
+	cluster = &fakeTalosCluster{nodes: map[string]talos.Node{"talos-node": first, "node2": second}}
+	return first, second, cluster, newClusterReconciler(cluster)
+}
+
+// configPending returns the node's configPending and whether the status lists the node.
+func configPending(t *testing.T, host string) (bool, bool) {
+	t.Helper()
+	st := getAppliance(t).Status.Cluster
+	if st == nil {
+		return false, false
+	}
+	for _, n := range st.Nodes {
+		if n.HostName == host {
+			return n.ConfigPending, true
+		}
+	}
+	return false, false
+}
+
+func wantPending(t *testing.T, want map[string]bool) {
+	t.Helper()
+	for host, pending := range want {
+		if got, ok := configPending(t, host); !ok || got != pending {
+			t.Errorf("%s: configPending %v (listed %v), want %v", host, got, ok, pending)
+		}
+	}
+}
+
+// TestReconcileAppliesToEveryNode: a change of a cluster-wide setting reaches every node through its own Talos node;
+// a node that has not joined yet is skipped, neither reached nor pending.
+func TestReconcileAppliesToEveryNode(t *testing.T) {
+	first, second, cluster, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleVoting))
+	mustReconcileNode(t, r)
+	if first.calls() != 0 || second.calls() != 0 {
+		t.Fatalf("the nodes run the settings of the Appliance, yet %v and %v were replaced", first.replaced, second.replaced)
+	}
+
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.DNS.Servers = []string{"198.51.100.53"} })
+	mustReconcileNode(t, r)
+	for name, node := range map[string]*fakeNodeConfig{"talos-node": first, "node2": second} {
+		if node.calls() != 1 {
+			t.Fatalf("%s: %d changes, want the name servers", name, node.calls())
+		}
+		if replaced, removed := node.lastCall(); !slices.Equal(replaced, []string{network.ResolverKind}) || len(removed) != 0 {
+			t.Errorf("%s: replaced %v and removed %v, want the name servers", name, replaced, removed)
+		}
+	}
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, false)
+	wantPending(t, map[string]bool{"pki.example.com": false, "node2.example.com": false})
+	if _, listed := configPending(t, "node3.example.com"); listed || slices.Contains(cluster.named, "node3") {
+		t.Errorf("the node that has not joined is listed %v, reached as %v", listed, cluster.named)
+	}
+}
+
+// TestReconcileCatchesUpReturningNode: a node that is down while the settings change is shown pending and gets
+// the change once it is back, without another change of the Appliance; the other nodes get it right away.
+func TestReconcileCatchesUpReturningNode(t *testing.T) {
+	first, second, _, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleWorker))
+	down := errors.New("node2 is down")
+	second.mu.Lock()
+	second.readErr = down
+	second.mu.Unlock()
+
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.NTP.Servers = []string{"ntp2.example.com"} })
+	wantNodeRetry(t, r)
+	if replaced, _ := first.lastCall(); !slices.Equal(replaced, []string{network.TimeSyncKind}) {
+		t.Errorf("talos-node: replaced %v, want the time servers while node2 is down", replaced)
+	}
+	wantNodeConfigured(t, metav1.ConditionFalse, reasonFailed, false)
+	wantPending(t, map[string]bool{"pki.example.com": false, "node2.example.com": true})
+
+	second.mu.Lock()
+	second.readErr = nil
+	second.mu.Unlock()
+	mustReconcileNode(t, r)
+	if second.calls() != 1 {
+		t.Fatalf("node2: %d changes once back, want the time servers", second.calls())
+	}
+	if replaced, _ := second.lastCall(); !slices.Equal(replaced, []string{network.TimeSyncKind}) {
+		t.Errorf("node2: replaced %v, want the time servers", replaced)
+	}
+	if first.calls() != 1 {
+		t.Errorf("talos-node: %d changes, want the one before", first.calls())
+	}
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, false)
+	wantPending(t, map[string]bool{"pki.example.com": false, "node2.example.com": false})
+}
+
+// TestNodeDocumentsPerEntry: each node gets the host name and gateway of its own entry and keeps its own address,
+// never another node's identity.
+func TestNodeDocumentsPerEntry(t *testing.T) {
+	spec := clusterSpec(v1alpha1.NodeRoleVoting)
+	spec.Cluster.Nodes[1].Gateway = "192.0.2.254"
+	first, second, _, r := startCluster(t, spec)
+	// node2 joined with the host name Talos chose and its first gateway.
+	second.setRunning(network.HostnameKind, nodeconfig.HostnameConfig("talos-abc-def"))
+	second.setRunning(network.LinkKind+"/"+testLink, nodeconfig.LinkConfig(testLink, netip.MustParsePrefix("192.0.2.20/24"), netip.MustParseAddr("192.0.2.1")))
+
+	mustReconcileNode(t, r)
+	if first.calls() != 0 {
+		t.Errorf("talos-node got %v, want nothing", first.replaced)
+	}
+	for _, tc := range []struct {
+		node                       *fakeNodeConfig
+		host, address, gateway, ip string
+	}{
+		{first, "pki.example.com", "192.0.2.10/24", "192.0.2.1", "192.0.2.10"},
+		{second, "node2.example.com", "192.0.2.20/24", "192.0.2.254", "192.0.2.20"},
+	} {
+		if got := tc.node.document(t, network.HostnameKind).(*network.HostnameConfigV1Alpha1).ConfigHostname; got != tc.host {
+			t.Errorf("host name %q, want %q", got, tc.host)
+		}
+		link := tc.node.document(t, network.LinkKind+"/"+testLink).(*network.LinkConfigV1Alpha1)
+		if link.LinkAddresses[0].AddressAddress.String() != tc.address || link.LinkRoutes[0].RouteGateway.String() != tc.gateway {
+			t.Errorf("%s: link addresses %v routes %v, want %s through %s", tc.host, link.LinkAddresses, link.LinkRoutes, tc.address, tc.gateway)
+		}
+		env := tc.node.document(t, runtime.EnvironmentConfigKind).(*runtime.EnvironmentV1Alpha1)
+		if noProxy := env.EnvironmentVariables["NO_PROXY"]; !strings.Contains(noProxy, ","+tc.ip+",") {
+			t.Errorf("%s: NO_PROXY %q lacks the node's own address %s", tc.host, noProxy, tc.ip)
+		}
+	}
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, false)
+}
+
+func labelNode(t *testing.T, name string, labels map[string]string) {
+	t.Helper()
+	node := &corev1.Node{}
+	if err := testClient.Get(context.Background(), client.ObjectKey{Name: name}, node); err != nil {
+		t.Fatal(err)
+	}
+	node.Labels = labels
+	if err := testClient.Update(context.Background(), node); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nodeLabels(t *testing.T, name string) map[string]string {
+	t.Helper()
+	node := &corev1.Node{}
+	if err := testClient.Get(context.Background(), client.ObjectKey{Name: name}, node); err != nil {
+		t.Fatal(err)
+	}
+	return node.Labels
+}
+
+// TestTagLabelsFollowSpec: each node carries the label of each of its tags and loses those of tags it no longer
+// has; its other labels stay.
+func TestTagLabelsFollowSpec(t *testing.T) {
+	spec := clusterSpec(v1alpha1.NodeRoleVoting)
+	spec.Cluster.Nodes[0].Tags = []string{"hsm", "usb"}
+	_, _, _, r := startCluster(t, spec)
+	labelNode(t, "talos-node", map[string]string{TagLabelPrefix + "old": "true", "kubernetes.io/hostname": "talos-node"})
+	labelNode(t, "node2", map[string]string{TagLabelPrefix + "hsm": "true"})
+
+	mustReconcileNode(t, r)
+	if got, want := nodeLabels(t, "talos-node"), map[string]string{
+		TagLabelPrefix + "hsm": "true", TagLabelPrefix + "usb": "true", "kubernetes.io/hostname": "talos-node",
+	}; !maps.Equal(got, want) {
+		t.Errorf("talos-node labels %v, want %v", got, want)
+	}
+	if got := nodeLabels(t, "node2"); len(got) != 0 {
+		t.Errorf("node2 labels %v, want none", got)
+	}
+
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) {
+		s.Cluster.Nodes[0].Tags = []string{"usb"}
+		s.Cluster.Nodes[1].Tags = []string{"hsm"}
+	})
+	mustReconcileNode(t, r)
+	if got, want := nodeLabels(t, "talos-node"), map[string]string{TagLabelPrefix + "usb": "true", "kubernetes.io/hostname": "talos-node"}; !maps.Equal(got, want) {
+		t.Errorf("talos-node labels %v, want %v", got, want)
+	}
+	if got, want := nodeLabels(t, "node2"), map[string]string{TagLabelPrefix + "hsm": "true"}; !maps.Equal(got, want) {
+		t.Errorf("node2 labels %v, want %v", got, want)
+	}
+}
+
+// kubernetesDocuments are the kubelet and controller manager documents Talos generates; a worker has no controller
+// manager.
+func kubernetesDocuments(voting bool) []configdoc.Document {
+	kubelet := k8s.NewKubeletConfigV1Alpha1()
+	kubelet.KubeletImage = "ghcr.io/siderolabs/kubelet:v1.35.0"
+	if !voting {
+		return []configdoc.Document{kubelet}
+	}
+	manager := k8s.NewKubeControllerManagerConfigV1Alpha1()
+	manager.PodImage = "registry.k8s.io/kube-controller-manager:v1.35.0"
+	return []configdoc.Document{kubelet, manager}
+}
+
+// TestReconcileConfiguresWorkers: a worker gets the kubelet's node-loss detection timing and pulls through the voting
+// nodes' zot; the voting node gets the controller manager's timing too and pulls through its own zot.
+func TestReconcileConfiguresWorkers(t *testing.T) {
+	voting, worker, _, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleWorker))
+	voting.docs = append(voting.docs, kubernetesDocuments(true)...)
+	worker.docs = append(worker.docs, kubernetesDocuments(false)...)
+	issueRootCA(t)
+	zot := mirrorReconciler(voting, &fakeCluster{})
+	r.Cluster, r.Upstreams, r.Steps = zot.Cluster, zot.Upstreams, zot.Steps
+
+	mustReconcileNode(t, r)
+	for _, tc := range []struct {
+		name    string
+		node    *fakeNodeConfig
+		mirror  string
+		patches int
+	}{
+		{"voting", voting, nodeconfig.MirrorHost, 1},
+		{"worker", worker, "192.0.2.10:5443", 1},
+	} {
+		tc.node.document(t, cri.RegistryTLSConfig+"/"+tc.mirror)
+		if len(tc.node.patches) != tc.patches {
+			t.Fatalf("%s: patches %q, want one", tc.name, tc.node.patches)
+		}
+	}
+	if !strings.Contains(voting.patches[0], "node-monitor-grace-period") || strings.Contains(worker.patches[0], "node-monitor-grace-period") {
+		t.Errorf("patches %q and %q, want the controller manager's grace period on the voting node only", voting.patches, worker.patches)
+	}
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, false)
+
+	// The timings hold, so they are not patched again.
+	mustReconcileNode(t, r)
+	if len(voting.patches) != 1 || len(worker.patches) != 1 {
+		t.Errorf("patched again: %q and %q", voting.patches, worker.patches)
+	}
+}
+
+// TestReconcileRecordsRebootPerNode: a proxy change requires a reboot of every node, which each node's reboot
+// clears for that node only.
+func TestReconcileRecordsRebootPerNode(t *testing.T) {
+	_, _, _, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleVoting))
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.Proxy.HTTP = "http://proxy2.example.com:3128" })
+	mustReconcileNode(t, r)
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, true)
+	if got := getAppliance(t).Annotations[RebootBootIDAnnotation]; got != testBootID+",boot-2" {
+		t.Errorf("recorded boot IDs %q, want both nodes'", got)
+	}
+
+	node2 := &corev1.Node{}
+	if err := testClient.Get(context.Background(), client.ObjectKey{Name: "node2"}, node2); err != nil {
+		t.Fatal(err)
+	}
+	setBootID(t, node2, "boot-3")
+	mustReconcileNode(t, r)
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, true)
+	if got := getAppliance(t).Annotations[RebootBootIDAnnotation]; got != testBootID {
+		t.Errorf("recorded boot IDs %q after node2 rebooted, want talos-node's", got)
+	}
+}
+
+func TestClusterAccess(t *testing.T) {
+	refused := errors.New("dial tcp: refused")
+	if _, err := ClusterAccess(func(context.Context) (talos.Node, error) { return nil, refused }, nil)(context.Background()); !errors.Is(err, refused) {
+		t.Errorf("without the local node: %v, want %v", err, refused)
+	}
+	// Only a node with a Talos API connection carries the cluster.
+	if _, err := ClusterAccess(func(context.Context) (talos.Node, error) { return &fakeNodeConfig{}, nil }, nil)(context.Background()); err == nil {
+		t.Error("a cluster through a node without a connection")
 	}
 }

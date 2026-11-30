@@ -182,3 +182,36 @@ func TestServeReportsBusyAddress(t *testing.T) {
 		t.Error("Serve on a used address must fail")
 	}
 }
+
+// TestStreamDeadlinesOutlastServerTimeouts reads a body that takes longer than the server's timeouts while each read
+// comes within the stream timeout.
+func TestStreamDeadlinesOutlastServerTimeouts(t *testing.T) {
+	srv := httptest.NewUnstartedServer(StreamDeadlines(200*time.Millisecond, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write(body)
+	})))
+	srv.Config.ReadTimeout, srv.Config.WriteTimeout = 100*time.Millisecond, 100*time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	pr, pw := io.Pipe()
+	go func() {
+		for range 5 {
+			time.Sleep(50 * time.Millisecond)
+			_, _ = pw.Write([]byte("x"))
+		}
+		_ = pw.Close()
+	}()
+	resp, err := http.Post(srv.URL, "text/plain", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(got) != "xxxxx" {
+		t.Errorf("answer %d %q, want the whole body back", resp.StatusCode, got)
+	}
+}

@@ -22,7 +22,7 @@ const (
 	cmdReboot = "reboot"
 	// rebootTimeout bounds the power cycle of the node and the return of the node, zot and the manager.
 	rebootTimeout    = 20 * time.Minute
-	zotDeployment    = "zot"
+	zotDaemonSet     = "zot"
 	managerDaemonSet = "appliance-manager"
 	managerContainer = "manager"
 )
@@ -157,11 +157,11 @@ func (f forwarded) back(ctx context.Context, kubeconfig []byte, before, image st
 	if err != nil {
 		return err
 	}
-	zot, err := cs.AppsV1().Deployments(managerNamespace).Get(ctx, zotDeployment, metav1.GetOptions{})
+	zot, err := cs.AppsV1().DaemonSets(managerNamespace).Get(ctx, zotDaemonSet, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Errorf("read the zot Deployment: %w", err)
+		return fmt.Errorf("read the zot DaemonSet: %w", err)
 	}
-	if !rolledOut(zot) {
+	if !daemonSetRolledOut(zot) {
 		return errors.New("zot is not available yet")
 	}
 	manager, err := cs.AppsV1().DaemonSets(managerNamespace).Get(ctx, managerDaemonSet, metav1.GetOptions{})
@@ -186,17 +186,6 @@ func nodeBack(node *corev1.Node, before string) error {
 		}
 	}
 	return errors.New("the node is not Ready yet")
-}
-
-// rolledOut reports whether every replica of d runs its latest template and is available.
-func rolledOut(d *appsv1.Deployment) bool {
-	want := int32(1)
-	if d.Spec.Replicas != nil {
-		want = *d.Spec.Replicas
-	}
-	st := d.Status
-	return want > 0 && st.ObservedGeneration >= d.Generation && st.UpdatedReplicas == want && st.AvailableReplicas == want &&
-		st.Replicas == want
 }
 
 // daemonSetRolledOut reports whether every node of d runs its latest template and is available.

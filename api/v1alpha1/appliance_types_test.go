@@ -155,7 +155,7 @@ func TestClusterAddressOneOf(t *testing.T) {
 func TestTagPattern(t *testing.T) {
 	for tag, ok := range map[string]bool{
 		"hsm": true, "site-a": true, "0": true, strings.Repeat("a", 31): true,
-		strings.Repeat("a", 32): false, "HSM": false, "-hsm": false, "site.a": false,
+		strings.Repeat("a", 32): false, "HSM": false, "-hsm": false, "site.a": false, "hsm-": false, "a-": false,
 	} {
 		t.Run("node "+tag, func(t *testing.T) {
 			a := newAppliance(v1alpha1.ApplianceName)

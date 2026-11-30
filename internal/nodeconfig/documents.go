@@ -3,14 +3,18 @@
 package nodeconfig
 
 import (
+	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/siderolabs/go-pointer"
 	"github.com/siderolabs/talos/pkg/machinery/config/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/cri"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/meta"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
@@ -133,23 +137,78 @@ func RegistryAuthConfig(r RegistryAuth) *cri.RegistryAuthConfigV1Alpha1 {
 	return doc
 }
 
+// mirrorPort is the port zot listens on.
+const mirrorPort = "5443"
+
 // MirrorHost is where zot serves the node: its loopback address and zot's port.
-const MirrorHost = "127.0.0.1:5443"
+const MirrorHost = "127.0.0.1:" + mirrorPort
 
 // RegistryMirrors returns the documents that send the pulls from each registry of upstreams to zot first, trusting
-// the CA caPEM. A pull zot cannot serve falls back to the upstream registry.
-func RegistryMirrors(caPEM []byte, upstreams []string) []config.Document {
-	docs := make([]config.Document, 0, len(upstreams)+1)
-	for _, host := range upstreams {
-		doc := cri.NewRegistryMirrorConfigV1Alpha1(host)
-		doc.RegistryEndpoints = []cri.RegistryEndpoint{{
-			// zot keeps each image under its upstream registry's name.
-			EndpointURL:          meta.URL{URL: &url.URL{Scheme: "https", Host: MirrorHost, Path: "/v2/" + release.MirrorPath(host)}},
-			EndpointOverridePath: pointer.To(true),
-		}}
+// the CA caPEM: on a voting node, empty votingAddrs, to its own zot; on a worker or a joining node to the zot of each
+// voting node at votingAddrs, in turn. A pull zot cannot serve falls back to the upstream registry.
+func RegistryMirrors(caPEM []byte, upstreams []string, votingAddrs []netip.Addr) []config.Document {
+	hosts := []string{MirrorHost}
+	if len(votingAddrs) > 0 {
+		hosts = make([]string, 0, len(votingAddrs))
+		for _, addr := range votingAddrs {
+			hosts = append(hosts, net.JoinHostPort(addr.String(), mirrorPort))
+		}
+	}
+	docs := make([]config.Document, 0, len(upstreams)+len(hosts))
+	for _, upstream := range upstreams {
+		doc := cri.NewRegistryMirrorConfigV1Alpha1(upstream)
+		for _, host := range hosts {
+			doc.RegistryEndpoints = append(doc.RegistryEndpoints, cri.RegistryEndpoint{
+				// zot keeps each image under its upstream registry's name.
+				EndpointURL:          meta.URL{URL: &url.URL{Scheme: "https", Host: host, Path: "/v2/" + release.MirrorPath(upstream)}},
+				EndpointOverridePath: pointer.To(true),
+			})
+		}
 		docs = append(docs, doc)
 	}
-	tls := cri.NewRegistryTLSConfigV1Alpha1(MirrorHost)
-	tls.TLSCA = string(caPEM)
-	return append(docs, tls)
+	for _, host := range hosts {
+		tls := cri.NewRegistryTLSConfigV1Alpha1(host)
+		tls.TLSCA = string(caPEM)
+		docs = append(docs, tls)
+	}
+	return docs
+}
+
+// Node-loss detection: the controller manager marks a node NotReady once it sent no status for nodeMonitorGracePeriod,
+// four of the kubelet's status updates every nodeStatusUpdateFrequency.
+const (
+	nodeMonitorGracePeriod    = "16s"
+	nodeStatusUpdateFrequency = "4s"
+
+	nodeMonitorGracePeriodArg    = "node-monitor-grace-period"
+	nodeStatusUpdateFrequencyKey = "nodeStatusUpdateFrequency"
+)
+
+// NodeDetectionKinds are the kinds of the documents that hold the node-loss detection timings.
+var NodeDetectionKinds = []string{k8s.KubeletConfig, k8s.KubeControllerManagerConfig}
+
+// NodeDetectionPatch returns the strategic merge patch that sets the node-loss detection timings in those documents
+// of docs that lack them: the kubelet's status update frequency on every node and, on a voting node, the controller
+// manager's grace period. It is nil when docs hold the timings or lack those documents; a patch never adds one, as
+// the documents name the images of their component.
+func NodeDetectionPatch(docs []config.Document, voting bool) []byte {
+	var parts []string
+	for _, doc := range docs {
+		switch d := doc.(type) {
+		case *k8s.KubeletConfigV1Alpha1:
+			if d.KubeletConfig.Object[nodeStatusUpdateFrequencyKey] != nodeStatusUpdateFrequency {
+				parts = append(parts, fmt.Sprintf("apiVersion: v1alpha1\nkind: %s\nconfig:\n  %s: %s\n",
+					k8s.KubeletConfig, nodeStatusUpdateFrequencyKey, nodeStatusUpdateFrequency))
+			}
+		case *k8s.KubeControllerManagerConfigV1Alpha1:
+			if voting && !slices.Equal(d.PodArgs.ToMap()[nodeMonitorGracePeriodArg], []string{nodeMonitorGracePeriod}) {
+				parts = append(parts, fmt.Sprintf("apiVersion: v1alpha1\nkind: %s\nextraArgs:\n  %s: %s\n",
+					k8s.KubeControllerManagerConfig, nodeMonitorGracePeriodArg, nodeMonitorGracePeriod))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return []byte(strings.Join(parts, "---\n"))
 }

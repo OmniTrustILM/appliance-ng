@@ -10,6 +10,10 @@ steps:
       - { kind: DaemonSet, namespace: kube-system, name: cilium-envoy, for: Rollout }
       - { kind: Deployment, namespace: kube-system, name: cilium-operator, for: Available }
       - { kind: Node, for: Ready }
+  - name: coredns
+    files: [coredns.yaml]
+    wait:
+      - { kind: Deployment, namespace: kube-system, name: coredns, for: Available }
   - name: storage
     files: [local-path-storage.yaml]
     namespaceLabels:
@@ -42,7 +46,7 @@ steps:
     wait:
       - { kind: CustomResourceDefinition, name: middlewares.traefik.io, for: Established }
       - { kind: CustomResourceDefinition, name: tlsoptions.traefik.io, for: Established }
-      - { kind: Deployment, namespace: traefik, name: traefik, for: Available }
+      - { kind: DaemonSet, namespace: traefik, name: traefik, for: Rollout }
   - name: ilm-operator
     files: [ilm-operator.yaml, ilm-edge.yaml]
     wait:
@@ -51,4 +55,4 @@ steps:
   - name: registry
     files: [zot.yaml]
     wait:
-      - { kind: Deployment, namespace: appliance-system, name: zot, for: Available }
+      - { kind: DaemonSet, namespace: appliance-system, name: zot, for: Rollout }

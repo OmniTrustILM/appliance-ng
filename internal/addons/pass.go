@@ -178,8 +178,14 @@ func hold(docs []byte, holds Holds) ([]byte, error) {
 	if len(holds) == 0 {
 		return docs, nil
 	}
+	return transform(docs, func(u *unstructured.Unstructured) (bool, error) { return holdObject(u, holds) })
+}
+
+// transform returns docs with each object passed to change, which reports whether it changed it, or docs unchanged
+// when it changed none.
+func transform(docs []byte, change func(u *unstructured.Unstructured) (bool, error)) ([]byte, error) {
 	var out [][]byte
-	held := false
+	changed := false
 	decoder := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(docs), 4096)
 	for {
 		obj := map[string]any{}
@@ -193,31 +199,30 @@ func hold(docs []byte, holds Holds) ([]byte, error) {
 		if len(obj) == 0 {
 			continue
 		}
-		doc, changed, err := holdObject(obj, holds)
+		c, err := change(&unstructured.Unstructured{Object: obj})
 		if err != nil {
 			return nil, err
 		}
-		held = held || changed
+		changed = changed || c
+		doc, err := yaml.Marshal(obj)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, doc)
 	}
-	if !held {
+	if !changed {
 		return docs, nil
 	}
 	return bytes.Join(out, []byte("---\n")), nil
 }
 
-// holdObject encodes obj, with the replicas held when it is a held Deployment.
-func holdObject(obj map[string]any, holds Holds) ([]byte, bool, error) {
-	u := &unstructured.Unstructured{Object: obj}
+// holdObject sets the replicas of u when it is a held Deployment and reports whether it is.
+func holdObject(u *unstructured.Unstructured, holds Holds) (bool, error) {
 	replicas, held := holds[u.GetNamespace()+"/"+u.GetName()]
-	held = held && u.GetKind() == "Deployment"
-	if held {
-		if err := unstructured.SetNestedField(obj, int64(replicas), "spec", "replicas"); err != nil {
-			return nil, false, err
-		}
+	if !held || u.GetKind() != "Deployment" {
+		return false, nil
 	}
-	doc, err := yaml.Marshal(obj)
-	return doc, held, err
+	return true, unstructured.SetNestedField(u.Object, int64(replicas), "spec", "replicas")
 }
 
 func objectName(w kube.WaitFor) string {

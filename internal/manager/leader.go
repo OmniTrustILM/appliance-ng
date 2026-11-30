@@ -48,6 +48,8 @@ type Lease struct {
 	// led is set while this manager holds the Lease and cleared when it releases it.
 	led  bool
 	lost bool
+	// commit is held while a copy received from the leader is committed, and while this manager takes the lead.
+	commit sync.Mutex
 }
 
 // NewLease returns the Lease of the manager on the node node, written with cfg. onLost is called once when the
@@ -126,20 +128,38 @@ func (l *Lease) written(record resourcelock.LeaderElectionRecord, sent time.Time
 	if err != nil {
 		return
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	if record.HolderIdentity == l.Identity() {
+		if !l.fresh() {
+			// Taking the lead waits for a copy being committed, which is refused once this manager leads.
+			l.commit.Lock()
+			defer l.commit.Unlock()
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
 		l.renewed, l.led = sent, true
 		return
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.renewed, l.led = time.Time{}, false
+}
+
+// Following runs commit, the commit of a copy received from the leader, unless this manager leads, and keeps it from
+// taking the lead until commit returns, so that no copy lands after this manager began to write as the leader.
+func (l *Lease) Following(commit func() error) error {
+	l.commit.Lock()
+	defer l.commit.Unlock()
+	if l.Leading() {
+		return peer.ErrNotFollower
+	}
+	return commit()
 }
 
 // Check returns ErrNotLeader unless this manager holds the Lease and renewed it less than RenewDeadline ago. A
 // manager that led and fails the check calls onLost.
 func (l *Lease) Check() error {
 	l.mu.Lock()
-	fresh := !l.renewed.IsZero() && l.now().Sub(l.renewed) < RenewDeadline
+	fresh := l.freshLocked()
 	lost := !fresh && l.led && !l.lost
 	if lost {
 		l.lost = true
@@ -152,6 +172,17 @@ func (l *Lease) Check() error {
 		return ErrNotLeader
 	}
 	return nil
+}
+
+// fresh reports whether this manager renewed the Lease less than RenewDeadline ago.
+func (l *Lease) fresh() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.freshLocked()
+}
+
+func (l *Lease) freshLocked() bool {
+	return !l.renewed.IsZero() && l.now().Sub(l.renewed) < RenewDeadline
 }
 
 // Leading reports whether Check passes.
@@ -213,6 +244,42 @@ func (l *Lease) Talos(access func(context.Context) (talos.Node, error)) func(con
 		}
 		return fencedNode{Node: node, lease: l}, nil
 	}
+}
+
+// Cluster returns access to the Talos API of every node that fails with ErrNotLeader unless Check passes. Each node
+// it returns is fenced as Talos fences the local node, and so are the cluster's own changes.
+func (l *Lease) Cluster(access func(context.Context) (talos.Cluster, error)) func(context.Context) (talos.Cluster, error) {
+	return func(ctx context.Context) (talos.Cluster, error) {
+		if err := l.Check(); err != nil {
+			return nil, err
+		}
+		c, err := access(ctx)
+		if err != nil || c == nil {
+			return c, err
+		}
+		return fencedCluster{Cluster: c, lease: l}, nil
+	}
+}
+
+// fencedCluster is a Talos cluster whose nodes and calls that change the cluster fail with ErrNotLeader unless Check
+// passes; reads pass.
+type fencedCluster struct {
+	talos.Cluster
+	lease *Lease
+}
+
+func (c fencedCluster) Local() talos.Node { return fencedNode{Node: c.Cluster.Local(), lease: c.lease} }
+
+func (c fencedCluster) Node(name string) talos.Node {
+	return fencedNode{Node: c.Cluster.Node(name), lease: c.lease}
+}
+
+func (c fencedCluster) RemoveEtcdMember(ctx context.Context, id uint64) error {
+	return fencedNode{lease: c.lease}.fenced(func() error { return c.Cluster.RemoveEtcdMember(ctx, id) })
+}
+
+func (c fencedCluster) Reset(ctx context.Context, node string) error {
+	return fencedNode{lease: c.lease}.fenced(func() error { return c.Cluster.Reset(ctx, node) })
 }
 
 // fencedNode is a Talos node whose calls that change the node fail with ErrNotLeader unless Check passes; reads

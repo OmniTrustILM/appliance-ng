@@ -1,5 +1,10 @@
 # Traefik is the appliance edge: HTTPS on the node's port 443, HTTP on port 80 redirected to it by the
-# lowest-priority router below, so the ACME HTTP-01 solver's route on port 80 still answers.
+# lowest-priority router below, so the ACME HTTP-01 solver's route on port 80 still answers. It runs on every voting
+# node, so ILM answers on whichever of them a browser reaches.
+deployment:
+  kind: DaemonSet
+nodeSelector:
+  node-role.kubernetes.io/control-plane: ""
 ports:
   web:
     hostPort: 80
