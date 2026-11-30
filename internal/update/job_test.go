@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -207,6 +208,40 @@ func (f *fakeTagger) TagImages(_ context.Context, images []bundle.ImageRef) erro
 	return f.err
 }
 
+// TaggedImages reports every image tagged, as TagImages tagged them.
+func (f *fakeTagger) TaggedImages(_ context.Context, images []bundle.ImageRef) ([]bundle.ImageRef, error) {
+	return images, nil
+}
+
+// tagsPeer is another voting node's registry that tags the images it is asked about from its ready-th question on,
+// or fails every question with err.
+type tagsPeer struct {
+	update.Peer
+	mu    sync.Mutex
+	asked int
+	ready int
+	err   error
+}
+
+func (p *tagsPeer) TaggedImages(_ context.Context, images []bundle.ImageRef) ([]bundle.ImageRef, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked++
+	if p.err != nil {
+		return nil, p.err
+	}
+	if p.asked < p.ready {
+		return images[:len(images)-1], nil
+	}
+	return images, nil
+}
+
+func (p *tagsPeer) questions() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.asked
+}
+
 func (f *fakeTagger) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -271,6 +306,9 @@ type jobEnv struct {
 	addonLock  sync.Locker
 	// releaseILM is the ILM version the running release embeds, oldILM when empty.
 	releaseILM string
+	// peers are the registries of the other voting nodes; peerTimeout bounds the wait for them, the default when zero.
+	peers       []update.Peer
+	peerTimeout time.Duration
 
 	mu sync.Mutex
 	// applyOperator lets the add-on pass apply the bundle's operator; reject makes the operator refuse ILM 2.20.0.
@@ -481,6 +519,9 @@ func (e *jobEnv) newJobsWithRestorer(backups update.JobBackups, restorer update.
 		Upstreams:        e.upstreams,
 		AddonSteps:       e.addonSteps,
 		AddonLock:        e.addonLock,
+		Peers:            func(context.Context) ([]update.Peer, error) { return e.peers, nil },
+		PeerTimeout:      e.peerTimeout,
+		PeerPoll:         5 * time.Millisecond,
 	})
 }
 
@@ -718,6 +759,34 @@ func TestUpdateRefusesAnOlderOperatorWithoutAReportedOne(t *testing.T) {
 		t.Fatalf("start of a bundle with an older operator: %v, want %s", err, update.OperatorOlderThanRunning)
 	}
 	e.wantHoldFree()
+}
+
+// TestUpdateAwaitsTheFollowersTags moves past the images step only once the registry of each voting node that answers
+// tags the bundle's images, warns of a node that does not answer, and goes on after the wait for one that never
+// tags them.
+func TestUpdateAwaitsTheFollowersTags(t *testing.T) {
+	e := newJobEnv(t, newerOperator)
+	late := &tagsPeer{ready: 3}
+	e.peers = []update.Peer{late, &tagsPeer{err: errors.New("connection refused")}}
+	jobs := e.newJobs()
+	e.start(jobs)
+	if u := e.waitEnded(jobs); u.Step != update.StepDone {
+		t.Fatalf("update %+v", u)
+	}
+	if late.questions() < 3 {
+		t.Errorf("asked the late node %d times, want until it tags the images", late.questions())
+	}
+	if got := strings.Count(e.logs.String(), "does not tag the bundle's images yet"); got != 1 {
+		t.Errorf("%d warnings, want one for the node that does not answer:\n%s", got, e.logs)
+	}
+
+	e2 := newJobEnv(t, newerOperator)
+	e2.peers, e2.peerTimeout = []update.Peer{&tagsPeer{ready: 1 << 30}}, 50*time.Millisecond
+	jobs = e2.newJobs()
+	e2.start(jobs)
+	if u := e2.waitEnded(jobs); u.Step != update.StepDone || !strings.Contains(e2.logs.String(), "not ready in time") {
+		t.Errorf("update %+v after a node that never tags the images:\n%s", u, e2.logs)
+	}
 }
 
 func TestPlatformUpdateFetchesABundleNotLoaded(t *testing.T) {

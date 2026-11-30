@@ -246,7 +246,7 @@ spec:
                           description: Tags are short names that place connectors
                             on the node.
                           items:
-                            pattern: ^[a-z0-9][a-z0-9-]{0,30}$
+                            pattern: ^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$
                             type: string
                           maxItems: 8
                           type: array
@@ -389,7 +389,7 @@ spec:
                         nodeTag:
                           description: NodeTag places a connector on the nodes with
                             this tag; empty runs it on any node.
-                          pattern: ^[a-z0-9][a-z0-9-]{0,30}$
+                          pattern: ^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$
                           type: string
                       required:
                       - name
@@ -824,6 +824,16 @@ spec:
                       properties:
                         address:
                           type: string
+                        configPending:
+                          description: |-
+                            ConfigPending tells whether the node does not run the cluster's configuration yet; it is applied again until
+                            the node takes it.
+                          type: boolean
+                        copyBehind:
+                          description: |-
+                            CopyBehind tells whether the node lacks some of the leader's audit log, local backups or bundle files; it is
+                            caught up once it answers.
+                          type: boolean
                         cpus:
                           format: int32
                           type: integer

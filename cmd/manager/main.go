@@ -50,6 +50,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/registry"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
+	"github.com/OmniTrustILM/appliance-ng/internal/replica"
 	"github.com/OmniTrustILM/appliance-ng/internal/restore"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 	"github.com/OmniTrustILM/appliance-ng/internal/update"
@@ -165,23 +166,9 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if err != nil {
 		return err
 	}
-	// The managers of the voting nodes elect a leader, which alone runs the controllers, jobs and schedules. Metrics
-	// are off; the console listener serves the health check. The issued cluster access is read past the cache, so
-	// that no informer watches every ServiceAccount and ConfigMap.
-	mgr, err := ctrl.NewManager(cfg, manager.ElectionOptions(ctrl.Options{
-		Scheme:                 scheme,
-		Metrics:                metricsserver.Options{BindAddress: "0"},
-		HealthProbeBindAddress: "0",
-		Cache:                  manager.CacheOptions(),
-		Client: client.Options{Cache: &client.CacheOptions{
-			DisableFor: []client.Object{&corev1.ServiceAccount{}, &corev1.ConfigMap{}, &rbacv1.ClusterRoleBinding{}},
-		}},
-	}, lease))
+	mgr, err := newManager(cfg, scheme, lease)
 	if err != nil {
-		return fmt.Errorf("create the controller manager: %w", err)
-	}
-	if err := mgr.Add(manager.OnLeader(lease.Watch)); err != nil {
-		return fmt.Errorf("add the watch of the lease: %w", err)
+		return err
 	}
 	opened, err := audit.Open(data)
 	if err != nil {
@@ -214,10 +201,15 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	}
 	users := auth.NewSecretUserStore(direct, manager.SystemNamespace)
 	// One Talos client for the controllers and the API.
-	talosAccess := lease.Talos(manager.TalosAccess(filepath.Join(constants.ServiceAccountMountPath, constants.TalosconfigFilename),
-		talosEndpoint, talos.DialAPI))
+	localTalos := manager.TalosAccess(filepath.Join(constants.ServiceAccountMountPath, constants.TalosconfigFilename),
+		talosEndpoint, talos.DialAPI)
+	talosAccess := lease.Talos(localTalos)
+	// Every node is reached through the local node's apid at its Kubernetes node's internal address.
+	nodesAccess := lease.Cluster(manager.ClusterAccess(localTalos, func(ctx context.Context, name string) (string, error) {
+		return kube.InternalAddress(ctx, mgr.GetClient(), name)
+	}))
 	upstreams := manager.MirrorUpstreams(ctx, mgr.GetAPIReader(), rel, log)
-	if err := setupNodeControllers(mgr, users, talosAccess, reconciler, upstreams); err != nil {
+	if err := setupNodeControllers(mgr, users, talosAccess, nodesAccess, reconciler, upstreams); err != nil {
 		return err
 	}
 
@@ -234,9 +226,15 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if err != nil {
 		return err
 	}
+	id := peer.NewIdentity(log, mgr.GetAPIReader(), os.Getenv(kube.NodeNameEnv))
+	files := replica.NewSet(data)
+	copier, err := addCopier(mgr, log, lease, id, files)
+	if err != nil {
+		return err
+	}
 	s := services{
 		mgr: mgr, direct: direct, audit: auditLog, log: log, upstreams: upstreams, external: backup.ExternalDumpers(direct, cfg, postgres),
-		talos: talosAccess, console: consoleCheck(direct, cert, listen),
+		talos: talosAccess, console: consoleCheck(direct, cert, listen), replicas: copier,
 	}
 	ops, err := newOperations(s, rel, reconciler, data, updateRepository)
 	if err != nil {
@@ -271,23 +269,67 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		UpdatesDir: filepath.Join(data, updatesDir),
 		Platform:   ops.jobs,
 	})
-	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease); err != nil {
+	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, id, files); err != nil {
 		return err
 	}
 	return mgr.Start(ctx)
 }
 
+// newManager returns the controller manager on cfg. The managers of the voting nodes elect a leader with lease, which
+// alone runs the controllers, jobs and schedules. Metrics are off; the console listener serves the health check. The
+// issued cluster access is read past the cache, so that no informer watches every ServiceAccount and ConfigMap.
+func newManager(cfg *rest.Config, scheme *runtime.Scheme, lease *manager.Lease) (crmanager.Manager, error) {
+	mgr, err := ctrl.NewManager(cfg, manager.ElectionOptions(ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Cache:                  manager.CacheOptions(),
+		Client: client.Options{Cache: &client.CacheOptions{
+			DisableFor: []client.Object{&corev1.ServiceAccount{}, &corev1.ConfigMap{}, &rbacv1.ClusterRoleBinding{}},
+		}},
+	}, lease))
+	if err != nil {
+		return nil, fmt.Errorf("create the controller manager: %w", err)
+	}
+	if err := mgr.Add(manager.OnLeader(lease.Watch)); err != nil {
+		return nil, fmt.Errorf("add the watch of the lease: %w", err)
+	}
+	return mgr, nil
+}
+
+// addCopier adds to mgr the copies of the files on the leader to the other voting nodes, reached with the peer
+// identity id, after removing the copies a restart cut off on this node.
+func addCopier(mgr crmanager.Manager, log *slog.Logger, lease *manager.Lease, id *peer.Identity, files *replica.Set) (*replica.Copier, error) {
+	if err := files.Clean(); err != nil {
+		log.Warn("could not remove the copies a restart cut off", "error", err)
+	}
+	copier := &replica.Copier{
+		Files: files, Peer: peer.NewFileClient(id), Nodes: peer.Voters(mgr.GetCache()), Self: os.Getenv(kube.NodeNameEnv),
+		Check: lease.Check, Report: manager.RecordCopies(mgr.GetClient()), Log: log,
+	}
+	if err := mgr.Add(manager.OnLeader(copier.Run)); err != nil {
+		return nil, fmt.Errorf("add the copies to the other voting nodes: %w", err)
+	}
+	return copier, nil
+}
+
 // addConsole adds to mgr the console on the console address, serving the API's handler on the leader and forwarding
-// it to the leader elsewhere, the peer listener, which serves it to the other managers while this one leads, and the
-// refresh of their certificates.
-func addConsole(mgr crmanager.Manager, log *slog.Logger, addrs listeners, handler http.Handler, cert *console.Certificate, lease *manager.Lease) error {
-	node, reader := os.Getenv(kube.NodeNameEnv), mgr.GetAPIReader()
-	id := peer.NewIdentity(log, reader, node)
+// it to the leader elsewhere, the peer listener, which serves it to the other managers while this one leads and
+// receives the leader's copies of files while it follows, and the refresh of their certificates. The leader and the
+// voting nodes are read from the cache.
+func addConsole(mgr crmanager.Manager, log *slog.Logger, addrs listeners, handler http.Handler, cert *console.Certificate, lease *manager.Lease, id *peer.Identity, files *replica.Set) error {
+	node, cache := os.Getenv(kube.NodeNameEnv), mgr.GetCache()
+	leader := peer.LeaderAddress(cache, node)
 	router := &peer.Router{
-		API: handler, Leading: lease.Leading, Leader: peer.LeaderAddress(reader, node), Forward: peer.NewForwarder(log, id).Forward,
+		API: handler, Leading: lease.Leading, Leader: leader, Forward: peer.NewForwarder(log, id).Forward,
 		Recheck: manager.RetryPeriod, Log: log,
 	}
-	peerServer := console.NewPeerServer(log, addrs.peer, peer.Accept(handler, lease.Leading), id.ServerConfig(peer.VotingAddresses(reader)))
+	copies := peer.Files(log, files, lease.Leading, lease.Following, leader)
+	peerMux := http.NewServeMux()
+	peerMux.Handle(peer.FilesPath, copies)
+	peerMux.Handle(peer.FilesPath+"/", copies)
+	peerMux.Handle("/", peer.Accept(handler, lease.Leading))
+	peerServer := console.NewPeerServer(log, addrs.peer, peerMux, id.ServerConfig(peer.VotingAddresses(cache)))
 	for name, run := range map[string]func(context.Context) error{
 		"the peer certificate": func(ctx context.Context) error { return id.Run(ctx, certificateRefresh) },
 		"the peer listener":    func(ctx context.Context) error { return console.Serve(ctx, log, peerServer) },
@@ -326,6 +368,8 @@ type services struct {
 	// talos reaches the node's Talos API; console checks that the console answers.
 	talos   func(context.Context) (talos.Node, error)
 	console func(context.Context) error
+	// replicas copies new backups and bundles to the other voting nodes.
+	replicas *replica.Copier
 }
 
 // operations are the long operations, which share the backup runner's admission.
@@ -382,6 +426,7 @@ func newJobs(s services, rel *release.Manifest, backups *backup.Runner, restorer
 		Upstreams:  s.upstreams,
 		AddonSteps: steps,
 		AddonLock:  reconciler.OperatorLock,
+		Peers:      peerRegistries(reader, peer.Voters(s.mgr.GetCache()), os.Getenv(kube.NodeNameEnv)),
 	})
 	if err := s.mgr.Add(manager.OnLeader(jobs.KeepResuming)); err != nil {
 		return nil, fmt.Errorf("add the resumption of an interrupted update: %w", err)
@@ -408,7 +453,8 @@ func newBackupAndRestore(s services, rel *release.Manifest, reconciler *manager.
 
 // newUpdates returns the bundle loader and the finder of the bundles in repository, which checks daily with mgr. The
 // loader shares the admission of backups, pushes into zot with the push user's password, which never leaves the
-// manager, and starts with no upload left from before a restart.
+// manager, and starts with no upload left from before a restart. On every manager it loads the bundles copied to its
+// node into its node's zot, from the zot of another voting node, with the upstream tags the leader's zot holds.
 func newUpdates(s services, rel *release.Manifest, backups *backup.Runner, data, repository string) (*update.Loader, *update.Finder, error) {
 	repo, err := name.NewRepository(repository + "/" + release.BundleSystem)
 	if err != nil {
@@ -429,10 +475,16 @@ func newUpdates(s services, rel *release.Manifest, backups *backup.Runner, data,
 		Log:       s.log,
 		Release:   rel,
 		Upstreams: s.upstreams,
+		Replicas:  s.replicas,
+		Peers:     peerRegistries(reader, peer.Voters(s.mgr.GetCache()), os.Getenv(kube.NodeNameEnv)),
+		Leader:    leaderRegistry(reader, peer.LeaderAddress(s.mgr.GetCache(), os.Getenv(kube.NodeNameEnv))),
 		Dir:       filepath.Join(data, bundlesDir),
 		Uploads:   uploads,
 		Online:    online,
 	})
+	if err := s.mgr.Add(manager.OnEveryNode(loader.KeepLocal)); err != nil {
+		return nil, nil, fmt.Errorf("add the loads of the copied bundles: %w", err)
+	}
 	finder := update.NewFinder(update.FinderDeps{
 		Client: s.direct, Online: online, Release: rel, Dir: filepath.Join(data, bundlesDir), Uploads: uploads, Log: s.log,
 	})
@@ -466,8 +518,8 @@ func consoleCheck(reader client.Reader, cert *console.Certificate, listen string
 	}
 }
 
-// zotClient returns a client that pushes into zot on the node's loopback address, trusting the built-in CA.
-func zotClient(ctx context.Context, reader client.Reader) (*registry.Client, error) {
+// builtInRoots returns the pool of the built-in CA, which issues zot's certificate.
+func builtInRoots(ctx context.Context, reader client.Reader) (*x509.CertPool, error) {
 	ca, err := certs.RootCA(ctx, reader)
 	if err != nil {
 		return nil, err
@@ -475,6 +527,56 @@ func zotClient(ctx context.Context, reader client.Reader) (*registry.Client, err
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, errors.New("the built-in CA certificate does not parse")
+	}
+	return roots, nil
+}
+
+// peerRegistries returns a function that returns the zot of each voting node but self, read anonymously on its node
+// address and trusting the built-in CA.
+func peerRegistries(reader client.Reader, voters func(context.Context) ([]peer.Node, error), self string) func(context.Context) ([]update.Peer, error) {
+	return func(ctx context.Context) ([]update.Peer, error) {
+		nodes, err := voters(ctx)
+		if err != nil {
+			return nil, err
+		}
+		roots, err := builtInRoots(ctx, reader)
+		if err != nil {
+			return nil, err
+		}
+		var peers []update.Peer
+		for _, n := range nodes {
+			if n.NodeName != self {
+				peers = append(peers, registry.New(net.JoinHostPort(n.Address.String(), strconv.Itoa(registry.Port)), roots, "", ""))
+			}
+		}
+		return peers, nil
+	}
+}
+
+// leaderRegistry returns a function that returns the leader's zot, read anonymously on its node address and trusting
+// the built-in CA, or nil while no other manager leads.
+func leaderRegistry(reader client.Reader, leader func(context.Context) (string, error)) func(context.Context) (update.Peer, error) {
+	return func(ctx context.Context) (update.Peer, error) {
+		addr, err := leader(ctx)
+		if errors.Is(err, peer.ErrNoLeader) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		roots, err := builtInRoots(ctx, reader)
+		if err != nil {
+			return nil, err
+		}
+		return registry.New(net.JoinHostPort(addr, strconv.Itoa(registry.Port)), roots, "", ""), nil
+	}
+}
+
+// zotClient returns a client that pushes into zot on the node's loopback address, trusting the built-in CA.
+func zotClient(ctx context.Context, reader client.Reader) (*registry.Client, error) {
+	roots, err := builtInRoots(ctx, reader)
+	if err != nil {
+		return nil, err
 	}
 	secret := &corev1.Secret{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: kube.SystemNamespace, Name: registry.SecretName}, secret); err != nil {
@@ -484,9 +586,10 @@ func zotClient(ctx context.Context, reader client.Reader) (*registry.Client, err
 	return registry.New(endpoint, roots, registry.PushUser, string(secret.Data["password"])), nil
 }
 
-// setupNodeControllers sets up the hand-over and the node controllers with mgr; the node controller tells from the
-// add-on steps of reconciler whether zot is ready and mirrors upstreams.
-func setupNodeControllers(mgr crmanager.Manager, users auth.UserStore, talosAccess func(context.Context) (talos.Node, error), reconciler *manager.ApplianceReconciler, upstreams []string) error {
+// setupNodeControllers sets up the hand-over and the node controllers with mgr; the node controller configures every
+// node through nodesAccess, and tells from the add-on steps of reconciler whether zot is ready and mirrors upstreams.
+func setupNodeControllers(mgr crmanager.Manager, users auth.UserStore, talosAccess func(context.Context) (talos.Node, error),
+	nodesAccess func(context.Context) (talos.Cluster, error), reconciler *manager.ApplianceReconciler, upstreams []string) error {
 	handover := &manager.HandoverReconciler{
 		Client: mgr.GetClient(), Users: users, Recorder: mgr.GetEventRecorder(kube.ManagerFieldManager), Talos: talosAccess,
 	}
@@ -494,7 +597,7 @@ func setupNodeControllers(mgr crmanager.Manager, users auth.UserStore, talosAcce
 		return fmt.Errorf("set up the hand-over controller: %w", err)
 	}
 	node := &manager.NodeReconciler{
-		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder(kube.ManagerFieldManager), Talos: talosAccess,
+		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder(kube.ManagerFieldManager), Talos: talosAccess, Nodes: nodesAccess,
 		Cluster: reconciler.Cluster, Steps: reconciler.Steps, Upstreams: upstreams,
 	}
 	if err := node.SetupWithManager(mgr); err != nil {
@@ -535,6 +638,7 @@ func newBackupRunner(s services, rel *release.Manifest, dir string) (*backup.Run
 		Version:         version,
 		KeyedConnectors: keyedConnectors(rel),
 		Targets:         target.Deps{Client: s.direct, Config: cfg, Image: busybox, Namespace: kube.SystemNamespace},
+		Replicas:        s.replicas,
 		Log:             log,
 	})
 	err = mgr.Add(manager.OnLeader(func(ctx context.Context) error {

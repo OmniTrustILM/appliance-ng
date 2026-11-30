@@ -1,0 +1,20 @@
+# CoreDNS, which Talos creates at bootstrap and creates again only when it is missing, spread one replica per voting
+# node. The manager owns only these fields, which Talos' manifest does not set, so that a Kubernetes upgrade keeps them.
+# Only the pods of one revision count, so a rollout spreads the new pods whatever the old ones' nodes; the manager also
+# annotates the pod template with the number of voting nodes, so that a change of it rolls CoreDNS out again. One node
+# runs both replicas.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coredns
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: { k8s-app: kube-dns }
+          matchLabelKeys: [pod-template-hash]

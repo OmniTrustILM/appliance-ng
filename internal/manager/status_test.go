@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -51,7 +52,12 @@ func TestStatusVersions(t *testing.T) {
 	}
 
 	// Talos unreachable or failing: the last known versions stay and no error text reaches the status.
-	unreachable := &NodeReconciler{Client: testClient, Recorder: events.NewFakeRecorder(10), Talos: func(context.Context) (talos.Node, error) { return nil, errors.New("dial tcp: refused") }}
+	refused := errors.New("dial tcp: refused")
+	unreachable := &NodeReconciler{
+		Client: testClient, Recorder: events.NewFakeRecorder(10),
+		Talos: func(context.Context) (talos.Node, error) { return nil, refused },
+		Nodes: func(context.Context) (talos.Cluster, error) { return nil, refused },
+	}
 	mustReconcileNode(t, unreachable)
 	wantVersions(t, all)
 	node.versionsErr = errors.New("rpc error: deadline exceeded")
@@ -285,5 +291,42 @@ func TestVolumeStatusJudgesLowSpaceOnTheExactFreeSpace(t *testing.T) {
 	}
 	if got := volumeStatus(size, size*205/1000); got.FreeBytes*5 >= got.SizeBytes {
 		t.Errorf("the rounded free space %d is not below a fifth of %d; the test no longer covers the rounding", got.FreeBytes, got.SizeBytes)
+	}
+}
+
+// TestRecordCopiesMergesByHostName sets copyBehind on the entries of the nodes reported, keeping every other field and
+// entry, and adds an entry for a node the status does not list yet.
+func TestRecordCopiesMergesByHostName(t *testing.T) {
+	ctx := context.Background()
+	createAppliance(t, v1alpha1.ApplianceSpec{})
+	a := getAppliance(t)
+	a.Status.Cluster = &v1alpha1.ClusterStatus{Leader: "ilm.example.com", Nodes: []v1alpha1.NodeStatus{
+		{HostName: "ilm.example.com", Ready: true},
+		{HostName: "ilm2.example.com", Ready: true, CopyBehind: true},
+	}}
+	if err := testClient.Status().Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	record := RecordCopies(testClient)
+	if err := record(ctx, map[string]bool{"ilm2.example.com": false, "ilm3.example.com": true}); err != nil {
+		t.Fatal(err)
+	}
+	want := &v1alpha1.ClusterStatus{Leader: "ilm.example.com", Nodes: []v1alpha1.NodeStatus{
+		{HostName: "ilm.example.com", Ready: true},
+		{HostName: "ilm2.example.com", Ready: true},
+		{HostName: "ilm3.example.com", CopyBehind: true},
+	}}
+	if got := getAppliance(t).Status.Cluster; !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("cluster status %+v, want %+v", got, want)
+	}
+	if err := record(ctx, nil); err != nil {
+		t.Error(err)
+	}
+
+	if err := testClient.Delete(ctx, getAppliance(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := record(ctx, map[string]bool{"ilm2.example.com": true}); err == nil {
+		t.Error("recorded without an Appliance")
 	}
 }

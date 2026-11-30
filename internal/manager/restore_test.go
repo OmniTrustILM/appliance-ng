@@ -228,7 +228,7 @@ func TestAddonPassHoldsOperatorStoppedDuringThePass(t *testing.T) {
 	cluster := &stoppingCluster{t: t, lock: lock}
 	r, _ := newReconciler(testClient, cluster)
 	r.OperatorLock = lock
-	r.Addons = fstest.MapFS{"a.yaml": {Data: []byte("a")}, "op.yaml": {Data: []byte(operatorDeployment)}}
+	r.Addons = fstest.MapFS{"a.yaml": {Data: []byte("kind: ConfigMap\n")}, "op.yaml": {Data: []byte(operatorDeployment)}}
 	r.Steps = []kube.Step{{Name: "first", Files: []string{"a.yaml"}}, {Name: "ilm-operator", Files: []string{"op.yaml"}}}
 	// The status write that ends the reconcile conflicts with the restore's step change; the pass is what counts.
 	_, _ = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ApplianceName}})

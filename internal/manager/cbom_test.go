@@ -33,7 +33,7 @@ func cbomReconciler(t *testing.T, c client.Client) *ApplianceReconciler {
 		t.Fatal(err)
 	}
 	r, _ := newReconciler(c, &fakeCluster{})
-	r.Addons = fstest.MapFS{"a.yaml": {Data: []byte("a")}, chart.File: {Data: data}}
+	r.Addons = fstest.MapFS{"a.yaml": {Data: []byte("kind: ConfigMap\n")}, chart.File: {Data: data}}
 	return r
 }
 

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/netip"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 
 	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,6 +51,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
+	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 	"github.com/OmniTrustILM/appliance-ng/internal/update"
@@ -166,11 +169,14 @@ const (
 	auditSuccess          = "success"
 )
 
-// CacheOptions limits the informer cache of Secrets to the system namespace: the reconciler reads only the
-// Secrets the Appliance references there, and its RBAC grants no cluster-wide read of Secrets.
+// CacheOptions limits the informer cache of Secrets and Leases to the system namespace: the reconciler reads only the
+// Secrets the Appliance references there, the peer lookups only the leader election Lease, and the manager's RBAC
+// grants no cluster-wide read of either.
 func CacheOptions() cache.Options {
+	system := map[string]cache.Config{SystemNamespace: {}}
 	return cache.Options{ByObject: map[client.Object]cache.ByObject{
-		&corev1.Secret{}: {Namespaces: map[string]cache.Config{SystemNamespace: {}}},
+		&corev1.Secret{}:        {Namespaces: system},
+		&coordinationv1.Lease{}: {Namespaces: system},
 	}}
 }
 
@@ -287,7 +293,7 @@ func (r *ApplianceReconciler) reconcile(ctx context.Context, a *v1alpha1.Applian
 			return ctrl.Result{}, err
 		}
 	}
-	// zot's Deployment mounts the Secret, so the add-on pass would wait for it forever without it.
+	// zot's DaemonSet mounts the Secret, so the add-on pass would wait for it forever without it.
 	if err := ensureRegistrySecret(ctx, r.Client); err != nil {
 		setCondition(a, v1alpha1.ConditionAddonsReady, metav1.ConditionFalse, reasonFailed, messageAddonsFailed)
 		return ctrl.Result{}, err
@@ -426,6 +432,9 @@ func (r *ApplianceReconciler) addonsProgress(ctx context.Context, a *v1alpha1.Ap
 		progress, err = addons.Check(ctx, r.Cluster, r.Steps)
 		return progress, false, err
 	}
+	if files, err = r.clusterAddons(ctx, a, files); err != nil {
+		return addons.Progress{}, false, err
+	}
 	progress, err = addons.Pass(ctx, r.Cluster, r.Steps, files, operatorHold{r})
 	if errors.Is(err, errUpdateHeld) {
 		// A system update began to hold the pass while it ran.
@@ -452,6 +461,19 @@ func (r *ApplianceReconciler) checkHeld(ctx context.Context, live *v1alpha1.Appl
 	}
 	progress, err := addons.CheckApplied(ctx, r.Cluster, r.Steps, applied)
 	return progress, true, err
+}
+
+// clusterAddons returns files with the add-ons placed on the voting nodes of a.
+func (r *ApplianceReconciler) clusterAddons(ctx context.Context, a *v1alpha1.Appliance, files fs.FS) (fs.FS, error) {
+	nodes, err := peer.VotingNodes(ctx, r.Client, a)
+	if err != nil {
+		return nil, err
+	}
+	voting := make([]netip.Addr, 0, len(nodes))
+	for _, n := range nodes {
+		voting = append(voting, n.Address)
+	}
+	return addons.Patched(files, addons.ClusterPatches(voting)), nil
 }
 
 // errBundleMissing is the installed platform bundle whose files are not on the data volume.

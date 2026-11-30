@@ -46,10 +46,13 @@ const (
 // ErrNoNotes is returned by Notes for a bundle without stored notes.
 var ErrNoNotes = errors.New("no release notes for the bundle")
 
-// Registry is the appliance's registry the loader pushes bundles into.
+// Registry is the registry of the manager's node, which the loader pushes bundles into.
 type Registry interface {
 	PushBundle(ctx context.Context, b registry.Source, md bundle.Metadata, progress func(done, total int64)) error
 	Prune(ctx context.Context, kind string, keep []string) error
+	Bundles(ctx context.Context, kind string) ([]string, error)
+	TagImages(ctx context.Context, images []bundle.ImageRef) error
+	TaggedImages(ctx context.Context, images []bundle.ImageRef) ([]bundle.ImageRef, error)
 }
 
 // Admission is what every long operation shares: backups, restores, updates and loads.
@@ -69,13 +72,25 @@ type AuditWriter interface {
 	Write(e audit.Entry) error
 }
 
-// LoaderDeps is what a Loader needs. Key, Arch, Now, Space, LoadTimeout and FetchTimeout default to the embedded
-// signing key, the manager's arch, time.Now, storage.Check, LoadTimeout and FetchTimeout.
+// Replicas copies new files to the other voting nodes.
+type Replicas interface {
+	// Await returns once every voting node that answers holds the file, or every file of the directory, at name.
+	Await(ctx context.Context, name string) error
+}
+
+// LoaderDeps is what a Loader needs. Key, Arch, Now, Space, LoadTimeout, FetchTimeout and PeerTimeout default to the
+// embedded signing key, the manager's arch, time.Now, storage.Check, LoadTimeout, FetchTimeout and PeerTimeout.
 type LoaderDeps struct {
 	// Client reads the Appliance and writes its status.
 	Client client.Client
-	// Registry returns a client that pushes into the appliance's registry.
-	Registry  func(ctx context.Context) (Registry, error)
+	// Registry returns a client that pushes into the registry of the manager's node.
+	Registry func(ctx context.Context) (Registry, error)
+	// Peers returns the registries of the other voting nodes, which LoadLocal reads a bundle's images from; nil
+	// reads none.
+	Peers func(ctx context.Context) ([]Peer, error)
+	// Leader returns the leader's registry, whose upstream tags of a stored bundle's images LoadLocal copies, or nil
+	// while this manager leads; nil copies none.
+	Leader    func(ctx context.Context) (Peer, error)
 	Admission Admission
 	Backups   LocalBackups
 	Audit     AuditWriter
@@ -85,6 +100,9 @@ type LoaderDeps struct {
 	// Upstreams are the registries the registry mirror serves, which a platform bundle's images must come from; they
 	// default to the release's.
 	Upstreams []string
+	// Replicas copies the files of each loaded bundle to the other voting nodes before it is recorded as loaded; nil
+	// copies nothing.
+	Replicas Replicas
 	// Dir keeps the verified bundle files in <kind>/<version>-<arch>/ and the cached notes of bundles found online.
 	Dir string
 	// Uploads keeps the uploaded bundles until they are loaded and the bundles fetched online while they are checked.
@@ -99,6 +117,9 @@ type LoaderDeps struct {
 	LoadTimeout time.Duration
 	// FetchTimeout bounds a Fetch; it defaults to FetchTimeout.
 	FetchTimeout time.Duration
+	// PeerTimeout bounds the wait of a load for the other voting nodes' registries; it defaults to PeerTimeout.
+	// PeerPoll is how often they are asked; it defaults to 10 s.
+	PeerTimeout, PeerPoll time.Duration
 }
 
 func (d *LoaderDeps) defaults() {
@@ -123,6 +144,12 @@ func (d *LoaderDeps) defaults() {
 	if d.FetchTimeout == 0 {
 		d.FetchTimeout = FetchTimeout
 	}
+	if d.PeerTimeout == 0 {
+		d.PeerTimeout = PeerTimeout
+	}
+	if d.PeerPoll == 0 {
+		d.PeerPoll = peerPoll
+	}
 }
 
 // LoadTimeout bounds the load of an uploaded bundle, which pushes all its images into the registry.
@@ -145,12 +172,14 @@ type Loader struct {
 	deps LoaderDeps
 	mu   sync.Mutex
 	last LoadState
+	// warned holds, as <kind>/<tag>, the stored bundles whose failure to load into the node's registry was warned of.
+	warned map[string]bool
 }
 
 // NewLoader returns a Loader on deps.
 func NewLoader(deps LoaderDeps) *Loader {
 	deps.defaults()
-	return &Loader{deps: deps}
+	return &Loader{deps: deps, warned: map[string]bool{}}
 }
 
 // Last returns the latest load.
@@ -368,6 +397,8 @@ func (l *Loader) install(ctx context.Context, src registry.Source, f files, md b
 	if err := l.store(f, md); err != nil {
 		return fail("store the files", err)
 	}
+	l.awaitCopies(ctx, md)
+	l.awaitPeers(ctx, md)
 	keep := l.keep(md, cur)
 	if md.Kind == release.BundlePlatform {
 		back, err := l.wayBack(ctx)
@@ -384,6 +415,18 @@ func (l *Loader) install(ctx context.Context, src registry.Source, f files, md b
 	}
 	l.pruneDirs(md.Kind, keep)
 	return nil
+}
+
+// awaitCopies waits until the voting nodes that answer hold the files of md. A node that does not answer is caught up
+// later and fails nothing.
+func (l *Loader) awaitCopies(ctx context.Context, md bundle.Metadata) {
+	if l.deps.Replicas == nil {
+		return
+	}
+	if err := l.deps.Replicas.Await(ctx, filepath.Join(l.deps.Dir, md.Kind, tag(md.Version, md.Arch))); err != nil {
+		l.deps.Log.Warn("could not copy the bundle to the other voting nodes", "kind", md.Kind, "version", md.Version,
+			"error", err)
+	}
 }
 
 // tag is the name of a bundle in the registry and on the data volume.

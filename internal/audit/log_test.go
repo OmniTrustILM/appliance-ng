@@ -518,3 +518,61 @@ func TestFileIDStableOnceATornFirstLineEnds(t *testing.T) {
 		t.Errorf("fileID changed from %x to %x (%v) when the torn first line ended", torn, ended, err)
 	}
 }
+
+// TestWriteFollowsLeadersCopy writes after the entries the leader copied in while this manager followed: appended to
+// the open file, or into the file that replaced it.
+func TestWriteFollowsLeadersCopy(t *testing.T) {
+	dir := t.TempDir()
+	l, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	line, err := encode(entry(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(l.path(0), os.O_WRONLY|os.O_APPEND, fileMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(line); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if err := l.Write(entry(2)); err != nil {
+		t.Fatal(err)
+	}
+	if l.size != int64(2*len(line)) {
+		t.Errorf("size %d after an appended copy, want %d", l.size, 2*len(line))
+	}
+
+	copied := filepath.Join(dir, ".copy")
+	if err := os.WriteFile(copied, line, fileMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(copied, l.path(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Write(entry(3)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := l.Tail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Entry{entry(3), entry(1)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("entries %v, want %v", got, want)
+	}
+}
+
+func TestIsFile(t *testing.T) {
+	for name, want := range map[string]bool{
+		"audit.log": true, "audit.log.1": true, "audit.log.9": true, "audit.log.10": false, "audit.log.0": false,
+		"audit.log.01": false, "audit.log.x": false, "audit.log.": false, "other": false,
+	} {
+		if got := IsFile(name); got != want {
+			t.Errorf("IsFile(%q) = %v", name, got)
+		}
+	}
+}

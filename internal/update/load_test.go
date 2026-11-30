@@ -501,6 +501,14 @@ func (stalledRegistry) PushBundle(ctx context.Context, _ registry.Source, _ bund
 
 func (stalledRegistry) Prune(context.Context, string, []string) error { return nil }
 
+func (stalledRegistry) Bundles(context.Context, string) ([]string, error) { return nil, nil }
+
+func (stalledRegistry) TagImages(context.Context, []bundle.ImageRef) error { return nil }
+
+func (stalledRegistry) TaggedImages(context.Context, []bundle.ImageRef) ([]bundle.ImageRef, error) {
+	return nil, nil
+}
+
 // TestLoadTimesOut ends a load into a registry that stalls with the reason timeout and releases the admission.
 func TestLoadTimesOut(t *testing.T) {
 	e := newEnv(t)
@@ -654,4 +662,33 @@ func writeJSON(t *testing.T, p layout.Path, v any) (v1.Hash, int64) {
 		t.Fatal(err)
 	}
 	return h, size
+}
+
+// replicasFunc awaits the copies of a file with a function.
+type replicasFunc func(ctx context.Context, name string) error
+
+func (f replicasFunc) Await(ctx context.Context, name string) error { return f(ctx, name) }
+
+// TestLoadAwaitsCopiesBeforeLoaded reports a bundle loaded only after the copies of its directory to the voting nodes
+// that answer are awaited, and still loads it when awaiting fails.
+func TestLoadAwaitsCopiesBeforeLoaded(t *testing.T) {
+	e := newEnv(t)
+	var awaited []string
+	e.replicas = replicasFunc(func(_ context.Context, name string) error {
+		if loaded := e.appliance().Status.Updates; loaded != nil && len(loaded.Loaded) > 0 {
+			t.Errorf("bundle reported loaded before its copies: %+v", loaded.Loaded)
+		}
+		e.wantFiles(name)
+		awaited = append(awaited, name)
+		return errors.New("this manager no longer leads")
+	})
+	if _, err := e.loader().Load(t.Context(), release.BundlePlatform, e.upload(e.build(e.platform("1.1.0", "2.20.0")))); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(e.dir, release.BundlePlatform, "1.1.0-amd64")}; !slices.Equal(awaited, want) {
+		t.Errorf("awaited %v, want %v", awaited, want)
+	}
+	if loaded := e.appliance().Status.Updates.Loaded; len(loaded) != 1 {
+		t.Errorf("loaded %+v", loaded)
+	}
 }

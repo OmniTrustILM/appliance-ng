@@ -124,6 +124,7 @@ type JobBackups interface {
 // ImageTagger tags the images of a bundle in the appliance's registry under their upstream tags.
 type ImageTagger interface {
 	TagImages(ctx context.Context, images []bundle.ImageRef) error
+	TaggedImages(ctx context.Context, images []bundle.ImageRef) ([]bundle.ImageRef, error)
 }
 
 // TalosNode is the Talos API a system update drives.
@@ -194,12 +195,18 @@ type JobDeps struct {
 	// AddonLock, when set, is held by the add-on pass while it applies a step; a system update takes it once before
 	// its backup, so that no step applies after the update began to hold the pass.
 	AddonLock sync.Locker
+	// Peers returns the registries of the other voting nodes, which an update waits for to tag the bundle's images
+	// as this node's registry does; nil waits for none. PeerTimeout bounds that wait and PeerPoll is how often they
+	// are asked; they default to those of a load.
+	Peers                 func(ctx context.Context) ([]Peer, error)
+	PeerTimeout, PeerPoll time.Duration
 }
 
 func (d *JobDeps) defaults() {
-	loader := LoaderDeps{Arch: d.Arch, Now: d.Now, Space: d.Space}
+	loader := LoaderDeps{Arch: d.Arch, Now: d.Now, Space: d.Space, PeerTimeout: d.PeerTimeout, PeerPoll: d.PeerPoll}
 	loader.defaults()
 	d.Arch, d.Now, d.Space = loader.Arch, loader.Now, loader.Space
+	d.PeerTimeout, d.PeerPoll = loader.PeerTimeout, loader.PeerPoll
 	if d.Poll == 0 {
 		d.Poll = defaultPoll
 	}

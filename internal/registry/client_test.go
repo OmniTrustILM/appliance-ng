@@ -167,6 +167,28 @@ func TestPushBundleUnderUpstreamNames(t *testing.T) {
 	}
 }
 
+func TestBundleIndexReadsAPushedBundle(t *testing.T) {
+	c, _ := newClient(t)
+	b := newBundle(t, map[string]v1.Image{"ghcr.io/project-zot/zot-minimal:v2.1.0": newImage(t)})
+	if err := c.PushBundle(t.Context(), b, b.metadata("1.2.3"), nil); err != nil {
+		t.Fatal(err)
+	}
+	index, err := c.BundleIndex(t.Context(), "system", "1.2.3-amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := b.index.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := index.Digest(); err != nil || got != want {
+		t.Errorf("BundleIndex digest = %v, %v; want the pushed %v", got, err, want)
+	}
+	if _, err := c.BundleIndex(t.Context(), "system", "9.9.9-amd64"); err == nil || !strings.Contains(err.Error(), "9.9.9-amd64") {
+		t.Errorf("BundleIndex of a missing bundle = %v, want an error naming it", err)
+	}
+}
+
 // tagImage pushes img under the tag ref into c's registry, as installing a release does.
 func tagImage(t *testing.T, c *Client, ref string, img v1.Image) {
 	t.Helper()
@@ -728,5 +750,33 @@ func TestImagesOfAHostWithAPortAreKeptUnderAValidName(t *testing.T) {
 	}
 	if !exists(t, c, "localhost_5005/manager:x") {
 		t.Error("the image is not tagged x under localhost_5005/manager")
+	}
+}
+
+func TestTaggedImagesListsTheImagesItsTagsPointTo(t *testing.T) {
+	c, _ := newClient(t)
+	tagged, moved, untagged := newImage(t), newImage(t), newImage(t)
+	b := newBundle(t, map[string]v1.Image{"ghcr.io/tagged:v1": tagged, "ghcr.io/moved:v1": moved, "ghcr.io/untagged:v1": untagged})
+	if err := c.PushBundle(t.Context(), b, b.metadata("1.0.0"), nil); err != nil {
+		t.Fatal(err)
+	}
+	refs := []bundle.ImageRef{
+		{Ref: "ghcr.io/tagged:v1", Digest: digestOf(t, tagged)},
+		{Ref: "ghcr.io/moved:v1", Digest: digestOf(t, moved)},
+		{Ref: "ghcr.io/untagged:v1", Digest: digestOf(t, untagged)},
+		{Ref: "registry.k8s.io/pause@sha256:" + strings.Repeat("b", 64), Digest: digestOf(t, tagged)},
+	}
+	if err := c.TagImages(t.Context(), refs[:2]); err != nil {
+		t.Fatal(err)
+	}
+	// Another bundle moved the tag to its image.
+	tagImage(t, c, "ghcr.io/moved:v1", newImage(t))
+
+	got, err := c.TaggedImages(t.Context(), refs)
+	if err != nil || len(got) != 1 || got[0] != refs[0] {
+		t.Errorf("TaggedImages = %v, %v; want only %v", got, err, refs[0])
+	}
+	if _, err := c.TaggedImages(t.Context(), []bundle.ImageRef{{Ref: "zz.io/", Digest: digestOf(t, tagged)}}); err == nil {
+		t.Error("TaggedImages of a reference without a repository: want an error")
 	}
 }

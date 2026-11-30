@@ -169,10 +169,13 @@ type fakeCluster struct {
 	applyErr error
 	// onApply runs after each apply.
 	onApply func()
+	// applied are the documents of each apply.
+	applied []string
 }
 
-func (f *fakeCluster) Apply(context.Context, []byte) error {
+func (f *fakeCluster) Apply(_ context.Context, docs []byte) error {
 	f.applies++
+	f.applied = append(f.applied, string(docs))
 	if f.onApply != nil {
 		f.onApply()
 	}
@@ -195,7 +198,7 @@ func (f *fakeCluster) Ready(_ context.Context, w kube.WaitFor) (bool, string, er
 }
 
 var (
-	testAddons = fstest.MapFS{"a.yaml": {Data: []byte("a")}}
+	testAddons = fstest.MapFS{"a.yaml": {Data: []byte("kind: ConfigMap\n")}}
 	testSteps  = []kube.Step{{
 		Name:  "cert-manager",
 		Files: []string{"a.yaml"},

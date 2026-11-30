@@ -85,9 +85,9 @@ func Leader(ctx context.Context, reader client.Reader) (string, error) {
 	return node, nil
 }
 
-// LeaderAddress returns a function that returns the address of the leader's voting node, read with reader. The
-// manager on the node self asks only while it does not lead, so the Lease still naming self means no manager leads
-// yet.
+// LeaderAddress returns a function that returns the address of the leader's voting node, read with reader, the
+// manager's cache, since it is asked for every forwarded request and every received copy. The manager on the node self
+// asks only while it does not lead, so the Lease still naming self means no manager leads yet.
 func LeaderAddress(reader client.Reader, self string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		name, err := Leader(ctx, reader)
@@ -130,7 +130,7 @@ func VotingNodes(ctx context.Context, reader client.Reader, a *v1alpha1.Applianc
 		if n.Role != v1alpha1.NodeRoleVoting {
 			continue
 		}
-		kn := kubeNode(list.Items, n)
+		kn := KubeNode(list.Items, n)
 		if kn == nil {
 			continue
 		}
@@ -149,16 +149,16 @@ func VotingNodes(ctx context.Context, reader client.Reader, a *v1alpha1.Applianc
 // is none.
 func NodeEntry(a *v1alpha1.Appliance, kn *corev1.Node) *v1alpha1.ClusterNode {
 	for i := range a.Spec.Cluster.Nodes {
-		if kubeNode([]corev1.Node{*kn}, a.Spec.Cluster.Nodes[i]) != nil {
+		if KubeNode([]corev1.Node{*kn}, a.Spec.Cluster.Nodes[i]) != nil {
 			return &a.Spec.Cluster.Nodes[i]
 		}
 	}
 	return nil
 }
 
-// kubeNode returns the Kubernetes node of the cluster node n: the one with n's address, or else the one named n's host
+// KubeNode returns the Kubernetes node of the cluster node n: the one with n's address, or else the one named n's host
 // name or its first label, as Talos registers the short host name.
-func kubeNode(nodes []corev1.Node, n v1alpha1.ClusterNode) *corev1.Node {
+func KubeNode(nodes []corev1.Node, n v1alpha1.ClusterNode) *corev1.Node {
 	if addr, ok := certs.ParseAddress(n.Address); ok {
 		for i := range nodes {
 			if internal, ok := certs.InternalAddress(&nodes[i]); ok && internal == addr {
@@ -186,7 +186,13 @@ func readVotingNodes(ctx context.Context, reader client.Reader) ([]Node, error) 
 	return VotingNodes(ctx, reader, a)
 }
 
-// VotingAddresses returns a function that returns the addresses of the voting nodes, read with reader.
+// Voters returns a function that returns the voting nodes, read with reader, the manager's cache.
+func Voters(reader client.Reader) func(context.Context) ([]Node, error) {
+	return func(ctx context.Context) ([]Node, error) { return readVotingNodes(ctx, reader) }
+}
+
+// VotingAddresses returns a function that returns the addresses of the voting nodes, read with reader, the manager's
+// cache, since a peer's every connection asks.
 func VotingAddresses(reader client.Reader) func(context.Context) ([]netip.Addr, error) {
 	return func(ctx context.Context) ([]netip.Addr, error) {
 		nodes, err := readVotingNodes(ctx, reader)

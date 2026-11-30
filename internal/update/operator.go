@@ -87,14 +87,21 @@ func installed(dir, kind, version, arch string) (*bundle.Metadata, error) {
 	if version == "" {
 		return nil, nil
 	}
-	path := filepath.Join(dir, kind, tag(version, arch), bundle.MetadataFile)
-	data, err := os.ReadFile(path) //nolint:gosec // built from the version the status records
+	md, err := readMetadata(filepath.Join(dir, kind, tag(version, arch)))
 	if err != nil {
 		return nil, fmt.Errorf("read %s bundle %s: %w", kind, version, err)
 	}
+	return md, nil
+}
+
+func readMetadata(dir string) (*bundle.Metadata, error) {
+	data, err := os.ReadFile(filepath.Join(dir, bundle.MetadataFile)) //nolint:gosec // a bundle directory of the data volume
+	if err != nil {
+		return nil, err
+	}
 	md := &bundle.Metadata{}
 	if err := json.Unmarshal(data, md); err != nil {
-		return nil, fmt.Errorf("read %s bundle %s: %w", kind, version, err)
+		return nil, err
 	}
 	return md, nil
 }

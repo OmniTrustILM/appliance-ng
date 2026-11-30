@@ -19,6 +19,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup/target"
+	"github.com/OmniTrustILM/appliance-ng/internal/console"
 	"github.com/OmniTrustILM/appliance-ng/internal/storage"
 )
 
@@ -89,26 +90,8 @@ func (s *Server) targetFailed(action string, err error) restoreAnswer {
 // withStreamDeadlines lets an upload take as long as it keeps sending: each read of the body moves the read and
 // write deadlines on.
 func withStreamDeadlines(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Body = &deadlineReader{body: r.Body, rc: http.NewResponseController(w)}
-		next.ServeHTTP(w, r)
-	})
+	return console.StreamDeadlines(streamTimeout, next)
 }
-
-// deadlineReader sets the read and write deadlines before each read; a connection without deadlines reads without.
-type deadlineReader struct {
-	body io.ReadCloser
-	rc   *http.ResponseController
-}
-
-func (d *deadlineReader) Read(p []byte) (int, error) {
-	deadline := time.Now().Add(streamTimeout)
-	_ = d.rc.SetReadDeadline(deadline)
-	_ = d.rc.SetWriteDeadline(deadline)
-	return d.body.Read(p)
-}
-
-func (d *deadlineReader) Close() error { return d.body.Close() }
 
 // PutRestoreUpload stores the uploaded backup as the one to restore.
 func (s *Server) PutRestoreUpload(ctx context.Context, req PutRestoreUploadRequestObject) (PutRestoreUploadResponseObject, error) {

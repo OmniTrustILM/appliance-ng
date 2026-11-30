@@ -125,9 +125,9 @@ subjects:
     name: traefik
     namespace: traefik
 ---
-# Source: traefik/templates/deployment.yaml
+# Source: traefik/templates/daemonset.yaml
 apiVersion: apps/v1
-kind: Deployment
+kind: DaemonSet
 metadata:
   name: traefik
   namespace: traefik
@@ -139,12 +139,11 @@ metadata:
     app.kubernetes.io/managed-by: Helm
   annotations:
 spec:
-  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: traefik
       app.kubernetes.io/instance: traefik-traefik
-  strategy:
+  updateStrategy:
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 1
@@ -245,6 +244,8 @@ spec:
         - mountPath: /tmp
           name: tmp
       hostNetwork: false
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
       securityContext:
         runAsGroup: 65532
         runAsNonRoot: true

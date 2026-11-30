@@ -2,9 +2,12 @@ package addons
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"path"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // Pinned returns fsys with each digest in pins replaced, in the add-on manifests, by the digest it maps to. A pod
@@ -35,14 +38,24 @@ func (p pinnedFS) ReadFile(name string) ([]byte, error) {
 }
 
 func (p pinnedFS) Open(name string) (fs.File, error) {
+	return openManifest(p.FS, name, p.ReadFile)
+}
+
+// openManifest opens the file name of fsys, a manifest with the contents read gives it.
+func openManifest(fsys fs.FS, name string, read func(name string) ([]byte, error)) (fs.File, error) {
 	if path.Ext(name) != ".yaml" {
-		return p.FS.Open(name)
+		return fsys.Open(name)
 	}
-	data, err := p.ReadFile(name)
+	data, err := read(name)
 	if err != nil {
 		return nil, err
 	}
-	info, err := fs.Stat(p.FS, name)
+	return openData(fsys, name, data)
+}
+
+// openData opens the file name of fsys with data as its contents.
+func openData(fsys fs.FS, name string, data []byte) (fs.File, error) {
+	info, err := fs.Stat(fsys, name)
 	if err != nil {
 		return nil, err
 	}
@@ -88,9 +101,56 @@ func (r replacedFS) Open(name string) (fs.File, error) {
 	if name != r.name {
 		return r.FS.Open(name)
 	}
-	info, err := fs.Stat(r.FS, name)
-	if err != nil {
-		return nil, err
+	return openData(r.FS, name, r.data)
+}
+
+// Patch changes the object of Kind named Namespace/Name in the add-on manifests; Apply is given the decoded object.
+type Patch struct {
+	Kind, Namespace, Name string
+	Apply                 func(obj map[string]any) error
+}
+
+// Patched returns fsys with each patch applied to the object of the add-on manifests it names. A manifest without
+// such an object is served unchanged.
+func Patched(fsys fs.FS, patches []Patch) fs.FS {
+	if len(patches) == 0 {
+		return fsys
 	}
-	return &pinnedFile{Reader: bytes.NewReader(r.data), info: pinnedInfo{FileInfo: info, size: int64(len(r.data))}}, nil
+	return patchedFS{FS: fsys, patches: patches}
+}
+
+type patchedFS struct {
+	fs.FS
+	patches []Patch
+}
+
+func (p patchedFS) ReadFile(name string) ([]byte, error) {
+	data, err := fs.ReadFile(p.FS, name)
+	if err != nil || path.Ext(name) != ".yaml" {
+		return data, err
+	}
+	data, err = transform(data, p.patch)
+	if err != nil {
+		return nil, fmt.Errorf("patch %s: %w", name, err)
+	}
+	return data, nil
+}
+
+func (p patchedFS) Open(name string) (fs.File, error) {
+	return openManifest(p.FS, name, p.ReadFile)
+}
+
+// patch applies the patches that name u to it and reports whether there were any.
+func (p patchedFS) patch(u *unstructured.Unstructured) (bool, error) {
+	patched := false
+	for _, patch := range p.patches {
+		if u.GetKind() != patch.Kind || u.GetNamespace() != patch.Namespace || u.GetName() != patch.Name {
+			continue
+		}
+		if err := patch.Apply(u.Object); err != nil {
+			return false, fmt.Errorf("%s %s/%s: %w", patch.Kind, patch.Namespace, patch.Name, err)
+		}
+		patched = true
+	}
+	return patched, nil
 }

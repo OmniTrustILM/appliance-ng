@@ -118,6 +118,14 @@ func Generate(in Input) ([]byte, error) {
 
 	patches = append(patches, nodePatches...)
 
+	// The node runs the control plane, so the patch holds the timings of the kubelet and the controller manager.
+	timings, err := configpatcher.LoadPatch(nodeconfig.NodeDetectionPatch(base.Documents(), true))
+	if err != nil {
+		return nil, fmt.Errorf("load node detection patch: %w", err)
+	}
+
+	patches = append(patches, timings)
+
 	patched, err := configpatcher.Apply(configpatcher.WithConfig(base), patches)
 	if err != nil {
 		return nil, fmt.Errorf("apply patches: %w", err)
