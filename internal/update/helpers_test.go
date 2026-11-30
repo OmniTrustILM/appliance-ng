@@ -1,7 +1,6 @@
 package update_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
@@ -76,7 +75,7 @@ type env struct {
 	dir     string
 	uploads string
 	audit   *fakeAudit
-	logs    *bytes.Buffer
+	logs    *syncBuffer
 	lock    *fakeLock
 	// noSpace makes the free space check refuse.
 	noSpace bool
@@ -146,7 +145,7 @@ func newEnv(t *testing.T) *env {
 		t: t, src: sourceHost, repo: fmt.Sprintf("%s/appliance-ng/%d", sourceHost, repoCount.Add(1)), key: bundletest.NewKey(t),
 		zotHost: zotHost, zotPool: pool, zot: registry.New(zotHost, pool, registry.PushUser, ""),
 		dir: filepath.Join(root, "bundles"), uploads: filepath.Join(root, "updates"),
-		audit: &fakeAudit{}, logs: &bytes.Buffer{}, lock: &fakeLock{},
+		audit: &fakeAudit{}, logs: &syncBuffer{}, lock: &fakeLock{},
 		rel: &release.Manifest{
 			Version: "1.0.0", Compatibility: release.Compatibility{Operator: ">=1.0.0 <2.0.0", MinAppliance: "1.0.0"},
 			// The release mirrors the registry the bundle images come from.

@@ -268,7 +268,7 @@ func TestLoadDoesNotWaitForeverForAFollowersRegistry(t *testing.T) {
 	if _, err := leader.loader().Load(t.Context(), release.BundleSystem, leader.upload(leader.build(leader.system("1.1.0")))); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(leader.logs.String(), "not ready in time") {
+	if !strings.Contains(leader.logs.String(), "does not serve the loaded bundle yet") {
 		t.Errorf("no warning of the registry that does not serve the bundle:\n%s", leader.logs)
 	}
 	if loads := leader.appliance().Status.Updates.Loaded; len(loads) != 1 {
@@ -276,11 +276,17 @@ func TestLoadDoesNotWaitForeverForAFollowersRegistry(t *testing.T) {
 	}
 }
 
-func keepLocalOnce(t *testing.T, l *update.Loader) {
+// keepLocalUntil runs l's KeepLocal, whose first round starts at once, until done reports what the test waits for.
+func keepLocalUntil(t *testing.T, l *update.Loader, done func() bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if err := l.KeepLocal(ctx); err != nil {
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan error)
+	go func() { finished <- l.KeepLocal(ctx) }()
+	for deadline := time.Now().Add(10 * time.Second); !done() && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-finished; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -297,14 +303,14 @@ func TestFollowerPrunesItsZotToItsCopies(t *testing.T) {
 	}
 	follower.peers, follower.leader = []update.Peer{peerOf(leader)}, peerOf(leader)
 	f := follower.loader()
-	keepLocalOnce(t, f)
+	keepLocalUntil(t, f, func() bool { return len(follower.zotBundles(release.BundlePlatform)) == 2 })
 	if got := follower.zotBundles(release.BundlePlatform); len(got) != 2 {
 		t.Fatalf("follower's zot bundles %v, want both copies", got)
 	}
 	if err := os.RemoveAll(filepath.Join(follower.dir, release.BundlePlatform, "1.1.0-amd64")); err != nil {
 		t.Fatal(err)
 	}
-	keepLocalOnce(t, f)
+	keepLocalUntil(t, f, func() bool { return len(follower.zotBundles(release.BundlePlatform)) == 1 })
 	if got := follower.zotBundles(release.BundlePlatform); !slices.Equal(got, []string{"1.2.0-amd64"}) {
 		t.Errorf("follower's zot bundles %v, want the remaining copy", got)
 	}
@@ -323,8 +329,8 @@ func TestKeepLocalWarnsOnceOfABundleItCannotLoad(t *testing.T) {
 	copyBundle(t, leader, follower, release.BundleSystem, "1.1.0-amd64")
 	follower.peers = []update.Peer{peerOf(other)}
 	f := follower.loader()
-	keepLocalOnce(t, f)
-	keepLocalOnce(t, f)
+	keepLocalUntil(t, f, func() bool { return strings.Contains(follower.logs.String(), "level=WARN") })
+	keepLocalUntil(t, f, func() bool { return strings.Contains(follower.logs.String(), "is still not loaded") })
 	if got := strings.Count(follower.logs.String(), "level=WARN"); got != 1 {
 		t.Errorf("%d warnings, want one:\n%s", got, follower.logs)
 	}
