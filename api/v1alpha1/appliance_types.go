@@ -764,7 +764,7 @@ const (
 	JoinStepInstall = "install"
 	// JoinStepEtcd waits until the node's etcd member is a healthy voter.
 	JoinStepEtcd = "etcd"
-	// JoinStepReady waits until the node, its API server, manager and registry are ready, and records the node.
+	// JoinStepReady waits until the node, its API server, manager and registry are ready, and records the node; a worker also waits for its Cilium agent pod to be Ready.
 	JoinStepReady = "ready"
 	// JoinStepCopies waits until the leader's files are copied to the node.
 	JoinStepCopies = "copies"

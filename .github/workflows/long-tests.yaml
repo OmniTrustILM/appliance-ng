@@ -369,7 +369,7 @@ jobs:
           retention-days: 3
 
   # Grows a cluster of three VMs and loses one. Three VMs at 12G each need about 36 GB, so the runner needs at
-  # least 40 GiB of RAM, KVM and x86_64. It runs only when someone starts the workflow, and only once the
+  # least 40 GiB of RAM (a 40 GiB runner reports slightly less MemTotal, so the check allows 38 GiB), KVM and x86_64. It runs only when someone starts the workflow, and only once the
   # CLUSTER_RUNNER Actions variable names such a runner.
   cluster:
     name: cluster
@@ -382,10 +382,10 @@ jobs:
     steps:
       - name: Check the runner memory
         run: |
-          need_kib=$((40 * 1024 * 1024))
+          need_kib=$((38 * 1024 * 1024))
           have_kib="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
           if [ "$have_kib" -lt "$need_kib" ]; then
-            echo "::error::The CLUSTER_RUNNER runner has $((have_kib / 1024 / 1024)) GiB of memory; three VMs at 12G each need at least 40 GiB."
+            echo "::error::The CLUSTER_RUNNER runner has $((have_kib / 1024 / 1024)) GiB of MemTotal; three VMs at 12G each need a runner of at least 40 GiB (MemTotal of at least 38 GiB)."
             exit 1
           fi
 
