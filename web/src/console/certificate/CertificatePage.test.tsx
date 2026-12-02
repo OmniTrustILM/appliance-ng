@@ -42,6 +42,19 @@ describe('CertificatePage', () => {
     expect(screen.getByText(/Without the node.s IP address in the certificate, the console is reachable only by its host name/)).toBeInTheDocument();
   });
 
+  it('warns when the uploaded certificate does not cover the cluster or console address', async () => {
+    stubApi({ 'GET /appliance/api/v1/certificate': info({ uncoveredClusterAddress: '192.0.2.100' }) });
+    render(<CertificatePage />);
+    expect(await screen.findByText(/does not cover 192\.0\.2\.100, the cluster or console address/i)).toBeInTheDocument();
+  });
+
+  it('warns when the ACME certificate does not cover the external name', async () => {
+    stubApi({ 'GET /appliance/api/v1/certificate': info({ source: 'acme', uncoveredClusterAddress: 'cluster.example.test' }) });
+    render(<CertificatePage />);
+    expect(await screen.findByText(/ACME certificate does not cover cluster\.example\.test, the cluster's external name/i)).toBeInTheDocument();
+    expect(screen.queryByText(/the cluster or console address/i)).not.toBeInTheDocument();
+  });
+
   it('warns when the certificate expires within 30 days and when it has expired', async () => {
     const { mock } = stubApi({ 'GET /appliance/api/v1/certificate': info({}, 29) });
     const { unmount } = render(<CertificatePage />);

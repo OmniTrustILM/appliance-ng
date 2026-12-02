@@ -19,6 +19,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 )
 
 const testServer = "https://192.0.2.10:6443"
@@ -407,5 +409,27 @@ func TestRemoveExpiredGoesOnAfterAFailedRevoke(t *testing.T) {
 	err := testClient.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: namedPrefix + "b"}, &corev1.ServiceAccount{})
 	if !apierrors.IsNotFound(err) {
 		t.Errorf("the second expired kubeconfig after a failed revoke of the first: %v", err)
+	}
+}
+
+func TestKubeconfigUsesClusterAddress(t *testing.T) {
+	done := func(address v1alpha1.ClusterAddress, step string) *v1alpha1.Appliance {
+		return &v1alpha1.Appliance{Status: v1alpha1.ApplianceStatus{Cluster: &v1alpha1.ClusterStatus{
+			AddressChange: &v1alpha1.AddressChange{Address: address, Step: step},
+		}}}
+	}
+	for _, tc := range []struct {
+		name string
+		a    *v1alpha1.Appliance
+		want string
+	}{
+		{"no cluster address", &v1alpha1.Appliance{}, testServer},
+		{"virtual", done(v1alpha1.ClusterAddress{Virtual: "192.0.2.100"}, v1alpha1.AddressStepDone), "https://192.0.2.100:6443"},
+		{"external", done(v1alpha1.ClusterAddress{External: "cluster.example.com"}, v1alpha1.AddressStepDone), "https://cluster.example.com:6443"},
+		{"change running", done(v1alpha1.ClusterAddress{Virtual: "192.0.2.100"}, v1alpha1.AddressStepEndpoint), testServer},
+	} {
+		if got := Server(tc.a, "192.0.2.10"); got != tc.want {
+			t.Errorf("%s: server %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }

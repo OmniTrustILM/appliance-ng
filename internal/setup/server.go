@@ -11,6 +11,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/internal/api/setupapi"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
+	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/console"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
@@ -19,11 +20,15 @@ import (
 const (
 	// maxBody caps the size of a request body before it is decoded.
 	maxBody = 8 << 10
+	// MaxJoinBody caps the body of a join request: a machine configuration with the cluster's secrets, the registry
+	// credentials and the trust bundle. YAML indentation and JSON escaping grow the bundle by about a tenth, so it
+	// counts twice; 1 MiB holds the rest, about 15 KiB and 16 KiB per registry credential.
+	MaxJoinBody = 2*certs.MaxTrustBundle + 1<<20
 	// maxPasswordHashes bounds the password hashes that run at once; each takes 64 MiB.
 	maxPasswordHashes = 1
 )
 
-// ServerDeps is what the setup server needs. Network, Apply and Log must not be nil; Now defaults to time.Now.
+// ServerDeps is what the setup server needs. Network, Info, Apply and Log must not be nil; Now defaults to time.Now.
 type ServerDeps struct {
 	Addr string
 	Cert tls.Certificate
@@ -31,6 +36,8 @@ type ServerDeps struct {
 	Console fs.FS
 	// Network reports the network setup DHCP gave the node, to prefill the node settings.
 	Network func(ctx context.Context) (talos.Network, error)
+	// Info reports the node to a cluster it is to join.
+	Info func(ctx context.Context) (NodeInfo, error)
 	// Apply receives the machine configuration input once the administrator applies the answers; it must not block.
 	Apply func(machineconfig.Input)
 	Log   *slog.Logger
@@ -97,19 +104,21 @@ func (w *wizard) handler() http.Handler {
 	api := setupapi.HandlerWithOptions(strict, setupapi.StdHTTPServerOptions{BaseURL: auth.APIBase, ErrorHandlerFunc: badRequest})
 
 	mux := http.NewServeMux()
-	mux.Handle(auth.APIBase+"/setup/code", apiHeaders(w.withSession(api)))
-	mux.Handle(auth.APIBase+"/setup/state", apiHeaders(w.withSession(api)))
-	mux.Handle(auth.APIBase+"/setup/", apiHeaders(w.sessions.Middleware(api)))
+	mux.Handle(auth.APIBase+"/setup/code", apiHeaders(maxBody, w.withSession(api)))
+	mux.Handle(auth.APIBase+"/setup/state", apiHeaders(maxBody, w.withSession(api)))
+	mux.Handle(auth.APIBase+"/setup/join", apiHeaders(MaxJoinBody, w.sessions.Middleware(api)))
+	mux.Handle(auth.APIBase+"/setup/", apiHeaders(maxBody, w.sessions.Middleware(api)))
 	console.Mount(mux, w.deps.Console)
 	return mux
 }
 
-// apiHeaders keeps API answers out of caches and from being read as another content type, and caps the request body.
-func apiHeaders(next http.Handler) http.Handler {
+// apiHeaders keeps API answers out of caches and from being read as another content type, and caps the request body
+// at limit bytes.
+func apiHeaders(limit int64, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Cache-Control", "no-store")
 		rw.Header().Set("X-Content-Type-Options", "nosniff")
-		r.Body = http.MaxBytesReader(rw, r.Body, maxBody)
+		r.Body = http.MaxBytesReader(rw, r.Body, limit)
 		next.ServeHTTP(rw, r)
 	})
 }

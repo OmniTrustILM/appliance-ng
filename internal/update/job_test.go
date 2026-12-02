@@ -398,7 +398,7 @@ func (e *jobEnv) createPlatform() {
 	ctx := e.t.Context()
 	p, _, err := platform.Render(e.appliance(), &release.Manifest{
 		Platform: release.PlatformDefaults{ILMVersion: oldILM, HostName: ilmHost},
-	}, platform.SecretNames{}, "")
+	}, platform.SecretNames{}, "", platform.Sizing{Database: 1, Messaging: 1, Keycloak: 1, Pooler: 1})
 	if err != nil {
 		e.t.Fatal(err)
 	}

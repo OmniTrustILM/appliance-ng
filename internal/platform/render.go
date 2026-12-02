@@ -3,16 +3,21 @@
 package platform
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
 	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
@@ -159,15 +164,15 @@ func volumeSecret(name, path string) otilm.SecretRef {
 	return otilm.SecretRef{Name: name, Type: otilm.RefTypeVolume, MountPath: ptr(path)}
 }
 
-// Render returns the Platform and, in the order of the Appliance's components, the
+// Render returns the Platform, sized as sizing, and, in the order of the Appliance's components, the
 // Connectors for a on the node at nodeIP, which the no-proxy list holds; empty when unknown.
-func Render(a *v1alpha1.Appliance, m *release.Manifest, secrets SecretNames, nodeIP string) (*otilm.Platform, []otilm.Connector, error) {
+func Render(a *v1alpha1.Appliance, m *release.Manifest, secrets SecretNames, nodeIP string, sizing Sizing) (*otilm.Platform, []otilm.Connector, error) {
 	proxy := outboundProxy(a.Spec.Proxy, nodeIP)
 	db, err := databaseOf(a.Spec.Platform, secrets)
 	if err != nil {
 		return nil, nil, err
 	}
-	p, err := renderPlatform(a, m, secrets, proxy, db)
+	p, err := renderPlatform(a, m, secrets, proxy, db, sizing)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -200,7 +205,7 @@ func outboundProxy(p *v1alpha1.ProxySpec, nodeIP string) *v1alpha1.ProxySpec {
 	return &v1alpha1.ProxySpec{HTTP: px.HTTP, HTTPS: px.HTTPS, NoProxy: nodeconfig.NoProxy(nodeIP, px.NoProxy)}
 }
 
-func renderPlatform(a *v1alpha1.Appliance, m *release.Manifest, secrets SecretNames, proxy *v1alpha1.ProxySpec, db database) (*otilm.Platform, error) {
+func renderPlatform(a *v1alpha1.Appliance, m *release.Manifest, secrets SecretNames, proxy *v1alpha1.ProxySpec, db database, sizing Sizing) (*otilm.Platform, error) {
 	version, hostName := m.Platform.ILMVersion, firstSet(a.Spec.HostName(), m.Platform.HostName)
 	if ps := a.Spec.Platform; ps != nil {
 		version = firstSet(ps.ILMVersion, version)
@@ -212,6 +217,7 @@ func renderPlatform(a *v1alpha1.Appliance, m *release.Manifest, secrets SecretNa
 	}
 
 	p := defaultPlatform(version, hostName)
+	size(&p.Spec, sizing)
 	p.Spec.Edge.TLS = tls
 	if secrets.Trust != "" {
 		p.Spec.Common.TrustedCertificates = otilm.TrustedCertificatesSpec{SecretRef: secrets.Trust, CAKey: TrustKey}
@@ -291,7 +297,8 @@ const (
 )
 
 // Unstructured returns p for a server-side apply. Without a trust Secret the trustedCertificates field is left out,
-// so that the apply gives up the field instead of setting it to null, which the Platform's schema refuses.
+// and without a pull Secret the image field, so that the apply gives up the field instead of setting it to null,
+// which the Platform's schema refuses.
 func Unstructured(p *otilm.Platform) (*unstructured.Unstructured, error) {
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(p)
 	if err != nil {
@@ -300,6 +307,9 @@ func Unstructured(p *otilm.Platform) (*unstructured.Unstructured, error) {
 	u := &unstructured.Unstructured{Object: content}
 	if p.Spec.Common.TrustedCertificates == (otilm.TrustedCertificatesSpec{}) {
 		unstructured.RemoveNestedField(u.Object, "spec", "common", "trustedCertificates")
+	}
+	if reflect.DeepEqual(p.Spec.Common.Image, otilm.ImageSpec{}) {
+		unstructured.RemoveNestedField(u.Object, "spec", "common", "image")
 	}
 	return u, nil
 }
@@ -338,6 +348,150 @@ func edgeTLS(spec v1alpha1.TLSSpec, secret string) (*otilm.EdgeTLSSpec, error) {
 	return &otilm.EdgeTLSSpec{Source: "internal"}, nil
 }
 
+// Sizing is how many copies of the managed platform data and of the database's pooler run, and whether the operator's
+// high-availability profile runs the stateless components twice.
+type Sizing struct {
+	HighAvailability                      bool
+	Database, Messaging, Keycloak, Pooler int32
+}
+
+// size sizes the managed parts of spec as s.
+func size(spec *otilm.PlatformSpec, s Sizing) {
+	if s.HighAvailability {
+		spec.HighAvailability = &otilm.HighAvailabilitySpec{Enabled: true}
+		spec.Database.Managed.Overrides = databaseOverrides(true)
+	}
+	spec.Database.Managed.Instances = s.Database
+	spec.Messaging.Managed.Replicas = s.Messaging
+	spec.Keycloak.Managed.Instances = s.Keycloak
+	spec.Database.PgBouncer.Instances = s.Pooler
+}
+
+// Applied reports whether p carries s in each of its managed parts and the operator made that generation available.
+func Applied(p *otilm.Platform, s Sizing) bool {
+	return sizedAs(&p.Spec, s) && p.Status.ObservedGeneration == p.Generation &&
+		meta.IsStatusConditionTrue(p.Status.Conditions, "Available")
+}
+
+func sizedAs(spec *otilm.PlatformSpec, s Sizing) bool {
+	ha := spec.HighAvailability != nil && spec.HighAvailability.Enabled
+	db, pb, mq, kc := spec.Database.Managed, spec.Database.PgBouncer, spec.Messaging.Managed, spec.Keycloak
+	return ha == s.HighAvailability &&
+		(db == nil || db.Instances == s.Database) &&
+		(pb == nil || pb.Instances == s.Pooler) &&
+		(mq == nil || mq.Replicas == s.Messaging) &&
+		(kc == nil || kc.Managed == nil || kc.Managed.Instances == s.Keycloak)
+}
+
+// Labels and the node selector the platform data is placed by.
+const (
+	controlPlaneLabel = "node-role.kubernetes.io/control-plane"
+	hostnameLabel     = "kubernetes.io/hostname"
+)
+
+// The placement of the platform data holds at any size, so that growing changes only counts: each copy on a voting
+// node, one per node, required for PostgreSQL and RabbitMQ and preferred for Keycloak. The operator merges overrides
+// onto the whole rendered object, so they sit under spec.
+
+// databaseOverrides is the placement of the CloudNativePG Cluster and, when synchronous, quorum synchronous
+// replication: a commit waits for one of the standbys, so the standby promoted after a lost primary holds every
+// acknowledged write. Preferred durability lets the primary commit alone while no standby streams, as while new
+// copies catch up or a second node is down, instead of blocking writes.
+func databaseOverrides(synchronous bool) *runtime.RawExtension {
+	spec := map[string]any{"affinity": map[string]any{
+		"enablePodAntiAffinity": true,
+		"podAntiAffinityType":   "required",
+		"topologyKey":           hostnameLabel,
+		"nodeAffinity":          votingNodes(),
+	}}
+	if synchronous {
+		spec["postgresql"] = map[string]any{"synchronous": map[string]any{
+			"method": "any", "number": 1, "dataDurability": "preferred",
+		}}
+	}
+	return specOverrides(spec)
+}
+
+// messagingPlacement is the placement of the RabbitmqCluster.
+func messagingPlacement() *runtime.RawExtension {
+	return specOverrides(map[string]any{"affinity": map[string]any{
+		"nodeAffinity": votingNodes(),
+		"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{
+			onePerNode(map[string]any{"app.kubernetes.io/name": Name + "-messaging"}),
+		}},
+	}})
+}
+
+// keycloakPlacement is the placement of the Keycloak.
+func keycloakPlacement() *runtime.RawExtension {
+	return specOverrides(map[string]any{"scheduling": map[string]any{"affinity": map[string]any{
+		"nodeAffinity": votingNodes(),
+		"podAntiAffinity": map[string]any{"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+			"weight":          100,
+			"podAffinityTerm": onePerNode(map[string]any{"app": "keycloak", "app.kubernetes.io/instance": Name + "-keycloak"}),
+		}}},
+	}}})
+}
+
+// pooler is the database's PgBouncer pooler, one per voting node. A surge pod finds no free node, so it is replaced one
+// pod at a time. A lost server is retried every second, and a connection to one gives up after 3 s.
+func pooler() *otilm.PgBouncerSpec {
+	zero, one := intstr.FromInt32(0), intstr.FromInt32(1)
+	return &otilm.PgBouncerSpec{
+		Managed:    true,
+		Instances:  1,
+		Parameters: map[string]string{"server_login_retry": "1", "server_connect_timeout": "3"},
+		Affinity: &corev1.Affinity{
+			NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
+					{Key: controlPlaneLabel, Operator: corev1.NodeSelectorOpExists},
+				}}},
+			}},
+			PodAntiAffinity: &corev1.PodAntiAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+				TopologyKey:   hostnameLabel,
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"cnpg.io/poolerName": databaseHost}},
+			}}},
+		},
+		Strategy: &otilm.DeploymentStrategySpec{Type: "RollingUpdate",
+			RollingUpdate: &otilm.RollingUpdateSpec{MaxSurge: &zero, MaxUnavailable: &one}},
+	}
+}
+
+// votingNodes requires a node of the control plane.
+func votingNodes() map[string]any {
+	return map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{
+		"nodeSelectorTerms": []any{map[string]any{"matchExpressions": []any{
+			map[string]any{"key": controlPlaneLabel, "operator": "Exists"},
+		}}},
+	}}
+}
+
+// onePerNode is the pod affinity term of the pods labels select, by host.
+func onePerNode(labels map[string]any) map[string]any {
+	return map[string]any{"topologyKey": hostnameLabel, "labelSelector": map[string]any{"matchLabels": labels}}
+}
+
+// spread is the high-availability profile's placement of the stateless component, set at any size: the operator
+// adds it only with the profile, and replaces Core and auth by stopping the old pod first, so a placement that
+// changed when the cluster grows would stop ILM.
+func spread(component string) otilm.ComponentSpec {
+	return otilm.ComponentSpec{Affinity: &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{Weight: 100,
+			PodAffinityTerm: corev1.PodAffinityTerm{TopologyKey: hostnameLabel,
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": component}}},
+		}},
+	}}}
+}
+
+// specOverrides is the merge patch that sets spec onto a rendered object.
+func specOverrides(spec map[string]any) *runtime.RawExtension {
+	raw, err := json.Marshal(map[string]any{"spec": spec})
+	if err != nil {
+		panic(err) // maps of strings, numbers and booleans always marshal
+	}
+	return &runtime.RawExtension{Raw: raw}
+}
+
 // defaultPlatform is the Platform of addons/platform.yaml, plus the password login method for the generated
 // administrator password: everything managed, a generated administrator certificate and an Ingress edge on Traefik
 // with client-certificate login.
@@ -346,20 +500,29 @@ func defaultPlatform(version, hostName string) *otilm.Platform {
 		TypeMeta:   metav1.TypeMeta{APIVersion: otilm.GroupVersion.String(), Kind: "Platform"},
 		ObjectMeta: metav1.ObjectMeta{Name: Name, Namespace: Namespace},
 		Spec: otilm.PlatformSpec{
-			Version: version,
-			Common:  otilm.CommonSpec{HostName: hostName},
-			Core:    otilm.CoreSpec{ClientCertHeader: "X-Forwarded-Tls-Client-Cert"},
+			Version:         version,
+			Common:          otilm.CommonSpec{HostName: hostName},
+			Core:            otilm.CoreSpec{ClientCertHeader: "X-Forwarded-Tls-Client-Cert", ComponentSpec: spread("core")},
+			Auth:            otilm.AuthSpec{ComponentSpec: spread("auth")},
+			Scheduler:       otilm.SchedulerSpec{ComponentSpec: spread("scheduler")},
+			AuthOpaPolicies: otilm.AuthOpaPoliciesSpec{ComponentSpec: spread("auth-opa-policies")},
+			FeAdministrator: otilm.FeAdministratorSpec{ComponentSpec: spread("fe-administrator")},
 			Database: otilm.DatabaseSpec{
-				Mode:      "managed",
-				Managed:   &otilm.ManagedDatabaseSpec{Instances: 1, Version: "18", Storage: otilm.StorageSpec{Size: "8Gi"}},
-				PgBouncer: &otilm.PgBouncerSpec{Managed: true},
+				Mode: "managed",
+				Managed: &otilm.ManagedDatabaseSpec{Instances: 1, Version: "18", Storage: otilm.StorageSpec{Size: "8Gi"},
+					Overrides: databaseOverrides(false)},
+				PgBouncer: pooler(),
+				// Frees Core's and the scheduler's connections stuck on a lost database or pooler node.
+				SocketTimeoutSeconds: ptr(int32(30)),
 			},
 			Messaging: otilm.MessagingSpec{
 				Mode:       "managed",
 				BrokerType: brokerType,
-				Managed:    &otilm.ManagedMessagingSpec{Replicas: 1, Version: "4.3.1", Storage: otilm.StorageSpec{Size: "2Gi"}},
+				Managed: &otilm.ManagedMessagingSpec{Replicas: 1, Version: "4.3.1", Storage: otilm.StorageSpec{Size: "2Gi"},
+					Overrides: messagingPlacement()},
 			},
-			Keycloak: &otilm.KeycloakSpec{Mode: "managed", Realm: "ilm", Managed: &otilm.ManagedKeycloakSpec{Instances: 1}},
+			Keycloak: &otilm.KeycloakSpec{Mode: "managed", Realm: "ilm",
+				Managed: &otilm.ManagedKeycloakSpec{Instances: 1, Overrides: keycloakPlacement()}},
 			RegisterAdmin: &otilm.RegisterAdminSpec{
 				Enabled:     true,
 				Username:    AdminUser,
@@ -382,7 +545,7 @@ func defaultPlatform(version, hostName string) *otilm.Platform {
 				},
 			},
 			// Talos' default pod network; Traefik and the node reach Kong from it.
-			Gateway: otilm.GatewaySpec{TrustedIPs: []string{"10.244.0.0/16"}}, // NOSONAR: a private pod network range, not an address to connect to
+			Gateway: otilm.GatewaySpec{TrustedIPs: []string{"10.244.0.0/16"}, ComponentSpec: spread("api-gateway")}, // NOSONAR: a private pod network range, not an address to connect to
 		},
 	}
 }

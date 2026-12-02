@@ -7,6 +7,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"time"
 
 	clientconfig "github.com/siderolabs/talos/pkg/machinery/client/config"
@@ -39,13 +41,26 @@ const BreakGlassTalosconfigTTL = 365 * 24 * time.Hour
 
 var errInvalidTalosconfig = errors.New("the node returned an invalid talosconfig")
 
-// Talosconfig has the node generate a talosconfig with role, valid for ttl, and points it at address. The node's
-// CA signs the client certificate; the manager never holds the CA key.
-func Talosconfig(ctx context.Context, node talos.Node, address, role string, ttl time.Duration) ([]byte, error) {
+// TalosEndpoints returns the endpoints of a talosconfig issued on the node at own: own first, then the other voting
+// nodes' addresses.
+func TalosEndpoints(own string, voting []netip.Addr) []string {
+	endpoints := []string{own}
+	for _, addr := range voting {
+		if a := addr.String(); !slices.Contains(endpoints, a) {
+			endpoints = append(endpoints, a)
+		}
+	}
+	return endpoints
+}
+
+// Talosconfig has the node generate a talosconfig with role, valid for ttl, and points it at endpoints, the first of
+// which is the node its commands go to by default. The node's CA signs the client certificate; the manager never
+// holds the CA key.
+func Talosconfig(ctx context.Context, node talos.Node, endpoints []string, role string, ttl time.Duration) ([]byte, error) {
 	if err := ValidateTalosconfig(role, ttl); err != nil {
 		return nil, err
 	}
-	cfg, err := generate(ctx, node, address, role, ttl)
+	cfg, err := generate(ctx, node, endpoints, role, ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -53,9 +68,10 @@ func Talosconfig(ctx context.Context, node talos.Node, address, role string, ttl
 }
 
 // BreakGlassTalosconfig has the node generate the recovery kit's os:admin talosconfig, valid for
-// BreakGlassTalosconfigTTL, points it at address and returns it with the expiry of its client certificate.
-func BreakGlassTalosconfig(ctx context.Context, node talos.Node, address string) ([]byte, time.Time, error) {
-	cfg, err := generate(ctx, node, address, RoleOSAdmin, BreakGlassTalosconfigTTL)
+// BreakGlassTalosconfigTTL, points it at endpoints as Talosconfig does and returns it with the expiry of its client
+// certificate.
+func BreakGlassTalosconfig(ctx context.Context, node talos.Node, endpoints []string) ([]byte, time.Time, error) {
+	cfg, err := generate(ctx, node, endpoints, RoleOSAdmin, BreakGlassTalosconfigTTL)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -67,8 +83,9 @@ func BreakGlassTalosconfig(ctx context.Context, node talos.Node, address string)
 	return data, notAfter, err
 }
 
-// generate has the node generate a talosconfig with role, valid for ttl, and points it at address.
-func generate(ctx context.Context, node talos.Node, address, role string, ttl time.Duration) (*clientconfig.Config, error) {
+// generate has the node generate a talosconfig with role, valid for ttl, and points it at endpoints, with the first
+// as its node.
+func generate(ctx context.Context, node talos.Node, endpoints []string, role string, ttl time.Duration) (*clientconfig.Config, error) {
 	data, err := node.ClientConfig(ctx, []string{role}, ttl)
 	if err != nil {
 		return nil, err
@@ -79,7 +96,7 @@ func generate(ctx context.Context, node talos.Node, address, role string, ttl ti
 		return nil, errInvalidTalosconfig
 	}
 	for _, c := range cfg.Contexts {
-		c.Endpoints, c.Nodes = []string{address}, []string{address}
+		c.Endpoints, c.Nodes = endpoints, endpoints[:1]
 	}
 	return cfg, nil
 }

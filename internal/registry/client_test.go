@@ -780,3 +780,30 @@ func TestTaggedImagesListsTheImagesItsTagsPointTo(t *testing.T) {
 		t.Error("TaggedImages of a reference without a repository: want an error")
 	}
 }
+
+func TestHasImage(t *testing.T) {
+	c, _ := newClient(t)
+	const installer = "localhost:5005/installer:0.1.0-arm64"
+	if ok, err := c.HasImage(t.Context(), installer); err != nil || ok {
+		t.Fatalf("HasImage of an empty registry = %v, %v", ok, err)
+	}
+	repo, err := c.repository(release.MirrorPath("localhost:5005") + "/installer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(repo.Tag("0.1.0-arm64"), newImage(t), c.options(t.Context())...); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.HasImage(t.Context(), installer); err != nil || !ok {
+		t.Errorf("HasImage of the pushed installer = %v, %v", ok, err)
+	}
+	for _, ref := range []string{"localhost:5005/installer", "no-repository"} {
+		if _, err := c.HasImage(t.Context(), ref); err == nil {
+			t.Errorf("HasImage of %q succeeded", ref)
+		}
+	}
+	down := New("127.0.0.1:1", nil, "", "")
+	if _, err := down.HasImage(t.Context(), installer); err == nil {
+		t.Error("HasImage of a registry that does not answer succeeded")
+	}
+}

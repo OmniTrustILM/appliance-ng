@@ -11,6 +11,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/internal/api/setupapi"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
+	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
 const (
@@ -51,16 +52,8 @@ func (w *wizard) PostSetupCode(ctx context.Context, req setupapi.PostSetupCodeRe
 	if w.currentStep() == setupapi.Applying {
 		return installing, nil
 	}
-	ok, retry := w.code.Verify(req.Body.Code, w.deps.Now())
-	if !ok {
-		w.deps.Log.Info("setup code refused", "locked", retry > 0)
-		e := setupapi.LockedJSONResponse{Code: "invalid_code", Message: "The setup code is not valid."}
-		if retry > 0 {
-			secs := int(math.Ceil(retry.Seconds()))
-			e.RetryAfter = &secs
-			e.Message = "Too many wrong setup codes. Wait before trying again."
-		}
-		return setupapi.PostSetupCode401JSONResponse{LockedJSONResponse: e}, nil
+	if refused := w.verifyCode(req.Body.Code); refused != nil {
+		return setupapi.PostSetupCode401JSONResponse{LockedJSONResponse: *refused}, nil
 	}
 
 	w.mu.Lock()
@@ -83,6 +76,23 @@ func (w *wizard) PostSetupCode(ctx context.Context, req setupapi.PostSetupCodeRe
 		Body:    setupapi.CsrfToken{CsrfToken: csrf},
 		Headers: setupapi.PostSetupCode200ResponseHeaders{SetCookie: &cookie},
 	}, nil
+}
+
+// verifyCode checks code against the setup code with its lock-out and returns the answer to a refused one, nil for
+// the right code.
+func (w *wizard) verifyCode(code string) *setupapi.LockedJSONResponse {
+	ok, retry := w.code.Verify(code, w.deps.Now())
+	if ok {
+		return nil
+	}
+	w.deps.Log.Info("setup code refused", "locked", retry > 0)
+	e := setupapi.LockedJSONResponse{Code: "invalid_code", Message: "The setup code is not valid."}
+	if retry > 0 {
+		secs := int(math.Ceil(retry.Seconds()))
+		e.RetryAfter = &secs
+		e.Message = "Too many wrong setup codes. Wait before trying again."
+	}
+	return &e
 }
 
 // GetSetupState returns the step the session resumes from, or code without a session.
@@ -212,12 +222,17 @@ func (w *wizard) PostSetupTotpConfirm(_ context.Context, req setupapi.PostSetupT
 
 // GetSetupDhcp returns the network setup DHCP gave the node; nothing when the node does not report it.
 func (w *wizard) GetSetupDhcp(ctx context.Context, _ setupapi.GetSetupDhcpRequestObject) (setupapi.GetSetupDhcpResponseObject, error) {
-	var out setupapi.DhcpSettings
 	nw, err := w.deps.Network(ctx)
 	if err != nil {
 		w.deps.Log.Warn("could not read the DHCP settings", "error", err)
-		return setupapi.GetSetupDhcp200JSONResponse(out), nil
+		return setupapi.GetSetupDhcp200JSONResponse{}, nil
 	}
+	return setupapi.GetSetupDhcp200JSONResponse(dhcpSettings(nw)), nil
+}
+
+// dhcpSettings returns the values of nw the node reports.
+func dhcpSettings(nw talos.Network) setupapi.DhcpSettings {
+	var out setupapi.DhcpSettings
 	if nw.HostName != "" {
 		out.HostName = &nw.HostName
 	}
@@ -239,7 +254,7 @@ func (w *wizard) GetSetupDhcp(ctx context.Context, _ setupapi.GetSetupDhcpReques
 	if len(nw.NTP) > 0 {
 		out.Ntp = &nw.NTP
 	}
-	return setupapi.GetSetupDhcp200JSONResponse(out), nil
+	return out
 }
 
 // PutSetupNode saves the node settings; the review step may send them again.

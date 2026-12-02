@@ -30,6 +30,8 @@ type Node struct {
 	Link *network.LinkConfigV1Alpha1
 	// Registry is zot, which the node pulls every image through first; nil until zot is ready.
 	Registry *Registry
+	// Voting are the addresses of the voting nodes, whose zot the node reaches past the proxy.
+	Voting []netip.Addr
 }
 
 // Registry is what the node needs to pull through zot.
@@ -60,7 +62,7 @@ type RegistryAuth struct {
 
 // Render returns the documents of the node settings of a for node: the host name of node's entry, the default route
 // of the static link through the gateway of that entry, the name servers, the time servers, with a proxy the proxy
-// environment, and from secrets the trusted CA certificates and the registry credentials, those of the first entry of
+// environment that reaches the voting nodes' zot past the proxy, and from secrets the trusted CA certificates and the registry credentials, those of the first entry of
 // a host, and once zot is ready the mirrors that send every pull to it first. The address is never rendered: it is
 // fixed at setup, so the static link keeps the address it runs with and only its route follows the gateway.
 func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Document, error) {
@@ -89,9 +91,18 @@ func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Documen
 	}
 	docs = append(docs, ResolverConfig(dns), TimeSyncConfig(spec.NTP.Servers))
 
-	if env := EnvironmentConfig(ProxyOf(spec.Proxy), node.IP); env != nil {
-		docs = append(docs, env)
+	docs = append(docs, EnvironmentConfig(ProxyOf(spec.Proxy), node.IP, node.Voting))
+	docs = append(docs, SecretDocuments(secrets)...)
+	if node.Registry != nil {
+		docs = append(docs, RegistryMirrors(node.Registry.CA, node.Registry.Upstreams, node.Registry.Voting)...)
 	}
+	return docs, nil
+}
+
+// SecretDocuments returns the documents of secrets: the trusted CA certificates and the registry credentials, those
+// of the first entry of a host.
+func SecretDocuments(secrets Secrets) []config.Document {
+	var docs []config.Document
 	if secrets.TrustedRoots != "" {
 		docs = append(docs, TrustedRootsConfig(secrets.TrustedRoots))
 	}
@@ -103,10 +114,7 @@ func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Documen
 			docs = append(docs, RegistryAuthConfig(r))
 		}
 	}
-	if node.Registry != nil {
-		docs = append(docs, RegistryMirrors(node.Registry.CA, node.Registry.Upstreams, node.Registry.Voting)...)
-	}
-	return docs, nil
+	return docs
 }
 
 // gatewayLink returns the static link with the default route through gateway, or nil with DHCP, where a gateway

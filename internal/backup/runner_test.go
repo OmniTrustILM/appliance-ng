@@ -475,7 +475,7 @@ func TestRunRefusesDuringUpgrade(t *testing.T) {
 	ctx := context.Background()
 	spec := getAppliance(t)
 	spec.Spec.Platform.Components = nil
-	p, _, err := platform.Render(spec, &release.Manifest{Platform: release.PlatformDefaults{ILMVersion: "2.20.0", HostName: "ilm.example.com"}}, platform.SecretNames{}, "")
+	p, _, err := platform.Render(spec, &release.Manifest{Platform: release.PlatformDefaults{ILMVersion: "2.20.0", HostName: "ilm.example.com"}}, platform.SecretNames{}, "", platform.Sizing{Database: 1, Messaging: 1, Keycloak: 1, Pooler: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

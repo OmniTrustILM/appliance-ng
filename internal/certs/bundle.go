@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // The Secret, in Namespace, that holds the bundle of additional trusted CA certificates spec.trust references.
@@ -17,6 +19,10 @@ const (
 	TrustSecretName = "appliance-trust"
 	TrustKey        = "ca.crt"
 )
+
+// MaxTrustBundle is the largest trust bundle: uploads add to the bundle, which one Secret holds, and Kubernetes caps
+// the data of a Secret.
+const MaxTrustBundle = corev1.MaxSecretSize
 
 // CertSummary describes a certificate of a trust bundle.
 type CertSummary struct {

@@ -50,10 +50,7 @@ func (s *Server) GetAppliance(ctx context.Context, _ GetApplianceRequestObject) 
 
 // clusterSettings describes the address and the nodes of c.
 func clusterSettings(c v1alpha1.ClusterSpec) ClusterSettings {
-	out := ClusterSettings{Nodes: make([]ClusterNode, len(c.Nodes))}
-	if c.Address.Virtual != "" || c.Address.External != "" {
-		out.Address = &ClusterAddress{Virtual: optional(c.Address.Virtual), External: optional(c.Address.External)}
-	}
+	out := ClusterSettings{Nodes: make([]ClusterNode, len(c.Nodes)), Address: clusterAddress(c.Address)}
 	for i, n := range c.Nodes {
 		out.Nodes[i] = ClusterNode{
 			HostName: n.HostName, Address: optional(n.Address), Gateway: optional(n.Gateway),

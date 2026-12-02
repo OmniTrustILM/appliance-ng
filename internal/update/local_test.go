@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
@@ -125,6 +126,34 @@ func TestKeepLocalLoadsEveryStoredBundle(t *testing.T) {
 		if got := follower.zotBundles(kind); !slices.Equal(got, []string{"1.1.0-amd64"}) {
 			t.Errorf("follower's zot %s bundles %v, want the copied one", kind, got)
 		}
+	}
+	if strings.Contains(follower.logs.String(), "level=WARN") {
+		t.Errorf("warnings logged:\n%s", follower.logs)
+	}
+}
+
+// stoppingPeer is a voting node's registry that stops the manager as its bundle is read.
+type stoppingPeer struct {
+	update.Peer
+	stop context.CancelFunc
+}
+
+func (p stoppingPeer) BundleIndex(ctx context.Context, kind, tag string) (v1.ImageIndex, error) {
+	p.stop()
+	return p.Peer.BundleIndex(ctx, kind, tag)
+}
+
+// TestKeepLocalStopsQuietly logs no warning for a push the manager's stop cuts off.
+func TestKeepLocalStopsQuietly(t *testing.T) {
+	leader, follower := newEnv(t), newEnv(t)
+	if _, err := leader.loader().Load(t.Context(), release.BundlePlatform, leader.upload(leader.build(leader.platform("1.1.0", "2.20.0")))); err != nil {
+		t.Fatal(err)
+	}
+	copyBundle(t, leader, follower, release.BundlePlatform, "1.1.0-amd64")
+	ctx, cancel := context.WithCancel(t.Context())
+	follower.peers = []update.Peer{stoppingPeer{Peer: peerOf(leader), stop: cancel}}
+	if err := follower.loader().KeepLocal(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if strings.Contains(follower.logs.String(), "level=WARN") {
 		t.Errorf("warnings logged:\n%s", follower.logs)

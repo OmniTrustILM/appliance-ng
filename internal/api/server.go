@@ -119,6 +119,10 @@ type Deps struct {
 	UpdatesDir string
 	// Platform installs platform bundles; without it, and without Updates and Finder, an update cannot be started.
 	Platform PlatformUpdater
+	// Address changes the cluster address; without it the address cannot be set.
+	Address AddressChanger
+	// Joins adds nodes; without it nodes cannot be added.
+	Joins NodeJoiner
 }
 
 // Server serves the manager's API under auth.APIBase.
@@ -225,6 +229,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPost, adminPasswordPath), change(AuditEntryActionAdminPasswordShown))
 	mux.Handle(route(http.MethodPut, adminPasswordPath), change(AuditEntryActionAdminPasswordReset))
 	mux.Handle(route(http.MethodPut, auth.APIBase+"/node"), change(AuditEntryActionNodeSettings))
+	mux.Handle(route(http.MethodPut, auth.APIBase+"/cluster/address"), change(AuditEntryActionClusterAddress))
+	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes/fingerprint"), withWriteDeadline(probeWriteTimeout, change(AuditEntryActionClusterNodeFingerprint)))
+	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes/probe"), withWriteDeadline(probeWriteTimeout, change(AuditEntryActionClusterNodeProbe)))
+	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes"), withWriteDeadline(joinWriteTimeout, change(AuditEntryActionClusterNodeAdd)))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/system/reboot"), change(AuditEntryActionReboot))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/system/shutdown"), change(AuditEntryActionShutdown))
 	mux.Handle(route(http.MethodPut, certificatePath), change(AuditEntryActionCertificateUpload))

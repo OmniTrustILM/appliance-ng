@@ -367,3 +367,81 @@ jobs:
           path: out/boot-test.log
           if-no-files-found: ignore
           retention-days: 3
+
+  # Grows a cluster of three VMs and loses one. Three VMs at 12G each need about 36 GB, so the runner needs at
+  # least 40 GiB of RAM (a 40 GiB runner reports slightly less MemTotal, so the check allows 38 GiB), KVM and x86_64. It runs only when someone starts the workflow, and only once the
+  # CLUSTER_RUNNER Actions variable names such a runner.
+  cluster:
+    name: cluster
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && needs.build.result == 'success' && vars.CLUSTER_RUNNER != ''
+    runs-on: ${{ vars.CLUSTER_RUNNER }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - name: Check the runner memory
+        run: |
+          need_kib=$((38 * 1024 * 1024))
+          have_kib="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
+          if [ "$have_kib" -lt "$need_kib" ]; then
+            echo "::error::The CLUSTER_RUNNER runner has $((have_kib / 1024 / 1024)) GiB of MemTotal; three VMs at 12G each need a runner of at least 40 GiB (MemTotal of at least 38 GiB)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+
+      - name: Download the images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-amd64
+          path: out/amd64
+
+      - name: Install the boot test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf
+          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
+          dir="$(mktemp -d)"
+          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
+          base="https://github.com/siderolabs/talos/releases/download/$version"
+          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
+          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
+          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
+          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
+          talosctl version --client --short
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          if [ ! -w /dev/kvm ]; then
+            echo "::error::/dev/kvm is missing or not writable on this runner."
+            ls -l /dev/kvm || true
+            exit 1
+          fi
+
+      - name: Cluster test
+        run: |
+          mkdir -p out
+          CLUSTER=1 make boot-test MEDIA=qcow2 ARCH=amd64 2>&1 | tee out/boot-test.log
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: failure-logs-cluster
+          path: out/boot-test.log
+          if-no-files-found: ignore
+          retention-days: 3

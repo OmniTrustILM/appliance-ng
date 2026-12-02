@@ -247,3 +247,48 @@ func isMapFS(fsys fs.FS) bool {
 	_, ok := fsys.(fstest.MapFS)
 	return ok
 }
+
+// TestCNPGOperatorHTTP2Timeouts lets the CloudNativePG operator drop its connection to a lost node's API server within
+// 15 s, at any number of voting nodes, keeping the manifest's own variables.
+func TestCNPGOperatorHTTP2Timeouts(t *testing.T) {
+	for _, addrs := range [][]netip.Addr{nil, votingAddrs} {
+		d := clusterDeployment(t, "cnpg.yaml", "cnpg-system", "cnpg-controller-manager", addrs)
+		containers := d.Spec.Template.Spec.Containers
+		if len(containers) != 1 {
+			t.Fatalf("containers %+v, want the operator's", containers)
+		}
+		env := map[string]string{}
+		for _, v := range containers[0].Env {
+			if _, seen := env[v.Name]; seen {
+				t.Errorf("%s set twice", v.Name)
+			}
+			env[v.Name] = v.Value
+		}
+		if env["HTTP2_READ_IDLE_TIMEOUT_SECONDS"] != "10" || env["HTTP2_PING_TIMEOUT_SECONDS"] != "5" {
+			t.Errorf("%d voting nodes: env %v, want the HTTP/2 health check after 10 s, its ping timing out after 5 s", len(addrs), env)
+		}
+		if _, ok := env["OPERATOR_IMAGE_NAME"]; !ok {
+			t.Errorf("env %v lost the manifest's variables", env)
+		}
+	}
+}
+
+func TestCNPGOperatorRejectsMalformedDeployments(t *testing.T) {
+	selector := map[string]any{"matchLabels": map[string]any{"app": "cnpg"}}
+	tests := []struct {
+		name string
+		spec map[string]any
+	}{
+		{"selector labels are not a map", map[string]any{"selector": map[string]any{"matchLabels": "x"}}},
+		{"containers are not a list", map[string]any{"selector": selector, "template": map[string]any{"spec": map[string]any{"containers": "x"}}}},
+		{"a container is not an object", map[string]any{"selector": selector, "template": map[string]any{"spec": map[string]any{"containers": []any{"x"}}}}},
+		{"env is not a list", map[string]any{"selector": selector, "template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"env": "x"}}}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := cnpgOperator(2)(map[string]any{"spec": tt.spec}); err == nil {
+				t.Error("the malformed Deployment was patched")
+			}
+		})
+	}
+}

@@ -37,7 +37,7 @@ func TestAPIRunsWithTheManagerRBAC(t *testing.T) {
 	wantStatus(t, h.request(http.MethodPut, "/appliance/api/v1/wizard/platform", body, s), http.StatusAccepted)
 	body.Mail.Username, body.Mail.Password = nil, nil
 	wantStatus(t, h.request(http.MethodPut, "/appliance/api/v1/wizard/platform", body, s), http.StatusAccepted)
-	for _, path := range []string{"/appliance/api/v1/status", "/appliance/api/v1/appliance", "/appliance/api/v1/catalogue", "/appliance/api/v1/audit"} {
+	for _, path := range []string{"/appliance/api/v1/status", "/appliance/api/v1/appliance", "/appliance/api/v1/catalogue", "/appliance/api/v1/audit", "/appliance/api/v1/cluster"} {
 		wantStatus(t, h.request(http.MethodGet, path, nil, s), http.StatusOK)
 	}
 	wantStatus(t, h.request(http.MethodGet, "/appliance/api/v1/ca.pem", nil, nil), http.StatusNotFound)

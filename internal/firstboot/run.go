@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/setup"
@@ -110,10 +111,19 @@ type runner struct {
 	wasReady bool
 	// marked is set once this process wrote the ready marker.
 	marked bool
+	// joined is set once the node is known to carry the join request, worker once it joins as a worker.
+	joined, worker bool
 }
 
 func (r *runner) run(ctx context.Context) {
 	if r.retry(ctx, r.nodePass) != nil {
+		return
+	}
+	if r.retry(ctx, func(ctx context.Context) (bool, error) { err := r.readJoin(ctx); return err == nil, err }) != nil {
+		return
+	}
+	if r.worker {
+		r.idle(ctx)
 		return
 	}
 	var cluster Cluster
@@ -125,10 +135,22 @@ func (r *runner) run(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if r.retry(ctx, func(ctx context.Context) (bool, error) { return r.handover(ctx, cluster) }) != nil {
+	// A joined node is the cluster's: its manager runs from the cluster's DaemonSet and its Appliance is the cluster's.
+	if !r.joined && r.retry(ctx, func(ctx context.Context) (bool, error) { return r.handover(ctx, cluster) }) != nil {
 		return
 	}
 	r.mirror(ctx, cluster)
+}
+
+// idle marks a joined worker ready, which keeps its storage from being reset, reports it joined and waits until ctx
+// is done: a worker has neither etcd nor a manager of its own.
+func (r *runner) idle(ctx context.Context) {
+	if !r.marked && r.recordReady(ctx) != nil {
+		return
+	}
+	r.marked, r.wasReady = true, true
+	r.set(StateJoined, "", "the worker joined the cluster")
+	<-ctx.Done()
 }
 
 // markReady marks the node in META as having been ready, which disables the storage reset for good, and then
@@ -397,6 +419,9 @@ func (r *runner) refreshAddress(ctx context.Context) (string, error) {
 func (r *runner) configure(ctx context.Context, ip netip.Addr) error {
 	r.set(StateConfiguring, "", "generating the machine configuration")
 	in := *r.answers
+	if in.Join != nil {
+		return r.apply(ctx, in.Join, "Joining the cluster; the node is managed from the cluster's console")
+	}
 	in.ClusterName, in.InstallerImage, in.NodeIP = r.d.ClusterName, r.d.InstallerImage, ip.String()
 	if in.Address.IsValid() {
 		nw, err := r.d.Node.Network(ctx, ip)
@@ -419,6 +444,11 @@ func (r *runner) configure(ctx context.Context, ip netip.Addr) error {
 		r.answers = nil
 		return errors.New("generate machine configuration failed: the answers were refused, the setup runs again")
 	}
+	return r.apply(ctx, cfg, "Installing, the console moves to https://"+in.NodeIP+":"+setup.Port+auth.BasePath+"/")
+}
+
+// apply applies the machine configuration cfg and shows line on the console; the node then installs and reboots.
+func (r *runner) apply(ctx context.Context, cfg []byte, line string) error {
 	if err := r.d.Node.ApplyConfig(ctx, cfg); err != nil {
 		if status.Code(err) == codes.InvalidArgument {
 			// Applying the same answers again would be refused again.
@@ -427,7 +457,7 @@ func (r *runner) configure(ctx context.Context, ip netip.Addr) error {
 		return redacted("apply machine configuration", err)
 	}
 	r.applied = true
-	r.s.setConsole(StateInstalling, []string{"Installing, the console moves to https://" + in.NodeIP + ":" + setup.Port + auth.BasePath + "/"})
+	r.s.setConsole(StateInstalling, []string{line})
 	r.set(StateInstalling, "", "configuration applied, the node installs and reboots")
 	return nil
 }
@@ -440,7 +470,7 @@ func (r *runner) logDataDisk(disks []talos.Disk, in *machineconfig.Input) {
 			r.d.Log.Info("disk not probed yet, it cannot hold the data volume", "device", d.DevPath)
 		}
 	}
-	if disk, ok := chooseDataDisk(disks); ok {
+	if disk, ok := talos.DataDisk(disks); ok {
 		in.DataDisk = disk.ID
 		r.d.Log.Info("the data volume goes on a second disk", "device", disk.DevPath)
 		return
@@ -467,6 +497,9 @@ func (r *runner) bootstrap(ctx context.Context) (bool, error) {
 	switch {
 	case jerr != nil:
 		return false, jerr
+	case r.worker:
+		// A worker has no etcd: it joined once it runs.
+		return true, nil
 	case joins:
 		r.set(StateBootstrapping, "", "waiting for etcd to join the cluster")
 		return false, nil
@@ -489,11 +522,10 @@ func (r *runner) bootstrap(ctx context.Context) (bool, error) {
 // its cluster endpoint is not its own address, as a joining configuration always names the cluster's endpoint. A
 // node whose address is not known yet counts as joining until it is.
 func (r *runner) joins(ctx context.Context) (bool, error) {
-	request, err := r.d.Node.ExtensionConfigFile(ctx, machineconfig.HandoverService, machineconfig.JoinPath)
-	if err != nil {
-		return false, redacted("read the join request", err)
+	if err := r.readJoin(ctx); err != nil {
+		return false, err
 	}
-	if request != nil {
+	if r.joined {
 		return true, nil
 	}
 	docs, err := r.d.Node.Documents(ctx, k8sconfig.KubeClusterConfig)
@@ -508,6 +540,17 @@ func (r *runner) joins(ctx context.Context) (bool, error) {
 		return c.ClusterEndpoint().Hostname() != r.nodeIP, nil
 	}
 	return false, errors.New("the machine configuration names no cluster endpoint")
+}
+
+// readJoin reads the join request of the node's configuration into joined and worker.
+func (r *runner) readJoin(ctx context.Context) error {
+	request, err := r.d.Node.ExtensionConfigFile(ctx, machineconfig.HandoverService, machineconfig.JoinPath)
+	if err != nil {
+		return redacted("read the join request", err)
+	}
+	r.joined = request != nil
+	r.worker = r.joined && machineconfig.JoinRole(request) == v1alpha1.NodeRoleWorker
+	return nil
 }
 
 func (r *runner) connect(ctx context.Context) (Cluster, error) {

@@ -137,3 +137,9 @@ func TestCodeVerifyFoldsASCIIOnly(t *testing.T) {
 		t.Error("Verify refused the lower-case code")
 	}
 }
+
+func TestSameCode(t *testing.T) {
+	if !SameCode("abcde-fghjk", "ABCDE FGHJK") || SameCode("ABCDE-FGHJK", "ABCDE-FGHJ2") || SameCode("", "-") {
+		t.Error("setup codes compared wrongly")
+	}
+}

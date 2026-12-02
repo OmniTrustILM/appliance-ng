@@ -89,6 +89,11 @@ type fakeMachine struct {
 	etcdStatus map[string]*machineapi.EtcdMemberStatus
 	removed    []uint64
 	removeErr  error
+	// memTotal is the memory the node reports, in KiB.
+	memTotal uint64
+	memErr   error
+	// mounts are the file systems the node reports.
+	mounts []*machineapi.MountStat
 }
 
 // authorize admits a caller with a verified client certificate, as apid does, or with the admin role metadata that
@@ -1200,5 +1205,27 @@ func TestRollbackError(t *testing.T) {
 	err := dialFake(t, &fakeMachine{upgradeErr: status.Error(codes.Internal, "boom")}).Rollback(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "roll back") {
 		t.Fatalf("error %v, want one naming the rollback", err)
+	}
+}
+
+func (f *fakeMachine) Mounts(ctx context.Context, _ *emptypb.Empty) (*machineapi.MountsResponse, error) {
+	if err := authorize(ctx); err != nil {
+		return nil, err
+	}
+	return &machineapi.MountsResponse{Messages: []*machineapi.Mounts{{Stats: f.mounts}}}, nil
+}
+
+func TestDataVolume(t *testing.T) {
+	fake := &fakeMachine{mounts: []*machineapi.MountStat{
+		{MountedOn: "/var", Size: 10 << 30, Available: 5 << 30},
+		{MountedOn: "/var/mnt/data", Size: 50 << 30, Available: 20 << 30},
+	}}
+	size, free, err := dialFake(t, fake).DataVolume(context.Background())
+	if err != nil || size != 50<<30 || free != 20<<30 {
+		t.Fatalf("got %d, %d, %v; want the size and free space of /var/mnt/data", size, free, err)
+	}
+	fake.mounts = fake.mounts[:1]
+	if _, _, err := dialFake(t, fake).DataVolume(context.Background()); err == nil {
+		t.Error("no error without a data volume")
 	}
 }

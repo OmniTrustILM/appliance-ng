@@ -1,14 +1,21 @@
 package platform
 
 import (
+	"encoding/json"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
+	"github.com/OmniTrustILM/operator/pkg/bom"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
@@ -46,7 +53,7 @@ func TestRenderDefaultMatchesAddonsPlatform(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.Platform.ILMVersion = m.Platform.ILMVersion
 
-	got, connectors, err := Render(a, m, SecretNames{}, testNodeIP)
+	got, connectors, err := Render(a, m, SecretNames{}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +78,7 @@ func TestRenderFallsBackToNodeAndManifestDefaults(t *testing.T) {
 
 	m := loadManifest(t)
 
-	got, _, err := Render(a, m, SecretNames{}, testNodeIP)
+	got, _, err := Render(a, m, SecretNames{}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +94,7 @@ func TestRenderAppliesApplianceSettings(t *testing.T) {
 	a.Spec.Proxy = &v1alpha1.ProxySpec{HTTP: "http://proxy:3128", HTTPS: "http://proxy:3128", NoProxy: ".svc"}
 	secrets := SecretNames{TLS: "ilm-tls", Trust: "ilm-trust", PullSecret: "ilm-registry"}
 
-	got, _, err := Render(a, loadManifest(t), secrets, testNodeIP)
+	got, _, err := Render(a, loadManifest(t), secrets, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +122,7 @@ func TestRenderEmptyProxyLeavesPlatformProxyUnset(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.Proxy = &v1alpha1.ProxySpec{}
 
-	got, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	got, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +136,7 @@ func TestRenderSecretTLSNeedsSecret(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.TLS = v1alpha1.TLSSpec{Source: v1alpha1.TLSSourceSecret, SecretRef: "uploaded"}
 
-	if _, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP); err == nil {
+	if _, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single); err == nil {
 		t.Fatal("want an error when the TLS Secret is missing")
 	}
 }
@@ -138,7 +145,7 @@ func TestRenderComponents(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "x509-compliance-provider"}, {Name: "ejbca-ng-connector"}}
 
-	_, connectors, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	_, connectors, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +231,7 @@ func TestRenderWithoutProxySettings(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "ejbca-ng-connector"}}
 	a.Spec.Proxy = &v1alpha1.ProxySpec{}
-	p, connectors, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	p, connectors, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +248,7 @@ func TestRenderConnectorSettings(t *testing.T) {
 	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "ejbca-ng-connector"}, {Name: "hashicorp-vault-connector"}, {Name: "software-cryptography-provider"}}
 	a.Spec.Proxy = &v1alpha1.ProxySpec{HTTPS: "http://proxy:3128"}
 
-	_, connectors, err := Render(a, loadManifest(t), SecretNames{Trust: "ilm-trust"}, testNodeIP)
+	_, connectors, err := Render(a, loadManifest(t), SecretNames{Trust: "ilm-trust"}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -288,13 +295,13 @@ func TestRenderPrivateNeedsPullSecret(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "x509-compliance-provider"}, {Name: "timestamp-formatting-connector"}}
 
-	_, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	_, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 
 	if err == nil || !strings.Contains(err.Error(), "timestamp-formatting-connector") {
 		t.Fatalf("want an error naming the private component, got %v", err)
 	}
 
-	_, connectors, err := Render(a, loadManifest(t), SecretNames{PullSecret: "ilm-registry"}, testNodeIP)
+	_, connectors, err := Render(a, loadManifest(t), SecretNames{PullSecret: "ilm-registry"}, testNodeIP, single)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +320,7 @@ func TestRenderUnknownComponent(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "no-such-connector"}}
 
-	if _, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP); err == nil || !strings.Contains(err.Error(), "no-such-connector") {
+	if _, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single); err == nil || !strings.Contains(err.Error(), "no-such-connector") {
 		t.Fatalf("want an error naming the component, got %v", err)
 	}
 }
@@ -364,7 +371,7 @@ func TestTLSOptionTrustsTheAdministratorCA(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			p, _, err := Render(defaultAppliance(), loadManifest(t), tt.secrets, testNodeIP)
+			p, _, err := Render(defaultAppliance(), loadManifest(t), tt.secrets, testNodeIP, single)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -383,12 +390,33 @@ func TestTLSOptionTrustsTheAdministratorCA(t *testing.T) {
 	}
 }
 
+// TestUnstructuredLeavesOutAnUnsetImage: without a pull Secret the apply gives up spec.common.image, which an empty
+// object would set to null once the pull Secret is removed.
+func TestUnstructuredLeavesOutAnUnsetImage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pull string
+		want bool
+	}{"without pull Secret": {"", false}, "with pull Secret": {"ilm-registry", true}} {
+		p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{PullSecret: tc.pull}, testNodeIP, single)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := Unstructured(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found, _ := unstructured.NestedMap(u.Object, "spec", "common", "image"); found != tc.want {
+			t.Errorf("%s: image present %v, want %v", name, found, tc.want)
+		}
+	}
+}
+
 func TestUnstructuredLeavesOutAnUnsetTrust(t *testing.T) {
 	for name, tc := range map[string]struct {
 		trust string
 		want  bool
 	}{"without trust": {"", false}, "with trust": {"appliance-trust", true}} {
-		p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{Trust: tc.trust}, testNodeIP)
+		p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{Trust: tc.trust}, testNodeIP, single)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -417,7 +445,7 @@ func TestEmailConnectorGetsMailSettings(t *testing.T) {
 	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: email}, {Name: "ejbca-ng-connector"}}
 
 	// An Appliance that chose the connector without a mail server still renders, without mail settings.
-	_, connectors, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	_, connectors, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +468,7 @@ func TestEmailConnectorGetsMailSettings(t *testing.T) {
 	} {
 		t.Run(tc.security, func(t *testing.T) {
 			a.Spec.Mail = &v1alpha1.MailSpec{Host: "smtp.example.com", Port: 465, Security: tc.security, From: "ilm@example.com", CredentialsRef: "appliance-mail"}
-			_, connectors, err := Render(a, loadManifest(t), SecretNames{Mail: "ilm-mail"}, testNodeIP)
+			_, connectors, err := Render(a, loadManifest(t), SecretNames{Mail: "ilm-mail"}, testNodeIP, single)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -470,7 +498,7 @@ func TestEmailConnectorGetsMailSettings(t *testing.T) {
 
 	// Without credentials the connector does not authenticate.
 	a.Spec.Mail = &v1alpha1.MailSpec{Host: "smtp.example.com", Port: 25, Security: v1alpha1.MailSecurityNone, From: "ilm@example.com"}
-	_, connectors, err = Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	_, connectors, err = Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +524,7 @@ func TestRenderExternalDatabase(t *testing.T) {
 	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "ejbca-ng-connector"}, {Name: "pyadcs-connector"}}
 	m := loadManifest(t)
 
-	got, connectors, err := Render(a, m, SecretNames{Database: "ilm-database", Messaging: "ilm-messaging"}, testNodeIP)
+	got, connectors, err := Render(a, m, SecretNames{Database: "ilm-database", Messaging: "ilm-messaging"}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -520,7 +548,7 @@ func TestRenderExternalDatabase(t *testing.T) {
 		t.Errorf("pyadcs database secret %+v", ref)
 	}
 
-	if _, _, err := Render(a, m, SecretNames{Messaging: "ilm-messaging"}, testNodeIP); err == nil || !strings.Contains(err.Error(), "database") {
+	if _, _, err := Render(a, m, SecretNames{Messaging: "ilm-messaging"}, testNodeIP, single); err == nil || !strings.Contains(err.Error(), "database") {
 		t.Errorf("render without the copied credentials: %v", err)
 	}
 }
@@ -530,7 +558,7 @@ func TestRenderExternalMessaging(t *testing.T) {
 	a.Spec.Platform.Messaging = externalAppliance().Spec.Platform.Messaging
 	m := loadManifest(t)
 
-	got, _, err := Render(a, m, SecretNames{Messaging: "ilm-messaging"}, testNodeIP)
+	got, _, err := Render(a, m, SecretNames{Messaging: "ilm-messaging"}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -543,7 +571,7 @@ func TestRenderExternalMessaging(t *testing.T) {
 	if got.Spec.Database.Mode != "managed" {
 		t.Errorf("database %+v", got.Spec.Database)
 	}
-	if _, _, err := Render(a, m, SecretNames{}, testNodeIP); err == nil || !strings.Contains(err.Error(), "messaging") {
+	if _, _, err := Render(a, m, SecretNames{}, testNodeIP, single); err == nil || !strings.Contains(err.Error(), "messaging") {
 		t.Errorf("render without the copied credentials: %v", err)
 	}
 }
@@ -552,7 +580,7 @@ func TestRenderExternalIdentity(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.Platform.Identity = externalAppliance().Spec.Platform.Identity
 
-	got, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	got, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -564,12 +592,12 @@ func TestRenderExternalIdentity(t *testing.T) {
 
 func TestRenderUtils(t *testing.T) {
 	a := defaultAppliance()
-	got, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	got, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 	if err != nil || got.Spec.Utils.Enabled {
 		t.Fatalf("utils by default %+v, %v", got.Spec.Utils, err)
 	}
 	a.Spec.Platform.Utils = true
-	got, _, err = Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	got, _, err = Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 	if err != nil || !got.Spec.Utils.Enabled {
 		t.Errorf("utils %+v, %v", got.Spec.Utils, err)
 	}
@@ -606,7 +634,7 @@ func TestRenderDatabaseTLS(t *testing.T) {
 				secrets.DatabaseCA = "ilm-database-ca"
 			}
 
-			got, connectors, err := Render(a, loadManifest(t), secrets, testNodeIP)
+			got, connectors, err := Render(a, loadManifest(t), secrets, testNodeIP, single)
 
 			if err != nil {
 				t.Fatal(err)
@@ -646,7 +674,7 @@ func TestRenderDatabaseTLS(t *testing.T) {
 
 	a := defaultAppliance()
 	a.Spec.Platform.Database = &v1alpha1.ExternalDatabase{Host: "db", Port: 5432, Name: "ilm", CredentialsRef: "c", TLSMode: "verify-full", CA: ca}
-	if _, _, err := Render(a, loadManifest(t), SecretNames{Database: "ilm-database"}, testNodeIP); err == nil || !strings.Contains(err.Error(), "CA") {
+	if _, _, err := Render(a, loadManifest(t), SecretNames{Database: "ilm-database"}, testNodeIP, single); err == nil || !strings.Contains(err.Error(), "CA") {
 		t.Errorf("render without the copied CA: %v", err)
 	}
 }
@@ -656,7 +684,7 @@ func TestRenderMessagingTLS(t *testing.T) {
 	a.Spec.Platform.Messaging = &v1alpha1.ExternalMessaging{Host: "mq.example.com", Port: 5671, VirtualHost: "ilm", CredentialsRef: "appliance-messaging",
 		TLS: true, CA: &v1alpha1.SecretKeyRef{Name: "appliance-messaging", Key: v1alpha1.CAKey}}
 
-	got, _, err := Render(a, loadManifest(t), SecretNames{Messaging: "ilm-messaging", MessagingCA: "ilm-messaging-ca"}, testNodeIP)
+	got, _, err := Render(a, loadManifest(t), SecretNames{Messaging: "ilm-messaging", MessagingCA: "ilm-messaging-ca"}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -676,19 +704,19 @@ func TestRenderMessagingTLS(t *testing.T) {
 	}
 
 	a.Spec.Platform.Messaging.TLS, a.Spec.Platform.Messaging.CA = false, nil
-	got, _, err = Render(a, loadManifest(t), SecretNames{Messaging: "ilm-messaging"}, testNodeIP)
+	got, _, err = Render(a, loadManifest(t), SecretNames{Messaging: "ilm-messaging"}, testNodeIP, single)
 	if err != nil || componentEnv(got.Spec.Core.Env, "BROKER_URL") != "" || len(got.Spec.Core.SecretRefs) != 0 {
 		t.Errorf("plain broker core %+v, %v", got.Spec.Core, err)
 	}
 	a.Spec.Platform.Messaging.TLS = true
 	a.Spec.Platform.Messaging.CA = &v1alpha1.SecretKeyRef{Name: "appliance-messaging", Key: v1alpha1.CAKey}
-	if _, _, err := Render(a, loadManifest(t), SecretNames{Messaging: "ilm-messaging"}, testNodeIP); err == nil {
+	if _, _, err := Render(a, loadManifest(t), SecretNames{Messaging: "ilm-messaging"}, testNodeIP, single); err == nil {
 		t.Error("rendered a TLS broker without the trust store copy")
 	}
 }
 
 func TestRenderAdminPassword(t *testing.T) {
-	got, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP)
+	got, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, single)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,7 +733,7 @@ func TestRenderNoAdminPasswordWithExternalIdentity(t *testing.T) {
 	a := defaultAppliance()
 	a.Spec.Platform.Identity = externalAppliance().Spec.Platform.Identity
 
-	got, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP)
+	got, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 
 	if err != nil {
 		t.Fatal(err)
@@ -729,5 +757,265 @@ func TestNewAdminPassword(t *testing.T) {
 	}
 	if len(seen) != 200 {
 		t.Error("passwords repeat")
+	}
+}
+
+// single is the sizing of one voting node.
+var single = Sizing{Database: 1, Messaging: 1, Keycloak: 1, Pooler: 1}
+
+// overrides decodes the merge patch the operator applies onto a managed part's rendered object.
+func overrides(t *testing.T, raw *runtime.RawExtension) map[string]any {
+	t.Helper()
+	if raw == nil {
+		t.Fatal("no overrides")
+	}
+	var patch map[string]any
+	if err := json.Unmarshal(raw.Raw, &patch); err != nil {
+		t.Fatal(err)
+	}
+	return patch
+}
+
+// field returns the value at path in obj, nil when there is none.
+func field(obj map[string]any, path ...string) any {
+	var v any = obj
+	for _, key := range path {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = m[key]
+	}
+	return v
+}
+
+// TestOverridesUnderSpec: the operator merges overrides onto the whole rendered object, so each patch holds spec and
+// nothing else.
+func TestOverridesUnderSpec(t *testing.T) {
+	p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string]*runtime.RawExtension{
+		"database": p.Spec.Database.Managed.Overrides, "messaging": p.Spec.Messaging.Managed.Overrides,
+		"keycloak": p.Spec.Keycloak.Managed.Overrides,
+	} {
+		patch := overrides(t, raw)
+		if _, ok := patch["spec"].(map[string]any); !ok || len(patch) != 1 {
+			t.Errorf("%s overrides %v, want only spec", name, patch)
+		}
+	}
+}
+
+// TestPlatformDataOnlyOnVotingNodes: each copy of PostgreSQL, RabbitMQ and Keycloak runs on a voting node, one per
+// node: required for PostgreSQL and RabbitMQ, preferred for Keycloak.
+func TestPlatformDataOnlyOnVotingNodes(t *testing.T) {
+	p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, Sizing{HighAvailability: true, Database: 3, Messaging: 3, Keycloak: 2, Pooler: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	votingNodes := map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{
+		"nodeSelectorTerms": []any{map[string]any{"matchExpressions": []any{
+			map[string]any{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists"},
+		}}},
+	}}
+
+	db := field(overrides(t, p.Spec.Database.Managed.Overrides), "spec", "affinity")
+	wantDB := map[string]any{
+		"enablePodAntiAffinity": true, "podAntiAffinityType": "required", "topologyKey": "kubernetes.io/hostname",
+		"nodeAffinity": votingNodes,
+	}
+	if !reflect.DeepEqual(db, wantDB) {
+		t.Errorf("database affinity %v, want %v", db, wantDB)
+	}
+
+	mq := field(overrides(t, p.Spec.Messaging.Managed.Overrides), "spec", "affinity")
+	wantMQ := map[string]any{
+		"nodeAffinity": votingNodes,
+		"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+			"topologyKey":   "kubernetes.io/hostname",
+			"labelSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "ilm-messaging"}},
+		}}},
+	}
+	if !reflect.DeepEqual(mq, wantMQ) {
+		t.Errorf("messaging affinity %v, want %v", mq, wantMQ)
+	}
+
+	kc := field(overrides(t, p.Spec.Keycloak.Managed.Overrides), "spec", "scheduling", "affinity")
+	wantKC := map[string]any{
+		"nodeAffinity": votingNodes,
+		"podAntiAffinity": map[string]any{"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+			"weight": float64(100),
+			"podAffinityTerm": map[string]any{
+				"topologyKey": "kubernetes.io/hostname",
+				"labelSelector": map[string]any{"matchLabels": map[string]any{
+					"app": "keycloak", "app.kubernetes.io/instance": "ilm-keycloak",
+				}},
+			},
+		}}},
+	}
+	if !reflect.DeepEqual(kc, wantKC) {
+		t.Errorf("keycloak affinity %v, want %v", kc, wantKC)
+	}
+
+	pooler := p.Spec.Database.PgBouncer
+	wantPooler := &corev1.Affinity{
+		NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
+				{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.NodeSelectorOpExists},
+			}}},
+		}},
+		PodAntiAffinity: &corev1.PodAntiAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+			TopologyKey:   "kubernetes.io/hostname",
+			LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"cnpg.io/poolerName": "ilm-db-pooler"}},
+		}}},
+	}
+	if !reflect.DeepEqual(pooler.Affinity, wantPooler) {
+		t.Errorf("pooler affinity %+v, want %+v", pooler.Affinity, wantPooler)
+	}
+	// One pooler per node leaves no node for a surge pod.
+	zero, one := intstr.FromInt32(0), intstr.FromInt32(1)
+	wantStrategy := &otilm.DeploymentStrategySpec{Type: "RollingUpdate",
+		RollingUpdate: &otilm.RollingUpdateSpec{MaxSurge: &zero, MaxUnavailable: &one}}
+	if !reflect.DeepEqual(pooler.Strategy, wantStrategy) {
+		t.Errorf("pooler strategy %+v, want %+v", pooler.Strategy, wantStrategy)
+	}
+	wantParameters := map[string]string{"server_login_retry": "1", "server_connect_timeout": "3"}
+	if !reflect.DeepEqual(pooler.Parameters, wantParameters) {
+		t.Errorf("pooler parameters %v, want %v", pooler.Parameters, wantParameters)
+	}
+}
+
+// TestStatelessSpreadAtAnySize: ILM's stateless components carry the high-availability profile's spread from the
+// first node on, so that growing to three voting nodes only adds a copy of each instead of replacing Core and auth,
+// which the operator replaces by stopping the old pod first.
+func TestStatelessSpreadAtAnySize(t *testing.T) {
+	for name, s := range map[string]Sizing{"one": single, "three": {HighAvailability: true, Database: 3, Messaging: 3, Keycloak: 2, Pooler: 3}} {
+		p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for component, spec := range map[string]otilm.ComponentSpec{
+			"core": p.Spec.Core.ComponentSpec, "auth": p.Spec.Auth.ComponentSpec, "scheduler": p.Spec.Scheduler.ComponentSpec,
+			"auth-opa-policies": p.Spec.AuthOpaPolicies.ComponentSpec, "fe-administrator": p.Spec.FeAdministrator.ComponentSpec,
+			"api-gateway": p.Spec.Gateway.ComponentSpec,
+		} {
+			want := &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{Weight: 100,
+					PodAffinityTerm: corev1.PodAffinityTerm{TopologyKey: "kubernetes.io/hostname",
+						LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": component}}},
+				}},
+			}}
+			if !reflect.DeepEqual(spec.Affinity, want) {
+				t.Errorf("%s nodes: %s affinity %+v, want %+v", name, component, spec.Affinity, want)
+			}
+		}
+	}
+}
+
+// TestCoreSocketTimeout: Core and the scheduler give up on a database reply after 30 s, which frees connections stuck
+// on a lost database or pooler node.
+func TestCoreSocketTimeout(t *testing.T) {
+	p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Spec.Database.SocketTimeoutSeconds; got == nil || *got != 30 {
+		t.Errorf("socketTimeoutSeconds %v, want 30", got)
+	}
+}
+
+func TestRenderSizing(t *testing.T) {
+	s := Sizing{HighAvailability: true, Database: 3, Messaging: 3, Keycloak: 2, Pooler: 3}
+	p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Spec.HighAvailability == nil || !p.Spec.HighAvailability.Enabled || p.Spec.Database.Managed.Instances != 3 ||
+		p.Spec.Messaging.Managed.Replicas != 3 || p.Spec.Keycloak.Managed.Instances != 2 ||
+		p.Spec.Database.PgBouncer.Instances != 3 {
+		t.Errorf("spec %+v, want sized as %+v", p.Spec, s)
+	}
+}
+
+// TestSynchronousReplication: with three voting nodes a commit waits for one of the two standbys, so a lost primary
+// loses no acknowledged write; one node runs without standbys and stays asynchronous.
+func TestSynchronousReplication(t *testing.T) {
+	three, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, Sizing{HighAvailability: true, Database: 3, Messaging: 3, Keycloak: 2, Pooler: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"method": "any", "number": float64(1), "dataDurability": "preferred"}
+	if got := field(overrides(t, three.Spec.Database.Managed.Overrides), "spec", "postgresql", "synchronous"); !reflect.DeepEqual(got, want) {
+		t.Errorf("three voting nodes: synchronous %v, want %v", got, want)
+	}
+	one, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := field(overrides(t, one.Spec.Database.Managed.Overrides), "spec", "postgresql"); got != nil {
+		t.Errorf("one node: postgresql %v, want none", got)
+	}
+}
+
+func TestApplied(t *testing.T) {
+	three := Sizing{HighAvailability: true, Database: 3, Messaging: 3, Keycloak: 2, Pooler: 3}
+	sized := func(s Sizing, mutate func(p *otilm.Platform)) *otilm.Platform {
+		p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Generation, p.Status.ObservedGeneration = 4, 4
+		p.Status.Conditions = []metav1.Condition{{Type: "Available", Status: metav1.ConditionTrue}}
+		if mutate != nil {
+			mutate(p)
+		}
+		return p
+	}
+	external, _, err := Render(externalAppliance(), loadManifest(t), SecretNames{Database: "ilm-database", Messaging: "ilm-messaging"}, testNodeIP, three)
+	if err != nil {
+		t.Fatal(err)
+	}
+	external.Status.Conditions = []metav1.Condition{{Type: "Available", Status: metav1.ConditionTrue}}
+
+	for _, c := range []struct {
+		name string
+		p    *otilm.Platform
+		want bool
+	}{
+		{"sized and available", sized(three, nil), true},
+		{"one node's sizing", sized(single, nil), false},
+		{"not observed yet", sized(three, func(p *otilm.Platform) { p.Status.ObservedGeneration = 3 }), false},
+		{"not available", sized(three, func(p *otilm.Platform) { p.Status.Conditions[0].Status = metav1.ConditionFalse }), false},
+		{"other database count", sized(three, func(p *otilm.Platform) { p.Spec.Database.Managed.Instances = 1 }), false},
+		{"other broker count", sized(three, func(p *otilm.Platform) { p.Spec.Messaging.Managed.Replicas = 1 }), false},
+		{"other Keycloak count", sized(three, func(p *otilm.Platform) { p.Spec.Keycloak.Managed.Instances = 1 }), false},
+		{"other pooler count", sized(three, func(p *otilm.Platform) { p.Spec.Database.PgBouncer.Instances = 1 }), false},
+		{"external parts", external, true},
+	} {
+		if got := Applied(c.p, three); got != c.want {
+			t.Errorf("%s: Applied = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if !Applied(sized(single, nil), single) {
+		t.Error("one node's sizing on one node: want it applied")
+	}
+}
+
+// TestQuorumQueuesFromFirstNode: the release's ILM version is one whose queues the operator declares as quorum queues,
+// so that growing never changes a queue's type.
+func TestQuorumQueuesFromFirstNode(t *testing.T) {
+	a := defaultAppliance()
+	a.Spec.Platform.ILMVersion = ""
+	p, _, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := semver.MustParse(p.Spec.Version); v.LessThan(semver.MustParse("2.21.0")) {
+		t.Errorf("platform version %s, want 2.21.0 or later", v)
+	}
+	b, ok := bom.BundleFor(p.Spec.Version)
+	if !ok || b.Messaging.QueueType != bom.QueueTypeQuorum {
+		t.Errorf("the operator declares the queues of ILM %s as %q, want %q", p.Spec.Version, b.Messaging.QueueType, bom.QueueTypeQuorum)
 	}
 }

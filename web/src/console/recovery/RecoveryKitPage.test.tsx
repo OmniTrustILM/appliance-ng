@@ -41,6 +41,12 @@ async function typePassphrases(label: string, value = passphrase, repeat = value
 }
 
 describe('RecoveryKitPage', () => {
+  it('asks for the kit again once the cluster address or the voting nodes changed', async () => {
+    stubApi({ 'GET /appliance/api/v1/recovery-kit': [200, { ...confirmed, reissueRecommended: true }] });
+    renderPage();
+    expect(await screen.findByText(/cluster address or the voting nodes changed since this kit was issued/i)).toBeInTheDocument();
+  });
+
   it('issues the kit, downloads it without keeping it and asks to confirm it', async () => {
     let state: object = notIssued;
     const { sent } = stubApi({

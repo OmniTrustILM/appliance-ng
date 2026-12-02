@@ -28,11 +28,11 @@ func SelfSigned(hosts []string) (tls.Certificate, string, error) {
 	if err != nil {
 		return tls.Certificate{}, "", fmt.Errorf("setup certificate: %w", err)
 	}
-	return cert, fingerprint(cert.Certificate[0]), nil
+	return cert, Fingerprint(cert.Certificate[0]), nil
 }
 
-// fingerprint returns the SHA-256 of der as colon-separated upper-case hex bytes, as browsers show it.
-func fingerprint(der []byte) string {
+// Fingerprint returns the SHA-256 of der as colon-separated upper-case hex bytes, as browsers show it.
+func Fingerprint(der []byte) string {
 	sum := sha256.Sum256(der)
 	parts := make([]string, len(sum))
 	for i, b := range sum {

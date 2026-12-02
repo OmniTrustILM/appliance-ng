@@ -7,4 +7,6 @@ spec:
   common:
     hostName: ilm.appliance.internal
   database:
-    managed: { instances: 1, version: "18" }
+    managed:
+      instances: 1
+      version: "18"

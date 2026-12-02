@@ -21,6 +21,8 @@ const (
 	StateAddons            State = "addons"
 	StatePlatform          State = "platform"
 	StateReady             State = "ready"
+	// StateJoined is a worker that joined a cluster; first boot has nothing left to do on it.
+	StateJoined State = "joined"
 )
 
 // Status is what GET /status reports. Since is when State or Step last changed.

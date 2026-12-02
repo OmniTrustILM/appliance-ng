@@ -36,6 +36,13 @@
 //	            --kit <file> --passphrase-file <file> --ilm-version <x.y.z>
 //	drive reboot --url <console> --user <user> --password <password> --seed-file <file> --host-name <fqdn>
 //	            --kit <file> --passphrase-file <file> --manager-image <ref> [--kube-addr <host:port>] [--apid <host:port>]
+//	drive cluster address|add|wait|primary --url <console> --user <user> --password <password> --seed-file <file>
+//	            --host-name <fqdn> [--virtual <ip> --console <ip>] [--node <setup address> --code-file <file> --join-host <fqdn>]...
+//	            [--nodes <count>] [--to <fqdn>] [--out <file>] [--kit <file> --passphrase-file <file>]
+//	            [--kube-addr <host:port>]
+//	drive probe start|stop|report --dir <dir> [--url <console> --host-name <fqdn> --credential <p12>
+//	            --credential-password-file <file> --ui-url <url> --ui-addr <host:port>] [--event <unix seconds>]
+//	            [--baseline-from <unix seconds>]
 //
 // part1 answers wizard part 1 of the first-boot service: the setup code, the administrator, the TOTP enrolment
 // (the seed goes to --seed-file, mode 0600) and the node, with the address DHCP delivered as a static one and the
@@ -93,8 +100,22 @@
 // runs the bundle's version, Talos --talos-version and Kubernetes --kubernetes-version.
 // reboot signs in and power-cycles the node with the talosconfig of the kit in --kit, waits with the kit's kubeconfig
 // until the node is Ready with another boot ID, zot is available and the manager DaemonSet runs --manager-image, and
-// checks that the last update is a system update that is done without a failure. It prints boot IDs, images and
-// steps only.
+// checks that the last update is a system update that is done without a failure. It prints boot IDs, images and steps
+// only.
+// cluster signs in. address sets the virtual cluster address --virtual with the console address --console and waits
+// until the change is done. add probes each --node with the setup code in its --code-file, adds them all in one call
+// under their --join-host names, each keeping its DHCP address as a static one, and waits until every one joined. wait
+// waits until the cluster has --nodes nodes, all ready, caught up and read, and is healthy; with --kit, until every
+// quorum queue has a member on each of three voting nodes. primary switches the PostgreSQL primary over to the node
+// --to, or else the one that holds the console address, with the kit's kubeconfig, and writes its host name and the
+// roles it holds to --out. They print host names, steps, fingerprints and counts, never a setup code.
+// probe start probes once a second, until probe stop, ILM's health and a new ILM group through the ILM at --ui-url
+// reached at --ui-addr with the administrator credential, and the console's /healthz at --url, logging each answer to
+// probe.log in --dir. probe report prints the longest failing run before --baseline-from as planned work, each
+// target's failures from --baseline-from to --event and, after it, its longest failing run, failing seconds, time to
+// the first success and time until it is back for good, and the acknowledged writes ILM does not list. It fails
+// outside the planned-work bar (plannedBars in probe.go) or the hard-loss bar (probeBars), when an acknowledged write
+// is lost, and when more than baselineFailureLimit of a target's baseline requests failed.
 //
 // Every connection is verified. part1 trusts the self-signed certificate of the first-boot service given with
 // --ca-file for --server-name, the node address it is issued for. part2 and restore trust that certificate too while
@@ -210,12 +231,27 @@ func main() {
 	fs.StringVar(&o.talosVersion, "talos-version", "", "Talos version the node runs once the system update is done (update --kind system)")
 	fs.StringVar(&o.kubernetesVersion, "kubernetes-version", "", "Kubernetes version the node runs once the system update is done (update --kind system)")
 	fs.StringVar(&o.managerImage, "manager-image", "", "image the manager DaemonSet runs after the reboot (reboot)")
+	fs.StringVar(&o.virtual, "virtual", "", "virtual cluster address (cluster address)")
+	fs.StringVar(&o.console, "console", "", "virtual address of the console (cluster address)")
+	fs.Func("node", "setup address of a node to add, repeated (cluster add)", appendTo(&o.nodes))
+	fs.Func("code-file", "file holding the setup code of the --node at the same position (cluster add)", appendTo(&o.codeFiles))
+	fs.Func("join-host", "host name of the --node at the same position (cluster add)", appendTo(&o.joinHosts))
+	fs.IntVar(&o.nodeCount, "nodes", 0, "number of nodes the cluster has (cluster wait)")
+	fs.StringVar(&o.to, "to", "", "host name of the node the database primary switches to (cluster primary)")
+	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
+	fs.Int64Var(&o.baselineFrom, "baseline-from", 0, "unix second the baseline starts at; earlier requests are planned work (probe report)")
 	args := os.Args[2:]
-	if cmd == "api" {
+	switch cmd {
+	case "api":
 		if len(args) < 2 {
 			usage()
 		}
 		o.method, o.path, args = args[0], args[1], args[2:]
+	case cmdCluster, cmdProbe:
+		if len(args) < 1 {
+			usage()
+		}
+		o.action, args = args[0], args[1:]
 	}
 	_ = fs.Parse(args)
 
@@ -223,7 +259,7 @@ func main() {
 		cmdPart1: part1, "part2": part2, "check": check, "api": apiCall, "kit": kit, "access": access,
 		cmdBackup: backupNow, "serve-targets": serveTargets, cmdRestore: restoreBackup, "ilm-marker": ilmMarker,
 		cmdCBOM: cbomCommand, cmdBundleLoad: bundleLoad, cmdCredential: credentialCommand, cmdUpdate: platformUpdate,
-		cmdRollback: rollbackUpdate, cmdReboot: rebootNode,
+		cmdRollback: rollbackUpdate, cmdReboot: rebootNode, cmdCluster: clusterCommand, cmdProbe: probeCommand,
 	}[cmd]
 	if !ok {
 		usage()
@@ -244,6 +280,10 @@ func main() {
 		timeout = updateTimeout + waitTimeout
 	case cmdReboot:
 		timeout = rebootTimeout + waitTimeout
+	case cmdCluster:
+		timeout = certificateTimeout + joinTimeout + clusterWaitTimeout
+	case cmdProbe:
+		timeout = 24 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -260,6 +300,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       drive cbom --create|--check --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive serve-targets --sftp <addr> --s3 <addr> --dir <dir> --guest-host <host> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive api METHOD PATH --url <console> [--body <json>] [flags]")
+	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary --url <console> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive probe start|stop|report --dir <dir> [flags]")
 	os.Exit(2)
 }
 
@@ -274,7 +316,19 @@ type options struct {
 	credential, credentialPasswordFile, clientSecretOut         string
 	bundleFile, image, ilmVersion                               string
 	kind, talosVersion, kubernetesVersion, managerImage         string
+	action, virtual, console, to                                string
+	nodes, codeFiles, joinHosts                                 []string
+	nodeCount                                                   int
+	event, baselineFrom                                         int64
 	create, check, present, direct                              bool
+}
+
+// appendTo is a flag function that appends each value to list.
+func appendTo(list *[]string) func(string) error {
+	return func(v string) error {
+		*list = append(*list, v)
+		return nil
+	}
 }
 
 func (o options) validate(cmd string) error {
@@ -286,6 +340,8 @@ func (o options) validate(cmd string) error {
 		return nil
 	case "ilm-marker":
 		return o.validateMarker()
+	case cmdProbe:
+		return o.validateProbe()
 	}
 	switch {
 	case o.user == "" || o.password == "" || o.seedFile == "":
@@ -316,6 +372,8 @@ func (o options) validateCommand(cmd string) error {
 		return errors.New("--kit, --passphrase-file, --dir, --guest-host, --sftp-fingerprint, --sftp-password-file and --s3-secret-file are required")
 	case cmd == cmdRestore && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == "" || o.ilmHost == "" || o.out == ""):
 		return errors.New("--backup, --kit, --passphrase-file, --ilm-host and --out are required")
+	case cmd == cmdCluster:
+		return o.validateCluster()
 	}
 	return o.validateOperation(cmd)
 }
@@ -357,6 +415,40 @@ func (o options) validateMarker() error {
 		return errors.New("--check and --direct need --kit and --passphrase-file")
 	case o.direct && o.check:
 		return errors.New("--direct goes with --create or --present")
+	}
+	return nil
+}
+
+// validateCluster checks the flags of drive cluster's action besides those of the sign-in.
+func (o options) validateCluster() error {
+	switch {
+	case !slices.Contains([]string{"address", "add", "wait", "primary"}, o.action):
+		return errors.New("the action is address, add, wait or primary")
+	case o.action == "address" && (o.virtual == "" || o.console == ""):
+		return errors.New("--virtual and --console are required")
+	case o.action == "add" && (len(o.nodes) == 0 || len(o.codeFiles) != len(o.nodes) || len(o.joinHosts) != len(o.nodes)):
+		return errors.New("each --node needs a --code-file and a --join-host")
+	case o.action == "wait" && o.nodeCount < 1:
+		return errors.New("--nodes is required")
+	case (o.action == "primary" || o.kitFile != "") && (o.kitFile == "" || o.passphraseFile == ""):
+		return errors.New("--kit and --passphrase-file are required")
+	}
+	return nil
+}
+
+// validateProbe checks the flags of drive probe's action.
+func (o options) validateProbe() error {
+	switch {
+	case !slices.Contains([]string{"start", "stop", "report"}, o.action):
+		return errors.New("the action is start, stop or report")
+	case o.dir == "":
+		return errors.New("--dir is required")
+	case o.action == "stop":
+		return nil
+	case o.hostName == "" || o.credential == "" || o.credentialPasswordFile == "" || o.uiURL == "" || o.uiAddr == "":
+		return errors.New("--host-name, --credential, --credential-password-file, --ui-url and --ui-addr are required")
+	case o.action == "report" && o.event == 0:
+		return errors.New("--event is required")
 	}
 	return nil
 }

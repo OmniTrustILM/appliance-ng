@@ -5,6 +5,7 @@ import { AccessPage } from './console/access/AccessPage';
 import { AuditPage } from './console/audit/AuditPage';
 import { BackupsPage } from './console/backups/BackupsPage';
 import { CertificatePage } from './console/certificate/CertificatePage';
+import { ClusterPage } from './console/cluster/ClusterPage';
 import { NodePage } from './console/node/NodePage';
 import { MailPage } from './console/mail/MailPage';
 import { PlatformPage } from './console/platform/PlatformPage';
@@ -46,6 +47,7 @@ export default function App() {
         <Route path="/wizard/done" element={<ConsolePage><DonePage /></ConsolePage>} />
         <Route path="/wizard/*" element={<ConsolePage><WizardFlow /></ConsolePage>} />
         <Route path="/node" element={<ConsolePage><NodePage /></ConsolePage>} />
+        <Route path="/cluster" element={<ConsolePage><ClusterPage /></ConsolePage>} />
         <Route path="/certificate" element={<ConsolePage><CertificatePage /></ConsolePage>} />
         <Route path="/trust" element={<ConsolePage><TrustPage /></ConsolePage>} />
         <Route path="/registries" element={<ConsolePage><RegistriesPage /></ConsolePage>} />

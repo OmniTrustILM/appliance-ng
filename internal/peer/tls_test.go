@@ -160,6 +160,12 @@ func TestVotingNodes(t *testing.T) {
 		t.Error("voting addresses without an Appliance")
 	}
 
+	// A node without a role is the first node, set up before roles: a voting node.
+	a.Spec.Cluster.Nodes[0].Role = ""
+	if nodes, err := VotingNodes(context.Background(), fakeReader(t, objs...), a); err != nil || len(nodes) != 3 || nodes[0].HostName != leaderHost {
+		t.Errorf("voting nodes with a first node without a role %v, %v", nodes, err)
+	}
+
 	// A node registered under a name unlike its host name is found by its address.
 	renamed := fakeReader(t, a, &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: "talos-x1"},

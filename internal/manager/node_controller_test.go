@@ -141,15 +141,16 @@ func (f *fakeNodeConfig) document(t *testing.T, id string) configdoc.Document {
 // firstBootDocuments are the node documents first boot generates for spec, with its static address on testLink.
 func firstBootDocuments(t *testing.T, spec v1alpha1.ApplianceSpec) []configdoc.Document {
 	t.Helper()
-	return nodeDocuments(t, spec, *spec.FirstNode())
+	return nodeDocuments(t, spec, *spec.FirstNode(), nil)
 }
 
-// nodeDocuments are the node documents of the node of entry of spec, with its static address on testLink.
-func nodeDocuments(t *testing.T, spec v1alpha1.ApplianceSpec, entry v1alpha1.ClusterNode) []configdoc.Document {
+// nodeDocuments are the node documents of the node of entry of spec, with its static address on testLink, in a
+// cluster whose voting nodes are at voting.
+func nodeDocuments(t *testing.T, spec v1alpha1.ApplianceSpec, entry v1alpha1.ClusterNode, voting []netip.Addr) []configdoc.Document {
 	t.Helper()
 	address := netip.MustParsePrefix(entry.Address)
 	link := nodeconfig.LinkConfig(testLink, address, netip.MustParseAddr(entry.Gateway))
-	docs, err := nodeconfig.Render(&v1alpha1.Appliance{Spec: spec}, nodeconfig.Node{Entry: &entry, IP: address.Addr().String(), Link: link}, nodeconfig.Secrets{})
+	docs, err := nodeconfig.Render(&v1alpha1.Appliance{Spec: spec}, nodeconfig.Node{Entry: &entry, IP: address.Addr().String(), Link: link, Voting: voting}, nodeconfig.Secrets{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,11 +374,11 @@ func TestProxyChangeRequiresReboot(t *testing.T) {
 		t.Error("the boot ID annotation is kept after the reboot")
 	}
 
-	// Removing the proxy removes the environment, which needs a reboot too.
+	// Removing the proxy changes the environment, which needs a reboot too.
 	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.Proxy = nil })
 	mustReconcileNode(t, r)
-	if _, removed := node.lastCall(); !slices.Equal(removed, []string{runtime.EnvironmentConfigKind}) {
-		t.Fatalf("removed %v, want the environment", removed)
+	if replaced, _ := node.lastCall(); !slices.Equal(replaced, []string{runtime.EnvironmentConfigKind}) {
+		t.Fatalf("replaced %v, want the environment", replaced)
 	}
 	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, true)
 }
@@ -692,8 +693,14 @@ func startCluster(t *testing.T, spec v1alpha1.ApplianceSpec) (first, second *fak
 	createAppliance(t, spec)
 	createNode(t, testBootID)
 	createKubeNode(t, "node2", "192.0.2.20", "boot-2")
-	first = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[0])}
-	second = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[1])}
+	var voting []netip.Addr
+	for _, n := range spec.Cluster.Nodes[:2] {
+		if n.Voting() {
+			voting = append(voting, netip.MustParsePrefix(n.Address).Addr())
+		}
+	}
+	first = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[0], voting)}
+	second = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[1], voting)}
 	cluster = &fakeTalosCluster{nodes: map[string]talos.Node{"talos-node": first, "node2": second}}
 	return first, second, cluster, newClusterReconciler(cluster)
 }
@@ -918,6 +925,46 @@ func TestReconcileConfiguresWorkers(t *testing.T) {
 	mustReconcileNode(t, r)
 	if len(voting.patches) != 1 || len(worker.patches) != 1 {
 		t.Errorf("patched again: %q and %q", voting.patches, worker.patches)
+	}
+}
+
+// TestWorkerMirrorsFollowTheVotingNodes: a node without a role is the first node, a voting node, whose zot a worker
+// pulls through; a worker without any voting node gets no mirrors on its loopback, where it has no zot, and stays
+// pending.
+func TestWorkerMirrorsFollowTheVotingNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		firstRole v1alpha1.NodeRole
+		mirror    bool
+	}{
+		{"first node without a role", "", true},
+		{"no voting node", v1alpha1.NodeRoleWorker, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := clusterSpec(v1alpha1.NodeRoleWorker)
+			spec.Cluster.Nodes[0].Role = tc.firstRole
+			_, worker, _, r := startCluster(t, spec)
+			issueRootCA(t)
+			zot := mirrorReconciler(worker, &fakeCluster{})
+			r.Cluster, r.Upstreams, r.Steps = zot.Cluster, zot.Upstreams, zot.Steps
+
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ApplianceName}}); err != nil {
+				t.Fatal(err)
+			}
+			hosts := map[string]bool{}
+			for _, doc := range worker.docs {
+				if tls, ok := doc.(*cri.RegistryTLSConfigV1Alpha1); ok {
+					hosts[tls.MetaName] = true
+				}
+			}
+			if hosts[nodeconfig.MirrorHost] {
+				t.Errorf("the worker pulls through its own loopback: %v", hosts)
+			}
+			if hosts["192.0.2.10:5443"] != tc.mirror {
+				t.Errorf("the worker's mirrors %v, want the first node's zot %v", hosts, tc.mirror)
+			}
+			wantPending(t, map[string]bool{"node2.example.com": !tc.mirror})
+		})
 	}
 }
 

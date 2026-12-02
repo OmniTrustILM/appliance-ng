@@ -92,6 +92,10 @@ type Node interface {
 	// Disks lists the disks of the node, ordered by device path; before the install, the disk installSelector
 	// matches first is marked as the system disk.
 	Disks(ctx context.Context, installSelector string) ([]Disk, error)
+	// Hardware reports the logical CPUs and the memory of the node and whether it runs from an installed disk.
+	Hardware(ctx context.Context) (Hardware, error)
+	// DataVolume returns the size and free space of the data volume.
+	DataVolume(ctx context.Context) (size, free uint64, err error)
 	// ExtensionVersion returns the version of the system extension name the node runs, empty without one.
 	ExtensionVersion(ctx context.Context, name string) (string, error)
 	// Versions returns the Talos version of the node and the Kubernetes version of its machine configuration.

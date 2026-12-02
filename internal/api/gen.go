@@ -112,58 +112,63 @@ func (e ApplianceSettingsTlsSource) Valid() bool {
 
 // Defines values for AuditEntryAction.
 const (
-	AuditEntryActionAdminCredential       AuditEntryAction = "admin-credential"
-	AuditEntryActionAdminPasswordReset    AuditEntryAction = "admin-password-reset"
-	AuditEntryActionAdminPasswordShown    AuditEntryAction = "admin-password-shown"
-	AuditEntryActionBackup                AuditEntryAction = "backup"
-	AuditEntryActionBackupDownload        AuditEntryAction = "backup-download"
-	AuditEntryActionBackupHostKeyScan     AuditEntryAction = "backup-host-key-scan"
-	AuditEntryActionBackupTargetRemove    AuditEntryAction = "backup-target-remove"
-	AuditEntryActionBackupTargetSet       AuditEntryAction = "backup-target-set"
-	AuditEntryActionBackupTargetTest      AuditEntryAction = "backup-target-test"
-	AuditEntryActionBundleLoaded          AuditEntryAction = "bundle-loaded"
-	AuditEntryActionCertificateAcme       AuditEntryAction = "certificate-acme"
-	AuditEntryActionCertificateBuiltin    AuditEntryAction = "certificate-builtin"
-	AuditEntryActionCertificateCsr        AuditEntryAction = "certificate-csr"
-	AuditEntryActionCertificateSigned     AuditEntryAction = "certificate-signed"
-	AuditEntryActionCertificateUpload     AuditEntryAction = "certificate-upload"
-	AuditEntryActionDependencyTest        AuditEntryAction = "dependency-test"
-	AuditEntryActionKubeconfigIssue       AuditEntryAction = "kubeconfig-issue"
-	AuditEntryActionKubeconfigRevoke      AuditEntryAction = "kubeconfig-revoke"
-	AuditEntryActionMailRemove            AuditEntryAction = "mail-remove"
-	AuditEntryActionMailSettings          AuditEntryAction = "mail-settings"
-	AuditEntryActionMailTest              AuditEntryAction = "mail-test"
-	AuditEntryActionNodeSettings          AuditEntryAction = "node-settings"
-	AuditEntryActionPlatformRollbackStart AuditEntryAction = "platform-rollback-start"
-	AuditEntryActionPlatformSettings      AuditEntryAction = "platform-settings"
-	AuditEntryActionPlatformUpdate        AuditEntryAction = "platform-update"
-	AuditEntryActionPlatformUpdateStart   AuditEntryAction = "platform-update-start"
-	AuditEntryActionReboot                AuditEntryAction = "reboot"
-	AuditEntryActionRecoveryKitConfirm    AuditEntryAction = "recovery-kit-confirm"
-	AuditEntryActionRecoveryKitIssue      AuditEntryAction = "recovery-kit-issue"
-	AuditEntryActionRecoveryKitReissue    AuditEntryAction = "recovery-kit-reissue"
-	AuditEntryActionRecoveryKitReplace    AuditEntryAction = "recovery-kit-replace"
-	AuditEntryActionRegistryRemove        AuditEntryAction = "registry-remove"
-	AuditEntryActionRegistrySet           AuditEntryAction = "registry-set"
-	AuditEntryActionRestore               AuditEntryAction = "restore"
-	AuditEntryActionRestoreAbandon        AuditEntryAction = "restore-abandon"
-	AuditEntryActionRestoreFetch          AuditEntryAction = "restore-fetch"
-	AuditEntryActionRestoreInspect        AuditEntryAction = "restore-inspect"
-	AuditEntryActionRestoreResume         AuditEntryAction = "restore-resume"
-	AuditEntryActionRestoreStart          AuditEntryAction = "restore-start"
-	AuditEntryActionRestoreUpload         AuditEntryAction = "restore-upload"
-	AuditEntryActionShutdown              AuditEntryAction = "shutdown"
-	AuditEntryActionSignIn                AuditEntryAction = "sign-in"
-	AuditEntryActionSignOut               AuditEntryAction = "sign-out"
-	AuditEntryActionSystemUpdate          AuditEntryAction = "system-update"
-	AuditEntryActionSystemUpdateStart     AuditEntryAction = "system-update-start"
-	AuditEntryActionTalosconfigIssue      AuditEntryAction = "talosconfig-issue"
-	AuditEntryActionTrustAdd              AuditEntryAction = "trust-add"
-	AuditEntryActionTrustRemove           AuditEntryAction = "trust-remove"
-	AuditEntryActionUpdateCheck           AuditEntryAction = "update-check"
-	AuditEntryActionUpdateFetch           AuditEntryAction = "update-fetch"
-	AuditEntryActionUpdateUpload          AuditEntryAction = "update-upload"
-	AuditEntryActionWizardPlatform        AuditEntryAction = "wizard-platform"
+	AuditEntryActionAdminCredential        AuditEntryAction = "admin-credential"
+	AuditEntryActionAdminPasswordReset     AuditEntryAction = "admin-password-reset"
+	AuditEntryActionAdminPasswordShown     AuditEntryAction = "admin-password-shown"
+	AuditEntryActionBackup                 AuditEntryAction = "backup"
+	AuditEntryActionBackupDownload         AuditEntryAction = "backup-download"
+	AuditEntryActionBackupHostKeyScan      AuditEntryAction = "backup-host-key-scan"
+	AuditEntryActionBackupTargetRemove     AuditEntryAction = "backup-target-remove"
+	AuditEntryActionBackupTargetSet        AuditEntryAction = "backup-target-set"
+	AuditEntryActionBackupTargetTest       AuditEntryAction = "backup-target-test"
+	AuditEntryActionBundleLoaded           AuditEntryAction = "bundle-loaded"
+	AuditEntryActionCertificateAcme        AuditEntryAction = "certificate-acme"
+	AuditEntryActionCertificateBuiltin     AuditEntryAction = "certificate-builtin"
+	AuditEntryActionCertificateCsr         AuditEntryAction = "certificate-csr"
+	AuditEntryActionCertificateSigned      AuditEntryAction = "certificate-signed"
+	AuditEntryActionCertificateUpload      AuditEntryAction = "certificate-upload"
+	AuditEntryActionClusterAddress         AuditEntryAction = "cluster-address"
+	AuditEntryActionClusterNodeAdd         AuditEntryAction = "cluster-node-add"
+	AuditEntryActionClusterNodeFingerprint AuditEntryAction = "cluster-node-fingerprint"
+	AuditEntryActionClusterNodeProbe       AuditEntryAction = "cluster-node-probe"
+	AuditEntryActionDependencyTest         AuditEntryAction = "dependency-test"
+	AuditEntryActionKubeconfigIssue        AuditEntryAction = "kubeconfig-issue"
+	AuditEntryActionKubeconfigRevoke       AuditEntryAction = "kubeconfig-revoke"
+	AuditEntryActionMailRemove             AuditEntryAction = "mail-remove"
+	AuditEntryActionMailSettings           AuditEntryAction = "mail-settings"
+	AuditEntryActionMailTest               AuditEntryAction = "mail-test"
+	AuditEntryActionNodeJoin               AuditEntryAction = "node-join"
+	AuditEntryActionNodeSettings           AuditEntryAction = "node-settings"
+	AuditEntryActionPlatformRollbackStart  AuditEntryAction = "platform-rollback-start"
+	AuditEntryActionPlatformSettings       AuditEntryAction = "platform-settings"
+	AuditEntryActionPlatformUpdate         AuditEntryAction = "platform-update"
+	AuditEntryActionPlatformUpdateStart    AuditEntryAction = "platform-update-start"
+	AuditEntryActionReboot                 AuditEntryAction = "reboot"
+	AuditEntryActionRecoveryKitConfirm     AuditEntryAction = "recovery-kit-confirm"
+	AuditEntryActionRecoveryKitIssue       AuditEntryAction = "recovery-kit-issue"
+	AuditEntryActionRecoveryKitReissue     AuditEntryAction = "recovery-kit-reissue"
+	AuditEntryActionRecoveryKitReplace     AuditEntryAction = "recovery-kit-replace"
+	AuditEntryActionRegistryRemove         AuditEntryAction = "registry-remove"
+	AuditEntryActionRegistrySet            AuditEntryAction = "registry-set"
+	AuditEntryActionRestore                AuditEntryAction = "restore"
+	AuditEntryActionRestoreAbandon         AuditEntryAction = "restore-abandon"
+	AuditEntryActionRestoreFetch           AuditEntryAction = "restore-fetch"
+	AuditEntryActionRestoreInspect         AuditEntryAction = "restore-inspect"
+	AuditEntryActionRestoreResume          AuditEntryAction = "restore-resume"
+	AuditEntryActionRestoreStart           AuditEntryAction = "restore-start"
+	AuditEntryActionRestoreUpload          AuditEntryAction = "restore-upload"
+	AuditEntryActionShutdown               AuditEntryAction = "shutdown"
+	AuditEntryActionSignIn                 AuditEntryAction = "sign-in"
+	AuditEntryActionSignOut                AuditEntryAction = "sign-out"
+	AuditEntryActionSystemUpdate           AuditEntryAction = "system-update"
+	AuditEntryActionSystemUpdateStart      AuditEntryAction = "system-update-start"
+	AuditEntryActionTalosconfigIssue       AuditEntryAction = "talosconfig-issue"
+	AuditEntryActionTrustAdd               AuditEntryAction = "trust-add"
+	AuditEntryActionTrustRemove            AuditEntryAction = "trust-remove"
+	AuditEntryActionUpdateCheck            AuditEntryAction = "update-check"
+	AuditEntryActionUpdateFetch            AuditEntryAction = "update-fetch"
+	AuditEntryActionUpdateUpload           AuditEntryAction = "update-upload"
+	AuditEntryActionWizardPlatform         AuditEntryAction = "wizard-platform"
 )
 
 // Valid indicates whether the value is a known member of the AuditEntryAction enum.
@@ -199,6 +204,14 @@ func (e AuditEntryAction) Valid() bool {
 		return true
 	case AuditEntryActionCertificateUpload:
 		return true
+	case AuditEntryActionClusterAddress:
+		return true
+	case AuditEntryActionClusterNodeAdd:
+		return true
+	case AuditEntryActionClusterNodeFingerprint:
+		return true
+	case AuditEntryActionClusterNodeProbe:
+		return true
 	case AuditEntryActionDependencyTest:
 		return true
 	case AuditEntryActionKubeconfigIssue:
@@ -210,6 +223,8 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionMailSettings:
 		return true
 	case AuditEntryActionMailTest:
+		return true
+	case AuditEntryActionNodeJoin:
 		return true
 	case AuditEntryActionNodeSettings:
 		return true
@@ -473,18 +488,87 @@ func (e CertificateInfoSource) Valid() bool {
 	}
 }
 
+// Defines values for ClusterAddressChangeFailure.
+const (
+	ClusterAddressChangeFailureAddressUnreachable ClusterAddressChangeFailure = "addressUnreachable"
+	ClusterAddressChangeFailureFailed             ClusterAddressChangeFailure = "failed"
+	ClusterAddressChangeFailureNoConsoleAddress   ClusterAddressChangeFailure = "noConsoleAddress"
+	ClusterAddressChangeFailureNotReady           ClusterAddressChangeFailure = "notReady"
+)
+
+// Valid indicates whether the value is a known member of the ClusterAddressChangeFailure enum.
+func (e ClusterAddressChangeFailure) Valid() bool {
+	switch e {
+	case ClusterAddressChangeFailureAddressUnreachable:
+		return true
+	case ClusterAddressChangeFailureFailed:
+		return true
+	case ClusterAddressChangeFailureNoConsoleAddress:
+		return true
+	case ClusterAddressChangeFailureNotReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ClusterAddressChangeStep.
+const (
+	ClusterAddressChangeStepAnnounce  ClusterAddressChangeStep = "announce"
+	ClusterAddressChangeStepDone      ClusterAddressChangeStep = "done"
+	ClusterAddressChangeStepEndpoint  ClusterAddressChangeStep = "endpoint"
+	ClusterAddressChangeStepReachable ClusterAddressChangeStep = "reachable"
+	ClusterAddressChangeStepReady     ClusterAddressChangeStep = "ready"
+)
+
+// Valid indicates whether the value is a known member of the ClusterAddressChangeStep enum.
+func (e ClusterAddressChangeStep) Valid() bool {
+	switch e {
+	case ClusterAddressChangeStepAnnounce:
+		return true
+	case ClusterAddressChangeStepDone:
+		return true
+	case ClusterAddressChangeStepEndpoint:
+		return true
+	case ClusterAddressChangeStepReachable:
+		return true
+	case ClusterAddressChangeStepReady:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ClusterNodeRole.
 const (
-	Voting ClusterNodeRole = "voting"
-	Worker ClusterNodeRole = "worker"
+	ClusterNodeRoleVoting ClusterNodeRole = "voting"
+	ClusterNodeRoleWorker ClusterNodeRole = "worker"
 )
 
 // Valid indicates whether the value is a known member of the ClusterNodeRole enum.
 func (e ClusterNodeRole) Valid() bool {
 	switch e {
-	case Voting:
+	case ClusterNodeRoleVoting:
 		return true
-	case Worker:
+	case ClusterNodeRoleWorker:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ClusterNodeStateRole.
+const (
+	ClusterNodeStateRoleVoting ClusterNodeStateRole = "voting"
+	ClusterNodeStateRoleWorker ClusterNodeStateRole = "worker"
+)
+
+// Valid indicates whether the value is a known member of the ClusterNodeStateRole enum.
+func (e ClusterNodeStateRole) Valid() bool {
+	switch e {
+	case ClusterNodeStateRoleVoting:
+		return true
+	case ClusterNodeStateRoleWorker:
 		return true
 	default:
 		return false
@@ -599,6 +683,57 @@ func (e DependencyTestResultReason) Valid() bool {
 	case DependencyUnreachable:
 		return true
 	case DependencyUntrusted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JoiningNodeRole.
+const (
+	JoiningNodeRoleVoting JoiningNodeRole = "voting"
+	JoiningNodeRoleWorker JoiningNodeRole = "worker"
+)
+
+// Valid indicates whether the value is a known member of the JoiningNodeRole enum.
+func (e JoiningNodeRole) Valid() bool {
+	switch e {
+	case JoiningNodeRoleVoting:
+		return true
+	case JoiningNodeRoleWorker:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JoiningNodeStep.
+const (
+	JoiningNodeStepConfigure JoiningNodeStep = "configure"
+	JoiningNodeStepCopies    JoiningNodeStep = "copies"
+	JoiningNodeStepDone      JoiningNodeStep = "done"
+	JoiningNodeStepEtcd      JoiningNodeStep = "etcd"
+	JoiningNodeStepInstall   JoiningNodeStep = "install"
+	JoiningNodeStepReady     JoiningNodeStep = "ready"
+	JoiningNodeStepSizing    JoiningNodeStep = "sizing"
+)
+
+// Valid indicates whether the value is a known member of the JoiningNodeStep enum.
+func (e JoiningNodeStep) Valid() bool {
+	switch e {
+	case JoiningNodeStepConfigure:
+		return true
+	case JoiningNodeStepCopies:
+		return true
+	case JoiningNodeStepDone:
+		return true
+	case JoiningNodeStepEtcd:
+		return true
+	case JoiningNodeStepInstall:
+		return true
+	case JoiningNodeStepReady:
+		return true
+	case JoiningNodeStepSizing:
 		return true
 	default:
 		return false
@@ -965,6 +1100,21 @@ const (
 func (e GetBackupsParamsXBackgroundRefresh) Valid() bool {
 	switch e {
 	case GetBackupsParamsXBackgroundRefreshN1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetClusterParamsXBackgroundRefresh.
+const (
+	GetClusterParamsXBackgroundRefreshN1 GetClusterParamsXBackgroundRefresh = "1"
+)
+
+// Valid indicates whether the value is a known member of the GetClusterParamsXBackgroundRefresh enum.
+func (e GetClusterParamsXBackgroundRefresh) Valid() bool {
+	switch e {
+	case GetClusterParamsXBackgroundRefreshN1:
 		return true
 	default:
 		return false
@@ -1433,6 +1583,9 @@ type CertificateInfo struct {
 
 	// Source `builtin` for the certificate the built-in CA issues, `secret` for an uploaded one, `acme` for one an ACME server issues.
 	Source CertificateInfoSource `json:"source"`
+
+	// UncoveredClusterAddress The first cluster address that the certificate served does not cover; clients that reach the cluster or the console by it see a name mismatch. An uploaded certificate is checked against the cluster address, a virtual address or an external name, and the console address; an issued ACME certificate against the external name only. Absent when all are covered, when no such address is set and for the built-in certificate.
+	UncoveredClusterAddress *string `json:"uncoveredClusterAddress,omitempty"`
 }
 
 // CertificateInfoSource `builtin` for the certificate the built-in CA issues, `secret` for an uploaded one, `acme` for one an ACME server issues.
@@ -1452,11 +1605,52 @@ type CertificateUpload struct {
 
 // ClusterAddress The address the cluster is reached at; neither set is the address of the first node.
 type ClusterAddress struct {
+	// Console The virtual IPv4 address of the console, which goes with `virtual`.
+	Console *string `json:"console,omitempty"`
+
 	// External A DNS name that resolves to the nodes.
 	External *string `json:"external,omitempty"`
 
+	// ExternalAddress The IPv4 address the nodes resolve the external name to; absent leaves the name to DNS.
+	ExternalAddress *string `json:"externalAddress,omitempty"`
+
 	// Virtual A virtual IPv4 address the nodes share.
 	Virtual *string `json:"virtual,omitempty"`
+}
+
+// ClusterAddressChange The latest change of the cluster address.
+type ClusterAddressChange struct {
+	// Address The address the cluster is reached at; neither set is the address of the first node.
+	Address ClusterAddress `json:"address"`
+
+	// Failure Why the change stopped at its step: `addressUnreachable` when the virtual or the console address was not announced or did not answer, `noConsoleAddress` when a virtual address has no console address, `notReady` when the appliance did not get ready again; absent while it runs and once done.
+	Failure   *ClusterAddressChangeFailure `json:"failure,omitempty"`
+	StartedAt time.Time                    `json:"startedAt"`
+	StartedBy *string                      `json:"startedBy,omitempty"`
+
+	// Step The step that runs, or failed with `failure`.
+	Step ClusterAddressChangeStep `json:"step"`
+}
+
+// ClusterAddressChangeFailure Why the change stopped at its step: `addressUnreachable` when the virtual or the console address was not announced or did not answer, `noConsoleAddress` when a virtual address has no console address, `notReady` when the appliance did not get ready again; absent while it runs and once done.
+type ClusterAddressChangeFailure string
+
+// ClusterAddressChangeStep The step that runs, or failed with `failure`.
+type ClusterAddressChangeStep string
+
+// ClusterAddressState defines model for ClusterAddressState.
+type ClusterAddressState struct {
+	// Address The address the cluster is reached at; neither set is the address of the first node.
+	Address *ClusterAddress `json:"address,omitempty"`
+
+	// Change The latest change of the cluster address.
+	Change *ClusterAddressChange `json:"change,omitempty"`
+
+	// ConsoleHolder The host name of the node that announces the console address; absent while none does.
+	ConsoleHolder *string `json:"consoleHolder,omitempty"`
+
+	// Holder The host name of the node that announces the virtual address; absent while none does.
+	Holder *string `json:"holder,omitempty"`
 }
 
 // ClusterNode defines model for ClusterNode.
@@ -1473,6 +1667,37 @@ type ClusterNode struct {
 // ClusterNodeRole defines model for ClusterNode.Role.
 type ClusterNodeRole string
 
+// ClusterNodeState defines model for ClusterNodeState.
+type ClusterNodeState struct {
+	// Address The node's IPv4 address.
+	Address *string `json:"address,omitempty"`
+
+	// ConfigPending The node does not run the cluster's configuration yet.
+	ConfigPending bool `json:"configPending"`
+
+	// CopyBehind The node lacks some of the leader's audit log, local backups or bundle files.
+	CopyBehind bool `json:"copyBehind"`
+	Cpus       *int `json:"cpus,omitempty"`
+
+	// DataVolume The size and free space of the data volume; absent while the manager cannot read it.
+	DataVolume *DataVolume `json:"dataVolume,omitempty"`
+
+	// EtcdHealthy The node's etcd member is a healthy voter; always false for a worker.
+	EtcdHealthy bool    `json:"etcdHealthy"`
+	HostName    string  `json:"hostName"`
+	Kubernetes  *string `json:"kubernetes,omitempty"`
+	MemoryBytes *int64  `json:"memoryBytes,omitempty"`
+
+	// Ready The node's Kubernetes Ready condition.
+	Ready bool                 `json:"ready"`
+	Role  ClusterNodeStateRole `json:"role"`
+	Tags  []string             `json:"tags"`
+	Talos *string              `json:"talos,omitempty"`
+}
+
+// ClusterNodeStateRole defines model for ClusterNodeState.Role.
+type ClusterNodeStateRole string
+
 // ClusterSettings defines model for ClusterSettings.
 type ClusterSettings struct {
 	// Address The address the cluster is reached at; neither set is the address of the first node.
@@ -1480,6 +1705,40 @@ type ClusterSettings struct {
 
 	// Nodes The nodes of the cluster, the first node first.
 	Nodes []ClusterNode `json:"nodes"`
+}
+
+// ClusterState defines model for ClusterState.
+type ClusterState struct {
+	// Address The address the cluster is reached at; neither set is the address of the first node.
+	Address *ClusterAddress `json:"address,omitempty"`
+
+	// AddressChange The latest change of the cluster address.
+	AddressChange *ClusterAddressChange `json:"addressChange,omitempty"`
+
+	// ConsoleHolder The host name of the node that announces the console address; absent while none does.
+	ConsoleHolder *string `json:"consoleHolder,omitempty"`
+
+	// DatabasePrimary The host name of the node that runs the database primary; absent while it is not known.
+	DatabasePrimary *string    `json:"databasePrimary,omitempty"`
+	Health          *Condition `json:"health,omitempty"`
+
+	// Holder The host name of the node that announces the virtual address; absent while none does.
+	Holder *string `json:"holder,omitempty"`
+
+	// Join The latest addition of nodes; the nodes join one after the other.
+	Join *NodeJoin `json:"join,omitempty"`
+
+	// KitReissueRecommended The cluster address or the voting nodes changed since the latest recovery kit was issued; issue it again. Absent while no kit was handed out or the targets cannot be read.
+	KitReissueRecommended *bool `json:"kitReissueRecommended,omitempty"`
+
+	// Leader The host name of the node whose manager leads; absent while it is not known.
+	Leader *string `json:"leader,omitempty"`
+
+	// Nodes The nodes of the cluster, the first node first.
+	Nodes []ClusterNodeState `json:"nodes"`
+
+	// Release The appliance release the cluster runs, the one to boot a new node from.
+	Release *string `json:"release,omitempty"`
 }
 
 // Condition defines model for Condition.
@@ -1597,6 +1856,16 @@ type DependencyTestResult struct {
 // DependencyTestResultReason A fixed reason; the error text of the dependency is never passed on. `notFound` is an issuer without a discovery document or a virtual host the broker refuses. For a database under verify-full, `authFailed` may also be a certificate that does not verify, which PostgreSQL's client reports alike: the test opens one session in the chosen mode and never sends the credentials with less verification. `untrusted` is a server certificate the CA does not sign or that does not name the host; `invalid` is an answer that is not the dependency's protocol or a discovery document that does not match the issuer.
 type DependencyTestResultReason string
 
+// DhcpSettings defines model for DhcpSettings.
+type DhcpSettings struct {
+	// Address The node address in CIDR notation.
+	Address  *string   `json:"address,omitempty"`
+	Dns      *[]string `json:"dns,omitempty"`
+	Gateway  *string   `json:"gateway,omitempty"`
+	HostName *string   `json:"hostName,omitempty"`
+	Ntp      *[]string `json:"ntp,omitempty"`
+}
+
 // Error defines model for Error.
 type Error struct {
 	// Code A machine-readable error code.
@@ -1636,6 +1905,61 @@ type IdentityDependency struct {
 	Mode   DependencyMode `json:"mode"`
 	Scopes *[]string      `json:"scopes,omitempty"`
 }
+
+// JoinDisk defines model for JoinDisk.
+type JoinDisk struct {
+	// Data The disk takes the data volume.
+	Data    bool   `json:"data"`
+	DevPath string `json:"devPath"`
+	Empty   bool   `json:"empty"`
+
+	// Id The serial, else the WWID, of the disk.
+	Id        *string `json:"id,omitempty"`
+	SizeBytes int64   `json:"sizeBytes"`
+	System    bool    `json:"system"`
+}
+
+// JoinInfo defines model for JoinInfo.
+type JoinInfo struct {
+	// Arch The CPU architecture the node runs, such as `amd64` or `arm64`.
+	Arch  string     `json:"arch"`
+	Cpus  int        `json:"cpus"`
+	Disks []JoinDisk `json:"disks"`
+
+	// Installed False while the node runs from the ISO and installs once configured.
+	Installed bool `json:"installed"`
+
+	// Link The link that holds the node's address.
+	Link        *string      `json:"link,omitempty"`
+	MemoryBytes int64        `json:"memoryBytes"`
+	Network     DhcpSettings `json:"network"`
+
+	// Release The appliance release the node runs.
+	Release string `json:"release"`
+}
+
+// JoiningNode defines model for JoiningNode.
+type JoiningNode struct {
+	// Address The static node address in CIDR notation; absent keeps the address DHCP delivers.
+	Address *string `json:"address,omitempty"`
+
+	// Failure Why the node stopped at its step: `invalidCode`, `fingerprintChanged`, `nodeTooOld`, `nodeNotFresh`, `nodeBusy`, `nodeUnreachable`, `releaseMismatch`, `configTooLarge` when its configuration, with the trusted CAs and registry credentials, is larger than the node takes, `interrupted` when its turn came after the leader changed, `joinTimedOut` when it was undone, `joinStalledAfterPromotion` when its etcd member was promoted but did not get healthy, `notReady`, `copiesBehind`, `platformNotSized` when the platform was not sized for three voting nodes in time, or `failed`.
+	Failure  *string `json:"failure,omitempty"`
+	HostName string  `json:"hostName"`
+
+	// Role The role, set when the node's turn comes.
+	Role         *JoiningNodeRole `json:"role,omitempty"`
+	SetupAddress string           `json:"setupAddress"`
+
+	// Step The step that runs, or failed with `failure`; absent while the node waits for its turn.
+	Step *JoiningNodeStep `json:"step,omitempty"`
+}
+
+// JoiningNodeRole The role, set when the node's turn comes.
+type JoiningNodeRole string
+
+// JoiningNodeStep The step that runs, or failed with `failure`; absent while the node waits for its turn.
+type JoiningNodeStep string
 
 // KubeconfigRequest defines model for KubeconfigRequest.
 type KubeconfigRequest struct {
@@ -1751,6 +2075,58 @@ type NFSSettings struct {
 // NFSSettingsVersion 4.1 when left out.
 type NFSSettingsVersion string
 
+// NodeAdd defines model for NodeAdd.
+type NodeAdd struct {
+	// Address The setup address of the node.
+	Address string  `json:"address"`
+	Code    *string `json:"code,omitempty"`
+
+	// Fingerprint The fingerprint the administrator confirmed.
+	Fingerprint string  `json:"fingerprint"`
+	Gateway     *string `json:"gateway,omitempty"`
+	HostName    string  `json:"hostName"`
+
+	// StaticAddress The static node address in CIDR notation; empty keeps the address DHCP delivers.
+	StaticAddress *string   `json:"staticAddress,omitempty"`
+	Tags          *[]string `json:"tags,omitempty"`
+}
+
+// NodeAddress defines model for NodeAddress.
+type NodeAddress struct {
+	// Address The setup address the new node's console shows.
+	Address string `json:"address"`
+}
+
+// NodeFingerprint defines model for NodeFingerprint.
+type NodeFingerprint struct {
+	// Fingerprint The SHA-256 fingerprint of the certificate the node presents, as its console shows it.
+	Fingerprint string `json:"fingerprint"`
+}
+
+// NodeJoin The latest addition of nodes; the nodes join one after the other.
+type NodeJoin struct {
+	Nodes     []JoiningNode `json:"nodes"`
+	StartedAt time.Time     `json:"startedAt"`
+	StartedBy *string       `json:"startedBy,omitempty"`
+}
+
+// NodeProbe defines model for NodeProbe.
+type NodeProbe struct {
+	// Address The setup address the new node's console shows.
+	Address string  `json:"address"`
+	Code    *string `json:"code,omitempty"`
+
+	// Fingerprint The fingerprint the administrator confirmed.
+	Fingerprint string `json:"fingerprint"`
+}
+
+// NodeProbeResult defines model for NodeProbeResult.
+type NodeProbeResult struct {
+	// Fingerprint The SHA-256 fingerprint of the certificate the node presents, as its console shows it.
+	Fingerprint string   `json:"fingerprint"`
+	Info        JoinInfo `json:"info"`
+}
+
 // NodeUpdate defines model for NodeUpdate.
 type NodeUpdate struct {
 	// Address Not accepted; the node address is fixed at setup. A request with it is answered with 400.
@@ -1764,6 +2140,11 @@ type NodeUpdate struct {
 	HostName *string  `json:"hostName,omitempty"`
 	Ntp      []string `json:"ntp"`
 	Proxy    *Proxy   `json:"proxy,omitempty"`
+}
+
+// NodesAdd defines model for NodesAdd.
+type NodesAdd struct {
+	Nodes []NodeAdd `json:"nodes"`
 }
 
 // PlatformComponent defines model for PlatformComponent.
@@ -1883,6 +2264,9 @@ type RecoveryKit struct {
 
 	// Recipient The public key the backups are encrypted to.
 	Recipient *string `json:"recipient,omitempty"`
+
+	// ReissueRecommended The cluster address or the voting nodes changed since the latest kit was issued, so its kubeconfig and talosconfig point elsewhere; issue the kit again. Nothing is blocked meanwhile.
+	ReissueRecommended *bool `json:"reissueRecommended,omitempty"`
 
 	// TalosconfigNotAfter When the kit's talosconfig expires; issue the kit again before then.
 	TalosconfigNotAfter *time.Time `json:"talosconfigNotAfter,omitempty"`
@@ -2190,7 +2574,10 @@ type Status struct {
 
 	// Certificate The certificate the console and ILM serve; absent while none is issued or installed.
 	Certificate *StatusCertificate `json:"certificate,omitempty"`
-	Conditions  []Condition        `json:"conditions"`
+
+	// Cluster How many of the cluster's nodes are ready, and how many of them are voting nodes.
+	Cluster    *StatusCluster `json:"cluster,omitempty"`
+	Conditions []Condition    `json:"conditions"`
 
 	// DataVolume The size and free space of the data volume; absent while the manager cannot read it.
 	DataVolume *DataVolume `json:"dataVolume,omitempty"`
@@ -2221,6 +2608,15 @@ type StatusBackup struct {
 // StatusCertificate The certificate the console and ILM serve; absent while none is issued or installed.
 type StatusCertificate struct {
 	NotAfter time.Time `json:"notAfter"`
+}
+
+// StatusCluster How many of the cluster's nodes are ready, and how many of them are voting nodes.
+type StatusCluster struct {
+	Nodes int `json:"nodes"`
+	Ready int `json:"ready"`
+
+	// Voting With two voting nodes, losing either stops the cluster.
+	Voting int `json:"voting"`
 }
 
 // SystemUpdateStart defines model for SystemUpdateStart.
@@ -2428,6 +2824,15 @@ type GetBackupsParams struct {
 // GetBackupsParamsXBackgroundRefresh defines parameters for GetBackups.
 type GetBackupsParamsXBackgroundRefresh string
 
+// GetClusterParams defines parameters for GetCluster.
+type GetClusterParams struct {
+	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
+	XBackgroundRefresh *GetClusterParamsXBackgroundRefresh `json:"X-Background-Refresh,omitempty"`
+}
+
+// GetClusterParamsXBackgroundRefresh defines parameters for GetCluster.
+type GetClusterParamsXBackgroundRefresh string
+
 // GetRestoreParams defines parameters for GetRestore.
 type GetRestoreParams struct {
 	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
@@ -2488,6 +2893,18 @@ type PutCertificateAcmeJSONRequestBody = AcmeSettings
 
 // PutCertificateCsrSignedMultipartRequestBody defines body for PutCertificateCsrSigned for multipart/form-data ContentType.
 type PutCertificateCsrSignedMultipartRequestBody = SignedCertificateUpload
+
+// PutClusterAddressJSONRequestBody defines body for PutClusterAddress for application/json ContentType.
+type PutClusterAddressJSONRequestBody = ClusterAddress
+
+// PostClusterNodesJSONRequestBody defines body for PostClusterNodes for application/json ContentType.
+type PostClusterNodesJSONRequestBody = NodesAdd
+
+// PostClusterNodesFingerprintJSONRequestBody defines body for PostClusterNodesFingerprint for application/json ContentType.
+type PostClusterNodesFingerprintJSONRequestBody = NodeAddress
+
+// PostClusterNodesProbeJSONRequestBody defines body for PostClusterNodesProbe for application/json ContentType.
+type PostClusterNodesProbeJSONRequestBody = NodeProbe
 
 // PutMailJSONRequestBody defines body for PutMail for application/json ContentType.
 type PutMailJSONRequestBody = Mail
@@ -2729,6 +3146,24 @@ type ServerInterface interface {
 	// PutCertificateCsrSigned Upload the certificate issued for the pending signing request
 	// (PUT /certificate/csr/signed)
 	PutCertificateCsrSigned(w http.ResponseWriter, r *http.Request)
+	// GetCluster The nodes of the cluster, its address and the latest addition of nodes
+	// (GET /cluster)
+	GetCluster(w http.ResponseWriter, r *http.Request, params GetClusterParams)
+	// GetClusterAddress The cluster address and its latest change
+	// (GET /cluster/address)
+	GetClusterAddress(w http.ResponseWriter, r *http.Request)
+	// PutClusterAddress Set the address the cluster is reached at
+	// (PUT /cluster/address)
+	PutClusterAddress(w http.ResponseWriter, r *http.Request)
+	// PostClusterNodes Add nodes to the cluster
+	// (POST /cluster/nodes)
+	PostClusterNodes(w http.ResponseWriter, r *http.Request)
+	// PostClusterNodesFingerprint Read the certificate fingerprint of a fresh appliance that is to join the cluster
+	// (POST /cluster/nodes/fingerprint)
+	PostClusterNodesFingerprint(w http.ResponseWriter, r *http.Request)
+	// PostClusterNodesProbe Sign in at a fresh appliance that is to join the cluster
+	// (POST /cluster/nodes/probe)
+	PostClusterNodesProbe(w http.ResponseWriter, r *http.Request)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(w http.ResponseWriter, r *http.Request)
@@ -3328,6 +3763,117 @@ func (siw *ServerInterfaceWrapper) PutCertificateCsrSigned(w http.ResponseWriter
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutCertificateCsrSigned(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetCluster operation middleware
+func (siw *ServerInterfaceWrapper) GetCluster(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetClusterParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "X-Background-Refresh" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Background-Refresh")]; found {
+		var XBackgroundRefresh GetClusterParamsXBackgroundRefresh
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-Background-Refresh", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Background-Refresh", valueList[0], &XBackgroundRefresh, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-Background-Refresh", Err: err})
+			return
+		}
+
+		params.XBackgroundRefresh = &XBackgroundRefresh
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCluster(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetClusterAddress operation middleware
+func (siw *ServerInterfaceWrapper) GetClusterAddress(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetClusterAddress(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutClusterAddress operation middleware
+func (siw *ServerInterfaceWrapper) PutClusterAddress(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutClusterAddress(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostClusterNodes operation middleware
+func (siw *ServerInterfaceWrapper) PostClusterNodes(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostClusterNodes(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostClusterNodesFingerprint operation middleware
+func (siw *ServerInterfaceWrapper) PostClusterNodesFingerprint(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostClusterNodesFingerprint(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostClusterNodesProbe operation middleware
+func (siw *ServerInterfaceWrapper) PostClusterNodesProbe(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostClusterNodesProbe(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4338,6 +4884,12 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/platform/admin-password", wrapper.PostPlatformAdminPassword)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/platform/admin-password", wrapper.PutPlatformAdminPassword)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/node", wrapper.PutNode)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/cluster", wrapper.GetCluster)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/cluster/address", wrapper.GetClusterAddress)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/cluster/address", wrapper.PutClusterAddress)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/cluster/nodes/fingerprint", wrapper.PostClusterNodesFingerprint)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/cluster/nodes/probe", wrapper.PostClusterNodesProbe)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/cluster/nodes", wrapper.PostClusterNodes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/system/reboot", wrapper.PostSystemReboot)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/system/shutdown", wrapper.PostSystemShutdown)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/trust", wrapper.GetTrust)
@@ -5937,6 +6489,433 @@ func (response PutCertificateCsrSigned409JSONResponse) VisitPutCertificateCsrSig
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClusterRequestObject struct {
+	Params GetClusterParams
+}
+
+type GetClusterResponseObject interface {
+	VisitGetClusterResponse(w http.ResponseWriter) error
+}
+
+type GetCluster200JSONResponse ClusterState
+
+func (response GetCluster200JSONResponse) VisitGetClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCluster401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetCluster401JSONResponse) VisitGetClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClusterAddressRequestObject struct {
+}
+
+type GetClusterAddressResponseObject interface {
+	VisitGetClusterAddressResponse(w http.ResponseWriter) error
+}
+
+type GetClusterAddress200JSONResponse ClusterAddressState
+
+func (response GetClusterAddress200JSONResponse) VisitGetClusterAddressResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClusterAddress401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetClusterAddress401JSONResponse) VisitGetClusterAddressResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterAddressRequestObject struct {
+	Body *PutClusterAddressJSONRequestBody
+}
+
+type PutClusterAddressResponseObject interface {
+	VisitPutClusterAddressResponse(w http.ResponseWriter) error
+}
+
+type PutClusterAddress202Response struct {
+}
+
+func (response PutClusterAddress202Response) VisitPutClusterAddressResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PutClusterAddress400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PutClusterAddress400JSONResponse) VisitPutClusterAddressResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterAddress401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PutClusterAddress401JSONResponse) VisitPutClusterAddressResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterAddress403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PutClusterAddress403JSONResponse) VisitPutClusterAddressResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterAddress409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PutClusterAddress409JSONResponse) VisitPutClusterAddressResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterAddress503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response PutClusterAddress503JSONResponse) VisitPutClusterAddressResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesRequestObject struct {
+	Body *PostClusterNodesJSONRequestBody
+}
+
+type PostClusterNodesResponseObject interface {
+	VisitPostClusterNodesResponse(w http.ResponseWriter) error
+}
+
+type PostClusterNodes202Response struct {
+}
+
+func (response PostClusterNodes202Response) VisitPostClusterNodesResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PostClusterNodes400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostClusterNodes400JSONResponse) VisitPostClusterNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodes401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostClusterNodes401JSONResponse) VisitPostClusterNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodes403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostClusterNodes403JSONResponse) VisitPostClusterNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodes409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostClusterNodes409JSONResponse) VisitPostClusterNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodes503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response PostClusterNodes503JSONResponse) VisitPostClusterNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesFingerprintRequestObject struct {
+	Body *PostClusterNodesFingerprintJSONRequestBody
+}
+
+type PostClusterNodesFingerprintResponseObject interface {
+	VisitPostClusterNodesFingerprintResponse(w http.ResponseWriter) error
+}
+
+type PostClusterNodesFingerprint200JSONResponse NodeFingerprint
+
+func (response PostClusterNodesFingerprint200JSONResponse) VisitPostClusterNodesFingerprintResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesFingerprint400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostClusterNodesFingerprint400JSONResponse) VisitPostClusterNodesFingerprintResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesFingerprint401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostClusterNodesFingerprint401JSONResponse) VisitPostClusterNodesFingerprintResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesFingerprint403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostClusterNodesFingerprint403JSONResponse) VisitPostClusterNodesFingerprintResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesFingerprint409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostClusterNodesFingerprint409JSONResponse) VisitPostClusterNodesFingerprintResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesFingerprint503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response PostClusterNodesFingerprint503JSONResponse) VisitPostClusterNodesFingerprintResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesProbeRequestObject struct {
+	Body *PostClusterNodesProbeJSONRequestBody
+}
+
+type PostClusterNodesProbeResponseObject interface {
+	VisitPostClusterNodesProbeResponse(w http.ResponseWriter) error
+}
+
+type PostClusterNodesProbe200JSONResponse NodeProbeResult
+
+func (response PostClusterNodesProbe200JSONResponse) VisitPostClusterNodesProbeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesProbe400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostClusterNodesProbe400JSONResponse) VisitPostClusterNodesProbeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesProbe401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostClusterNodesProbe401JSONResponse) VisitPostClusterNodesProbeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesProbe403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostClusterNodesProbe403JSONResponse) VisitPostClusterNodesProbeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesProbe409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostClusterNodesProbe409JSONResponse) VisitPostClusterNodesProbeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodesProbe503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response PostClusterNodesProbe503JSONResponse) VisitPostClusterNodesProbeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -9479,6 +10458,24 @@ type StrictServerInterface interface {
 	// PutCertificateCsrSigned Upload the certificate issued for the pending signing request
 	// (PUT /certificate/csr/signed)
 	PutCertificateCsrSigned(ctx context.Context, request PutCertificateCsrSignedRequestObject) (PutCertificateCsrSignedResponseObject, error)
+	// GetCluster The nodes of the cluster, its address and the latest addition of nodes
+	// (GET /cluster)
+	GetCluster(ctx context.Context, request GetClusterRequestObject) (GetClusterResponseObject, error)
+	// GetClusterAddress The cluster address and its latest change
+	// (GET /cluster/address)
+	GetClusterAddress(ctx context.Context, request GetClusterAddressRequestObject) (GetClusterAddressResponseObject, error)
+	// PutClusterAddress Set the address the cluster is reached at
+	// (PUT /cluster/address)
+	PutClusterAddress(ctx context.Context, request PutClusterAddressRequestObject) (PutClusterAddressResponseObject, error)
+	// PostClusterNodes Add nodes to the cluster
+	// (POST /cluster/nodes)
+	PostClusterNodes(ctx context.Context, request PostClusterNodesRequestObject) (PostClusterNodesResponseObject, error)
+	// PostClusterNodesFingerprint Read the certificate fingerprint of a fresh appliance that is to join the cluster
+	// (POST /cluster/nodes/fingerprint)
+	PostClusterNodesFingerprint(ctx context.Context, request PostClusterNodesFingerprintRequestObject) (PostClusterNodesFingerprintResponseObject, error)
+	// PostClusterNodesProbe Sign in at a fresh appliance that is to join the cluster
+	// (POST /cluster/nodes/probe)
+	PostClusterNodesProbe(ctx context.Context, request PostClusterNodesProbeRequestObject) (PostClusterNodesProbeResponseObject, error)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(ctx context.Context, request DeleteMailRequestObject) (DeleteMailResponseObject, error)
@@ -10274,6 +11271,180 @@ func (sh *strictHandler) PutCertificateCsrSigned(w http.ResponseWriter, r *http.
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutCertificateCsrSignedResponseObject); ok {
 		if err := validResponse.VisitPutCertificateCsrSignedResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetCluster operation middleware
+func (sh *strictHandler) GetCluster(w http.ResponseWriter, r *http.Request, params GetClusterParams) {
+	var request GetClusterRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetCluster(ctx, request.(GetClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetClusterResponseObject); ok {
+		if err := validResponse.VisitGetClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetClusterAddress operation middleware
+func (sh *strictHandler) GetClusterAddress(w http.ResponseWriter, r *http.Request) {
+	var request GetClusterAddressRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetClusterAddress(ctx, request.(GetClusterAddressRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetClusterAddress")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetClusterAddressResponseObject); ok {
+		if err := validResponse.VisitGetClusterAddressResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutClusterAddress operation middleware
+func (sh *strictHandler) PutClusterAddress(w http.ResponseWriter, r *http.Request) {
+	var request PutClusterAddressRequestObject
+
+	var body PutClusterAddressJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutClusterAddress(ctx, request.(PutClusterAddressRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutClusterAddress")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutClusterAddressResponseObject); ok {
+		if err := validResponse.VisitPutClusterAddressResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostClusterNodes operation middleware
+func (sh *strictHandler) PostClusterNodes(w http.ResponseWriter, r *http.Request) {
+	var request PostClusterNodesRequestObject
+
+	var body PostClusterNodesJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostClusterNodes(ctx, request.(PostClusterNodesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostClusterNodes")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostClusterNodesResponseObject); ok {
+		if err := validResponse.VisitPostClusterNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostClusterNodesFingerprint operation middleware
+func (sh *strictHandler) PostClusterNodesFingerprint(w http.ResponseWriter, r *http.Request) {
+	var request PostClusterNodesFingerprintRequestObject
+
+	var body PostClusterNodesFingerprintJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostClusterNodesFingerprint(ctx, request.(PostClusterNodesFingerprintRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostClusterNodesFingerprint")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostClusterNodesFingerprintResponseObject); ok {
+		if err := validResponse.VisitPostClusterNodesFingerprintResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostClusterNodesProbe operation middleware
+func (sh *strictHandler) PostClusterNodesProbe(w http.ResponseWriter, r *http.Request) {
+	var request PostClusterNodesProbeRequestObject
+
+	var body PostClusterNodesProbeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostClusterNodesProbe(ctx, request.(PostClusterNodesProbeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostClusterNodesProbe")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostClusterNodesProbeResponseObject); ok {
+		if err := validResponse.VisitPostClusterNodesProbeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

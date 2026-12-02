@@ -20,11 +20,11 @@ func methods(t reflect.Type) []string {
 func TestServersAreSplitByTag(t *testing.T) {
 	setup := methods(reflect.TypeFor[setupapi.StrictServerInterface]())
 	manager := methods(reflect.TypeFor[api.StrictServerInterface]())
-	if len(setup) != 9 {
-		t.Errorf("setup operations = %v, want 9", setup)
+	if len(setup) != 11 {
+		t.Errorf("setup operations = %v, want 11", setup)
 	}
-	if len(manager) != 71 {
-		t.Errorf("manager operations = %v, want 71", manager)
+	if len(manager) != 77 {
+		t.Errorf("manager operations = %v, want 77", manager)
 	}
 	for _, m := range setup {
 		if !strings.Contains(m, "Setup") {

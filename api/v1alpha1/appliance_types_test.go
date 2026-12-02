@@ -140,6 +140,7 @@ func TestClusterAddressOneOf(t *testing.T) {
 		{name: "virtual CIDR", address: v1alpha1.ClusterAddress{Virtual: "10.0.2.100/24"}},
 		{name: "virtual IPv6", address: v1alpha1.ClusterAddress{Virtual: "fd00::1"}},
 		{name: "external not a name", address: v1alpha1.ClusterAddress{External: "ilm_example"}},
+		{name: "external an IP address", address: v1alpha1.ClusterAddress{External: "10.0.2.100"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newAppliance(v1alpha1.ApplianceName)

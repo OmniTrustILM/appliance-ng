@@ -144,18 +144,39 @@ type ClusterSpec struct {
 	Nodes []ClusterNode `json:"nodes"`
 }
 
-// ClusterAddress is the address the cluster is reached at: a virtual IPv4 address the nodes share, or a DNS name
-// that resolves to the nodes. Neither set is the address of the first node.
+// ClusterAddress is the address the cluster is reached at: a virtual IPv4 address the nodes share, with a second one
+// for the console, or a DNS name that resolves to the nodes. Neither set is the address of the first node.
 // +kubebuilder:validation:XValidation:rule="!has(self.virtual) || size(self.virtual) == 0 || !has(self.external) || size(self.external) == 0",message="cluster.address takes virtual or external, not both"
+// +kubebuilder:validation:XValidation:rule="!has(self.externalAddress) || size(self.externalAddress) == 0 || (has(self.external) && size(self.external) > 0)",message="cluster.address.externalAddress needs external"
+// +kubebuilder:validation:XValidation:rule="!has(self.console) || size(self.console) == 0 || (has(self.virtual) && size(self.virtual) > 0 && self.console != self.virtual)",message="cluster.address.console needs virtual and must differ from it"
 type ClusterAddress struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=15
 	// +kubebuilder:validation:XValidation:rule="self == '' || (isIP(self) && ip(self).family() == 4)",message="cluster.address.virtual must be an IPv4 address"
 	Virtual string `json:"virtual,omitempty"`
+	// Console is the virtual IPv4 address of the console, announced apart from Virtual.
+	// +optional
+	// +kubebuilder:validation:MaxLength=15
+	// +kubebuilder:validation:XValidation:rule="self == '' || (isIP(self) && ip(self).family() == 4)",message="cluster.address.console must be an IPv4 address"
+	Console string `json:"console,omitempty"`
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+)?$`
+	// +kubebuilder:validation:XValidation:rule="!isIP(self)",message="cluster.address.external must be a DNS name, not an IP address"
 	External string `json:"external,omitempty"`
+	// ExternalAddress is the address the nodes resolve the external name to; empty leaves the name to DNS.
+	// +optional
+	// +kubebuilder:validation:MaxLength=15
+	// +kubebuilder:validation:XValidation:rule="self == '' || (isIP(self) && ip(self).family() == 4)",message="cluster.address.externalAddress must be an IPv4 address"
+	ExternalAddress string `json:"externalAddress,omitempty"`
+}
+
+// Host returns the virtual address or the external name, "" when neither is set.
+func (c ClusterAddress) Host() string {
+	if c.Virtual != "" {
+		return c.Virtual
+	}
+	return c.External
 }
 
 // NodeRole is the part a node plays in the cluster.
@@ -200,6 +221,11 @@ type ClusterNode struct {
 	// Maintenance marks the node as taken out of service by the administrator.
 	// +optional
 	Maintenance bool `json:"maintenance,omitempty"`
+}
+
+// Voting reports whether the node is a voting node; a node without a role is the first node, set up before roles.
+func (n ClusterNode) Voting() bool {
+	return n.Role != NodeRoleWorker
 }
 
 // DNSSpec lists the DNS servers.
@@ -671,12 +697,135 @@ type ClusterStatus struct {
 	// AddressHolder is the node that holds the virtual address.
 	// +optional
 	AddressHolder string `json:"addressHolder,omitempty"`
+	// ConsoleAddressHolder is the node that holds the console address.
+	// +optional
+	ConsoleAddressHolder string `json:"consoleAddressHolder,omitempty"`
+	// AddressChange is the latest change of the cluster address; unset until one starts.
+	// +optional
+	AddressChange *AddressChange `json:"addressChange,omitempty"`
+	// Join is the latest addition of nodes; unset until one starts.
+	// +optional
+	Join *NodeJoin `json:"join,omitempty"`
 	// Leader is the node that runs the leading manager.
 	// +optional
 	Leader string `json:"leader,omitempty"`
 	// DatabasePrimary is the node that runs the PostgreSQL primary.
 	// +optional
 	DatabasePrimary string `json:"databasePrimary,omitempty"`
+}
+
+// AddressInUse returns the cluster address clients are given: the address of the latest change once it is done, ""
+// before.
+func (s *ClusterStatus) AddressInUse() string {
+	if s == nil || s.AddressChange == nil || s.AddressChange.Step != AddressStepDone {
+		return ""
+	}
+	return s.AddressChange.Address.Host()
+}
+
+// Steps of an address change, in the order they run.
+const (
+	// AddressStepAnnounce creates the Cilium objects of a virtual address, or removes them for another address.
+	AddressStepAnnounce = "announce"
+	// AddressStepReachable waits until the virtual address answers on the API server's port and the console address on the
+	// console's.
+	AddressStepReachable = "reachable"
+	// AddressStepEndpoint gives every node the address as its cluster endpoint and API server certificate name.
+	AddressStepEndpoint = "endpoint"
+	// AddressStepReady waits until the add-ons and the platform are ready again after the API servers restarted.
+	AddressStepReady = "ready"
+	AddressStepDone  = "done"
+)
+
+// AddressChange is a change of the cluster address, resumed from its step after a restart.
+type AddressChange struct {
+	// Address is the cluster address the change sets.
+	Address ClusterAddress `json:"address"`
+	// Previous is the cluster address before the change, which a change failing before its endpoint step restores.
+	// +optional
+	Previous ClusterAddress `json:"previous,omitempty"`
+	// +kubebuilder:validation:Enum=announce;reachable;endpoint;ready;done
+	Step string `json:"step"`
+	// Failure is a fixed reason the change stopped at its step; unset while it runs and once it is done.
+	// +optional
+	Failure   string      `json:"failure,omitempty"`
+	StartedAt metav1.Time `json:"startedAt"`
+	// +optional
+	StartedBy string `json:"startedBy,omitempty"`
+}
+
+// Running reports whether the change has neither ended nor failed.
+func (c *AddressChange) Running() bool {
+	return c != nil && c.Step != AddressStepDone && c.Failure == ""
+}
+
+// Steps of a joining node, in the order they run; a worker has no etcd, copies and sizing steps.
+const (
+	// JoinStepConfigure sends the node its configuration through its first-boot service.
+	JoinStepConfigure = "configure"
+	// JoinStepInstall waits until the node installed and registered in Kubernetes.
+	JoinStepInstall = "install"
+	// JoinStepEtcd waits until the node's etcd member is a healthy voter.
+	JoinStepEtcd = "etcd"
+	// JoinStepReady waits until the node, its API server, manager and registry are ready, and records the node; a worker also waits for its Cilium agent pod to be Ready.
+	JoinStepReady = "ready"
+	// JoinStepCopies waits until the leader's files are copied to the node.
+	JoinStepCopies = "copies"
+	// JoinStepSizing waits, once the cluster has three voting nodes, until the Platform is sized for them.
+	JoinStepSizing = "sizing"
+	JoinStepDone   = "done"
+)
+
+// NodeJoin is an addition of nodes, which join one after the other; it is resumed from their steps after a restart.
+type NodeJoin struct {
+	Nodes     []JoiningNode `json:"nodes"`
+	StartedAt metav1.Time   `json:"startedAt"`
+	// +optional
+	StartedBy string `json:"startedBy,omitempty"`
+}
+
+// JoiningNode is a node of an addition of nodes. It holds nothing secret: the setup code stays in memory.
+type JoiningNode struct {
+	HostName string `json:"hostName"`
+	// SetupAddress is where the node's first-boot service was reached.
+	SetupAddress string `json:"setupAddress"`
+	// Fingerprint is the SHA-256 fingerprint of the first-boot service's certificate the administrator confirmed.
+	Fingerprint string `json:"fingerprint"`
+	// Address is the static node address in CIDR notation; empty keeps the address DHCP delivers.
+	// +optional
+	Address string `json:"address,omitempty"`
+	// +optional
+	Gateway string `json:"gateway,omitempty"`
+	// +optional
+	Tags []string `json:"tags,omitempty"`
+	// Role is set when the node's turn comes.
+	// +optional
+	Role NodeRole `json:"role,omitempty"`
+	// Step is the step that runs, or failed with Failure; unset while the node waits for its turn.
+	// +optional
+	// +kubebuilder:validation:Enum=configure;install;etcd;ready;copies;sizing;done
+	Step string `json:"step,omitempty"`
+	// Failure is a fixed reason the node stopped at its step.
+	// +optional
+	Failure string `json:"failure,omitempty"`
+	// SentAt is when the configuration was sent; the time-outs of the install and the etcd steps run from it.
+	// +optional
+	SentAt *metav1.Time `json:"sentAt,omitempty"`
+}
+
+// Running reports whether the addition has neither ended nor failed.
+func (j *NodeJoin) Running() bool {
+	if j == nil {
+		return false
+	}
+	done := true
+	for _, n := range j.Nodes {
+		if n.Failure != "" {
+			return false
+		}
+		done = done && n.Step == JoinStepDone
+	}
+	return !done
 }
 
 // NodeStatus is the observed state of one node.
@@ -923,6 +1072,12 @@ type RecoveryKitStatus struct {
 	// Issuance identifies the kit among the kits issued with the recipient.
 	// +optional
 	Issuance string `json:"issuance,omitempty"`
+	// Server is the API server URL the kit's kubeconfig points at.
+	// +optional
+	Server string `json:"server,omitempty"`
+	// TalosEndpoints are the node addresses the kit's talosconfig lists.
+	// +optional
+	TalosEndpoints []string `json:"talosEndpoints,omitempty"`
 }
 
 // VolumeStatus is the size and free space of a volume, in bytes. FreeBytes is rounded down to coarse steps.

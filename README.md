@@ -342,6 +342,13 @@ E2E=1 make boot-test MEDIA=iso ARCH=amd64
 On macOS, `npx playwright install chromium` is enough: `--with-deps` installs the system libraries Chromium needs on
 Linux.
 
+The tests in `test/e2e/fake` need no appliance: they run the console from the Vite dev server against a fake API (run
+`npm ci` in `web` first):
+
+```bash
+(cd test/e2e && npx playwright test -c fake/playwright.config.ts)
+```
+
 Hosts: macOS on Apple silicon for arm64 (QEMU from Homebrew, HVF), Linux with KVM for the host's architecture
 (`qemu-system-x86` and `ovmf` for amd64, `qemu-system-arm` and `qemu-efi-aarch64` for arm64). The VM forwards
 `127.0.0.1:18443` to the console, `127.0.0.1:18444` to the status endpoint, `127.0.0.1:10443` to the UI and

@@ -107,8 +107,12 @@ func TestGenerateKeepsDHCP(t *testing.T) {
 	}
 	for _, doc := range cfg.Documents() {
 		switch d := doc.(type) {
-		case *network.LinkConfigV1Alpha1, *runtime.EnvironmentV1Alpha1:
-			t.Errorf("unexpected %s document with DHCP and no proxy", doc.Kind())
+		case *network.LinkConfigV1Alpha1:
+			t.Errorf("unexpected %s document with DHCP", doc.Kind())
+		case *runtime.EnvironmentV1Alpha1:
+			if _, ok := d.EnvironmentVariables["HTTP_PROXY"]; ok || d.EnvironmentVariables["HTTP2_READ_IDLE_TIMEOUT_SECONDS"] != "5" {
+				t.Errorf("environment %v without a proxy, want only the HTTP/2 health check", d.EnvironmentVariables)
+			}
 		case *network.TimeSyncConfigV1Alpha1:
 			if d.TimeNTP != nil && len(d.TimeNTP.Servers) != 0 {
 				t.Errorf("NTP servers %v without any chosen", d.TimeNTP.Servers)

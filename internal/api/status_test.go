@@ -146,6 +146,27 @@ func TestStatusOnceAddonsAreReady(t *testing.T) {
 	}
 }
 
+// TestStatusCountsReadyNodes counts the nodes of the spec, the voting ones and the ready ones.
+func TestStatusCountsReadyNodes(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	a := createAppliance(t, v1alpha1.SetupComplete)
+	a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes, v1alpha1.ClusterNode{HostName: "ilm2.example.com"}, v1alpha1.ClusterNode{HostName: "ilm3.example.com", Role: v1alpha1.NodeRoleWorker})
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	setStatus(t, func(st *v1alpha1.ApplianceStatus) {
+		st.Cluster = &v1alpha1.ClusterStatus{Nodes: []v1alpha1.NodeStatus{
+			{HostName: "appliance.example.com", Ready: true}, {HostName: "ilm2.example.com"}, {HostName: "joining.example.com", Ready: true},
+		}}
+	})
+	var got Status
+	decode(t, h.request(http.MethodGet, "/appliance/api/v1/status", nil, s), &got)
+	if got.Cluster == nil || got.Cluster.Nodes != 3 || got.Cluster.Ready != 1 || got.Cluster.Voting != 2 {
+		t.Errorf("cluster %+v, want 1 of 3 nodes ready, 2 voting", got.Cluster)
+	}
+}
+
 func TestStatusBeforeTheManagerReconciled(t *testing.T) {
 	h := newHarness(t)
 	s := h.signIn()
@@ -165,7 +186,7 @@ func TestGetAppliance(t *testing.T) {
 	a.Spec.FirstNode().Gateway = "192.0.2.1"
 	a.Spec.FirstNode().Role = v1alpha1.NodeRoleVoting
 	a.Spec.FirstNode().Tags = []string{"hsm"}
-	a.Spec.Cluster.Address.Virtual = "192.0.2.100"
+	a.Spec.Cluster.Address.Virtual, a.Spec.Cluster.Address.Console = "192.0.2.100", "192.0.2.101"
 	a.Spec.DNS.Servers = []string{"192.0.2.53"}
 	a.Spec.NTP.Servers = []string{"time.example.com"}
 	a.Spec.Proxy = &v1alpha1.ProxySpec{HTTPS: "http://proxy.example.com:3128"}
@@ -181,8 +202,9 @@ func TestGetAppliance(t *testing.T) {
 	var got ApplianceSettings
 	decode(t, rec, &got)
 	if n := got.Cluster.Nodes; len(n) != 1 || n[0].HostName != "appliance.example.com" || *n[0].Address != "192.0.2.5/24" || *n[0].Gateway != "192.0.2.1" ||
-		*n[0].Role != Voting || !slices.Equal(n[0].Tags, []string{"hsm"}) ||
-		got.Cluster.Address == nil || *got.Cluster.Address.Virtual != "192.0.2.100" || got.Cluster.Address.External != nil {
+		*n[0].Role != ClusterNodeRoleVoting || !slices.Equal(n[0].Tags, []string{"hsm"}) ||
+		got.Cluster.Address == nil || *got.Cluster.Address.Virtual != "192.0.2.100" || deref(got.Cluster.Address.Console) != "192.0.2.101" ||
+		got.Cluster.Address.External != nil {
 		t.Errorf("cluster = %+v", got.Cluster)
 	}
 	if got.TlsSource != ApplianceSettingsTlsSourceBuiltin || !got.TrustSet || len(got.Dns) != 1 || len(got.Ntp) != 1 || got.Proxy == nil || *got.Proxy.Https == "" {
@@ -196,6 +218,15 @@ func TestGetAppliance(t *testing.T) {
 	}
 	if p := got.Platform; p == nil || *p.HostName != "ilm.example.com" || *p.IlmVersion != "2.20.0" || len(p.Components) != 1 {
 		t.Errorf("platform = %+v", got.Platform)
+	}
+}
+
+// TestGetApplianceExternalAddress: an external name with an address override reports the address, which the nodes
+// resolve the name to instead of DNS.
+func TestGetApplianceExternalAddress(t *testing.T) {
+	got := clusterSettings(v1alpha1.ClusterSpec{Address: v1alpha1.ClusterAddress{External: "cluster.example.com", ExternalAddress: "192.0.2.50"}})
+	if a := got.Address; a == nil || deref(a.External) != "cluster.example.com" || deref(a.ExternalAddress) != "192.0.2.50" || a.Virtual != nil {
+		t.Errorf("address = %+v, want the external name and its address", got.Address)
 	}
 }
 

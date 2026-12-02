@@ -162,7 +162,7 @@ func VotingNodes(ctx context.Context, reader client.Reader, a *v1alpha1.Applianc
 	}
 	var nodes []Node
 	for _, n := range a.Spec.Cluster.Nodes {
-		if n.Role != v1alpha1.NodeRoleVoting {
+		if !n.Voting() {
 			continue
 		}
 		kn := KubeNode(list.Items, n)

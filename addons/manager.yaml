@@ -182,13 +182,36 @@ spec:
                 properties:
                   address:
                     description: |-
-                      ClusterAddress is the address the cluster is reached at: a virtual IPv4 address the nodes share, or a DNS name
-                      that resolves to the nodes. Neither set is the address of the first node.
+                      ClusterAddress is the address the cluster is reached at: a virtual IPv4 address the nodes share, with a second one
+                      for the console, or a DNS name that resolves to the nodes. Neither set is the address of the first node.
                     properties:
+                      console:
+                        description: Console is the virtual IPv4 address of the console,
+                          announced apart from Virtual.
+                        maxLength: 15
+                        type: string
+                        x-kubernetes-validations:
+                        - message: cluster.address.console must be an IPv4 address
+                          rule: self == '' || (isIP(self) && ip(self).family() ==
+                            4)
                       external:
                         maxLength: 253
                         pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+)?$
                         type: string
+                        x-kubernetes-validations:
+                        - message: cluster.address.external must be a DNS name, not
+                            an IP address
+                          rule: '!isIP(self)'
+                      externalAddress:
+                        description: ExternalAddress is the address the nodes resolve
+                          the external name to; empty leaves the name to DNS.
+                        maxLength: 15
+                        type: string
+                        x-kubernetes-validations:
+                        - message: cluster.address.externalAddress must be an IPv4
+                            address
+                          rule: self == '' || (isIP(self) && ip(self).family() ==
+                            4)
                       virtual:
                         maxLength: 15
                         type: string
@@ -201,6 +224,13 @@ spec:
                     - message: cluster.address takes virtual or external, not both
                       rule: '!has(self.virtual) || size(self.virtual) == 0 || !has(self.external)
                         || size(self.external) == 0'
+                    - message: cluster.address.externalAddress needs external
+                      rule: '!has(self.externalAddress) || size(self.externalAddress)
+                        == 0 || (has(self.external) && size(self.external) > 0)'
+                    - message: cluster.address.console needs virtual and must differ
+                        from it
+                      rule: '!has(self.console) || size(self.console) == 0 || (has(self.virtual)
+                        && size(self.virtual) > 0 && self.console != self.virtual)'
                   nodes:
                     description: Nodes are the nodes of the cluster, the first node
                       first.
@@ -807,14 +837,222 @@ spec:
                 description: Cluster is the observed state of the nodes; unset until
                   the manager first reads it.
                 properties:
+                  addressChange:
+                    description: AddressChange is the latest change of the cluster
+                      address; unset until one starts.
+                    properties:
+                      address:
+                        description: Address is the cluster address the change sets.
+                        properties:
+                          console:
+                            description: Console is the virtual IPv4 address of the
+                              console, announced apart from Virtual.
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.console must be an IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                          external:
+                            maxLength: 253
+                            pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+)?$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.external must be a DNS name,
+                                not an IP address
+                              rule: '!isIP(self)'
+                          externalAddress:
+                            description: ExternalAddress is the address the nodes
+                              resolve the external name to; empty leaves the name
+                              to DNS.
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.externalAddress must be an
+                                IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                          virtual:
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.virtual must be an IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                        type: object
+                        x-kubernetes-validations:
+                        - message: cluster.address takes virtual or external, not
+                            both
+                          rule: '!has(self.virtual) || size(self.virtual) == 0 ||
+                            !has(self.external) || size(self.external) == 0'
+                        - message: cluster.address.externalAddress needs external
+                          rule: '!has(self.externalAddress) || size(self.externalAddress)
+                            == 0 || (has(self.external) && size(self.external) > 0)'
+                        - message: cluster.address.console needs virtual and must
+                            differ from it
+                          rule: '!has(self.console) || size(self.console) == 0 ||
+                            (has(self.virtual) && size(self.virtual) > 0 && self.console
+                            != self.virtual)'
+                      failure:
+                        description: Failure is a fixed reason the change stopped
+                          at its step; unset while it runs and once it is done.
+                        type: string
+                      previous:
+                        description: Previous is the cluster address before the change,
+                          which a change failing before its endpoint step restores.
+                        properties:
+                          console:
+                            description: Console is the virtual IPv4 address of the
+                              console, announced apart from Virtual.
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.console must be an IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                          external:
+                            maxLength: 253
+                            pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+)?$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.external must be a DNS name,
+                                not an IP address
+                              rule: '!isIP(self)'
+                          externalAddress:
+                            description: ExternalAddress is the address the nodes
+                              resolve the external name to; empty leaves the name
+                              to DNS.
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.externalAddress must be an
+                                IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                          virtual:
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.virtual must be an IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                        type: object
+                        x-kubernetes-validations:
+                        - message: cluster.address takes virtual or external, not
+                            both
+                          rule: '!has(self.virtual) || size(self.virtual) == 0 ||
+                            !has(self.external) || size(self.external) == 0'
+                        - message: cluster.address.externalAddress needs external
+                          rule: '!has(self.externalAddress) || size(self.externalAddress)
+                            == 0 || (has(self.external) && size(self.external) > 0)'
+                        - message: cluster.address.console needs virtual and must
+                            differ from it
+                          rule: '!has(self.console) || size(self.console) == 0 ||
+                            (has(self.virtual) && size(self.virtual) > 0 && self.console
+                            != self.virtual)'
+                      startedAt:
+                        format: date-time
+                        type: string
+                      startedBy:
+                        type: string
+                      step:
+                        enum:
+                        - announce
+                        - reachable
+                        - endpoint
+                        - ready
+                        - done
+                        type: string
+                    required:
+                    - address
+                    - startedAt
+                    - step
+                    type: object
                   addressHolder:
                     description: AddressHolder is the node that holds the virtual
+                      address.
+                    type: string
+                  consoleAddressHolder:
+                    description: ConsoleAddressHolder is the node that holds the console
                       address.
                     type: string
                   databasePrimary:
                     description: DatabasePrimary is the node that runs the PostgreSQL
                       primary.
                     type: string
+                  join:
+                    description: Join is the latest addition of nodes; unset until
+                      one starts.
+                    properties:
+                      nodes:
+                        items:
+                          description: 'JoiningNode is a node of an addition of nodes.
+                            It holds nothing secret: the setup code stays in memory.'
+                          properties:
+                            address:
+                              description: Address is the static node address in CIDR
+                                notation; empty keeps the address DHCP delivers.
+                              type: string
+                            failure:
+                              description: Failure is a fixed reason the node stopped
+                                at its step.
+                              type: string
+                            fingerprint:
+                              description: Fingerprint is the SHA-256 fingerprint
+                                of the first-boot service's certificate the administrator
+                                confirmed.
+                              type: string
+                            gateway:
+                              type: string
+                            hostName:
+                              type: string
+                            role:
+                              description: Role is set when the node's turn comes.
+                              enum:
+                              - voting
+                              - worker
+                              type: string
+                            sentAt:
+                              description: SentAt is when the configuration was sent;
+                                the time-outs of the install and the etcd steps run
+                                from it.
+                              format: date-time
+                              type: string
+                            setupAddress:
+                              description: SetupAddress is where the node's first-boot
+                                service was reached.
+                              type: string
+                            step:
+                              description: Step is the step that runs, or failed with
+                                Failure; unset while the node waits for its turn.
+                              enum:
+                              - configure
+                              - install
+                              - etcd
+                              - ready
+                              - copies
+                              - sizing
+                              - done
+                              type: string
+                            tags:
+                              items:
+                                type: string
+                              type: array
+                          required:
+                          - fingerprint
+                          - hostName
+                          - setupAddress
+                          type: object
+                        type: array
+                      startedAt:
+                        format: date-time
+                        type: string
+                      startedBy:
+                        type: string
+                    required:
+                    - nodes
+                    - startedAt
+                    type: object
                   leader:
                     description: Leader is the node that runs the leading manager.
                     type: string
@@ -1023,6 +1261,16 @@ spec:
                     description: Recipient is the public key the backups are encrypted
                       to.
                     type: string
+                  server:
+                    description: Server is the API server URL the kit's kubeconfig
+                      points at.
+                    type: string
+                  talosEndpoints:
+                    description: TalosEndpoints are the node addresses the kit's talosconfig
+                      lists.
+                    items:
+                      type: string
+                    type: array
                   talosconfigNotAfter:
                     description: TalosconfigNotAfter is when the kit's talosconfig
                       expires.
@@ -1643,16 +1891,29 @@ rules:
   - apiGroups: [traefik.io]
     resources: [middlewares, tlsoptions, ingressroutes]
     verbs: [get, list, watch, create, update, patch]
-  # Draining a node cordons it and evicts its pods.
+  # Draining a node cordons it and evicts its pods; a join that is undone deletes the node.
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [get, list, watch, patch]
+    verbs: [get, list, watch, patch, delete]
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
   - apiGroups: ["", events.k8s.io]
     resources: [events]
     verbs: [get, list, watch, create, patch]
+  # The cluster's virtual address: Cilium's IP pool and announcement policy and the Services that share the address,
+  # which a change to an external name deletes.
+  - apiGroups: [cilium.io]
+    resources: [ciliumloadbalancerippools, ciliuml2announcementpolicies]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [cilium.io]
+    resources: [ciliumloadbalancerippools, ciliuml2announcementpolicies]
+    resourceNames: [appliance-cluster-address]
+    verbs: [delete]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [appliance-cluster-address]
+    verbs: [delete]
   # Revoking a kubeconfig the console issued deletes its binding.
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterrolebindings]
@@ -1728,7 +1989,7 @@ rules:
     verbs: [get, list, watch, create, update, delete]
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, create, delete, deletecollection]
+    verbs: [get, list, create, delete, deletecollection]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [get, list, create, delete]
@@ -1751,7 +2012,9 @@ subjects:
     namespace: appliance-system
 ---
 # A system update moves the control plane to a new Kubernetes version one component after the other and waits for each
-# static pod to run ready at its new image. Applying the manager's own manifest needs nothing beyond the ClusterRole.
+# static pod to run ready at its new image; a change of the cluster address waits the same way for each API server.
+# Applying the manager's own manifest needs nothing beyond the ClusterRole. The node that announces the cluster's
+# virtual address holds Cilium's announcement Lease of the API servers' Service.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -1761,6 +2024,12 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames:
+      - cilium-l2announce-kube-system-appliance-cluster-address
+      - cilium-l2announce-appliance-system-appliance-cluster-address
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

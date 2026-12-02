@@ -52,7 +52,7 @@ func TestReleaseManifestIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Compatibility.Operator != ">=1.1.0 <2.0.0" || m.Compatibility.MinAppliance != "0.1.0" {
+	if m.Compatibility.Operator != ">=1.1.0-0 <2.0.0" || m.Compatibility.MinAppliance != "0.1.0" {
 		t.Errorf("compatibility = %+v", m.Compatibility)
 	}
 	for _, err := range release.Validate(m, os.DirFS("addons")) {

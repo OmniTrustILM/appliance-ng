@@ -51,6 +51,11 @@ func nodePatches(in Input) ([]configpatcher.Patch, error) {
 	docs = appendProxyDoc(docs, in)
 	docs = appendHandoverDoc(docs, in)
 
+	return documentPatches(docs)
+}
+
+// documentPatches returns each of docs as a strategic merge patch.
+func documentPatches(docs []config.Document) ([]configpatcher.Patch, error) {
 	patches := make([]configpatcher.Patch, 0, len(docs))
 
 	for _, doc := range docs {
@@ -86,12 +91,9 @@ func appendServerDocs(docs []config.Document, in Input) []config.Document {
 	return append(docs, nodeconfig.ResolverConfig(in.DNS), nodeconfig.TimeSyncConfig(in.NTP))
 }
 
-// appendProxyDoc appends the document for the proxy environment when there is a proxy.
+// appendProxyDoc appends the document for the services' environment, with the proxy when there is one.
 func appendProxyDoc(docs []config.Document, in Input) []config.Document {
-	if doc := nodeconfig.EnvironmentConfig(in.Proxy, in.NodeIP); doc != nil {
-		docs = append(docs, doc)
-	}
-	return docs
+	return append(docs, nodeconfig.EnvironmentConfig(in.Proxy, in.NodeIP, in.Mirrors))
 }
 
 // appendHandoverDoc appends the document for the hand-over file.

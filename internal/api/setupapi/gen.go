@@ -124,6 +124,38 @@ type ErrorWithServerTime struct {
 	ServerTime *time.Time `json:"serverTime,omitempty"`
 }
 
+// JoinDisk defines model for JoinDisk.
+type JoinDisk struct {
+	// Data The disk takes the data volume.
+	Data    bool   `json:"data"`
+	DevPath string `json:"devPath"`
+	Empty   bool   `json:"empty"`
+
+	// Id The serial, else the WWID, of the disk.
+	Id        *string `json:"id,omitempty"`
+	SizeBytes int64   `json:"sizeBytes"`
+	System    bool    `json:"system"`
+}
+
+// JoinInfo defines model for JoinInfo.
+type JoinInfo struct {
+	// Arch The CPU architecture the node runs, such as `amd64` or `arm64`.
+	Arch  string     `json:"arch"`
+	Cpus  int        `json:"cpus"`
+	Disks []JoinDisk `json:"disks"`
+
+	// Installed False while the node runs from the ISO and installs once configured.
+	Installed bool `json:"installed"`
+
+	// Link The link that holds the node's address.
+	Link        *string      `json:"link,omitempty"`
+	MemoryBytes int64        `json:"memoryBytes"`
+	Network     DhcpSettings `json:"network"`
+
+	// Release The appliance release the node runs.
+	Release string `json:"release"`
+}
+
 // NodeSettings defines model for NodeSettings.
 type NodeSettings struct {
 	// Address The static node address in CIDR notation; empty keeps the address DHCP delivers.
@@ -152,6 +184,14 @@ type Proxy struct {
 // SetupCode defines model for SetupCode.
 type SetupCode struct {
 	Code string `json:"code"`
+}
+
+// SetupJoin defines model for SetupJoin.
+type SetupJoin struct {
+	Code *string `json:"code,omitempty"`
+
+	// Config The node's machine configuration as YAML; it carries the cluster's secrets.
+	Config *string `json:"config,omitempty"`
 }
 
 // SetupMode defines model for SetupMode.
@@ -208,6 +248,9 @@ type PutSetupAdminJSONRequestBody = AdminAccount
 // PostSetupCodeJSONRequestBody defines body for PostSetupCode for application/json ContentType.
 type PostSetupCodeJSONRequestBody = SetupCode
 
+// PostSetupJoinJSONRequestBody defines body for PostSetupJoin for application/json ContentType.
+type PostSetupJoinJSONRequestBody = SetupJoin
+
 // PutSetupModeJSONRequestBody defines body for PutSetupMode for application/json ContentType.
 type PutSetupModeJSONRequestBody = SetupMode
 
@@ -231,6 +274,12 @@ type ServerInterface interface {
 	// GetSetupDhcp The values DHCP delivered, to prefill the network settings
 	// (GET /setup/dhcp)
 	GetSetupDhcp(w http.ResponseWriter, r *http.Request)
+	// PostSetupJoin Join a cluster with the machine configuration it sent
+	// (POST /setup/join)
+	PostSetupJoin(w http.ResponseWriter, r *http.Request)
+	// GetSetupJoinInfo What a cluster needs to know of the node before it joins
+	// (GET /setup/join/info)
+	GetSetupJoinInfo(w http.ResponseWriter, r *http.Request)
 	// PutSetupMode Choose a new appliance or the restore of a backup
 	// (PUT /setup/mode)
 	PutSetupMode(w http.ResponseWriter, r *http.Request)
@@ -304,6 +353,34 @@ func (siw *ServerInterfaceWrapper) GetSetupDhcp(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetSetupDhcp(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostSetupJoin operation middleware
+func (siw *ServerInterfaceWrapper) PostSetupJoin(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostSetupJoin(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSetupJoinInfo operation middleware
+func (siw *ServerInterfaceWrapper) GetSetupJoinInfo(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSetupJoinInfo(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -512,6 +589,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/setup/node", wrapper.PutSetupNode)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/setup/dhcp", wrapper.GetSetupDhcp)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/setup/apply", wrapper.PostSetupApply)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/setup/join/info", wrapper.GetSetupJoinInfo)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/setup/join", wrapper.PostSetupJoin)
 
 	return m
 }
@@ -755,6 +834,113 @@ func (response GetSetupDhcp200JSONResponse) VisitGetSetupDhcpResponse(w http.Res
 type GetSetupDhcp401JSONResponse struct{ UnauthorizedJSONResponse }
 
 func (response GetSetupDhcp401JSONResponse) VisitGetSetupDhcpResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSetupJoinRequestObject struct {
+	Body *PostSetupJoinJSONRequestBody
+}
+
+type PostSetupJoinResponseObject interface {
+	VisitPostSetupJoinResponse(w http.ResponseWriter) error
+}
+
+type PostSetupJoin202Response struct {
+}
+
+func (response PostSetupJoin202Response) VisitPostSetupJoinResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PostSetupJoin400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostSetupJoin400JSONResponse) VisitPostSetupJoinResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSetupJoin401JSONResponse struct{ LockedJSONResponse }
+
+func (response PostSetupJoin401JSONResponse) VisitPostSetupJoinResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSetupJoin403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostSetupJoin403JSONResponse) VisitPostSetupJoinResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSetupJoin409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostSetupJoin409JSONResponse) VisitPostSetupJoinResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSetupJoinInfoRequestObject struct {
+}
+
+type GetSetupJoinInfoResponseObject interface {
+	VisitGetSetupJoinInfoResponse(w http.ResponseWriter) error
+}
+
+type GetSetupJoinInfo200JSONResponse JoinInfo
+
+func (response GetSetupJoinInfo200JSONResponse) VisitGetSetupJoinInfoResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSetupJoinInfo401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSetupJoinInfo401JSONResponse) VisitGetSetupJoinInfoResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -1082,6 +1268,12 @@ type StrictServerInterface interface {
 	// GetSetupDhcp The values DHCP delivered, to prefill the network settings
 	// (GET /setup/dhcp)
 	GetSetupDhcp(ctx context.Context, request GetSetupDhcpRequestObject) (GetSetupDhcpResponseObject, error)
+	// PostSetupJoin Join a cluster with the machine configuration it sent
+	// (POST /setup/join)
+	PostSetupJoin(ctx context.Context, request PostSetupJoinRequestObject) (PostSetupJoinResponseObject, error)
+	// GetSetupJoinInfo What a cluster needs to know of the node before it joins
+	// (GET /setup/join/info)
+	GetSetupJoinInfo(ctx context.Context, request GetSetupJoinInfoRequestObject) (GetSetupJoinInfoResponseObject, error)
 	// PutSetupMode Choose a new appliance or the restore of a backup
 	// (PUT /setup/mode)
 	PutSetupMode(ctx context.Context, request PutSetupModeRequestObject) (PutSetupModeResponseObject, error)
@@ -1241,6 +1433,61 @@ func (sh *strictHandler) GetSetupDhcp(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetSetupDhcpResponseObject); ok {
 		if err := validResponse.VisitGetSetupDhcpResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostSetupJoin operation middleware
+func (sh *strictHandler) PostSetupJoin(w http.ResponseWriter, r *http.Request) {
+	var request PostSetupJoinRequestObject
+
+	var body PostSetupJoinJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostSetupJoin(ctx, request.(PostSetupJoinRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostSetupJoin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostSetupJoinResponseObject); ok {
+		if err := validResponse.VisitPostSetupJoinResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSetupJoinInfo operation middleware
+func (sh *strictHandler) GetSetupJoinInfo(w http.ResponseWriter, r *http.Request) {
+	var request GetSetupJoinInfoRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSetupJoinInfo(ctx, request.(GetSetupJoinInfoRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSetupJoinInfo")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSetupJoinInfoResponseObject); ok {
+		if err := validResponse.VisitGetSetupJoinInfoResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

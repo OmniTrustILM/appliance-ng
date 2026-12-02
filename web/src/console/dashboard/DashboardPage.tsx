@@ -32,12 +32,28 @@ function recoveryKitNotice(status: Status, now: number) {
   if (notAfter - now <= warnWithinMs) {
     return 'The talosconfig in the recovery kit expires within 30 days. Issue the kit again before then.';
   }
+  if (kit.reissueRecommended) {
+    return 'The cluster address or the voting nodes changed since the recovery kit was issued. Issue the kit again.';
+  }
   return undefined;
+}
+
+/** The cluster in one line: the nodes ready of all, and whether it is healthy. */
+function ClusterSummary({ status }: Readonly<{ status: Status }>) {
+  const { cluster } = status;
+  if (!cluster) return null;
+  const unhealthy = status.conditions.some((c) => c.type === 'ClusterHealthy' && c.status === 'False');
+  return (
+    <p className="mt-3 text-sm text-content-muted">
+      Cluster: {cluster.ready} of {cluster.nodes} {cluster.nodes === 1 ? 'node' : 'nodes'} ready{unhealthy ? ', not healthy' : ''}.{' '}
+      <Link className={LINK} to="/cluster">Open the cluster page</Link>
+    </p>
+  );
 }
 
 /**
  * The warnings that ask the administrator to act: a renewed ILM administrator credential, a certificate near its expiry,
- * the recovery kit, a data volume running low, the backups and a pending restart. Expiry dates are judged against now, the time of the last status read.
+ * the recovery kit, a data volume running low, a cluster of two voting nodes, the backups and a pending restart. Expiry dates are judged against now, the time of the last status read.
  */
 function Warnings({ status, now }: Readonly<{ status: Status; now: number }>) {
   const lowSpace = status.dataVolume?.lowSpace;
@@ -63,6 +79,11 @@ function Warnings({ status, now }: Readonly<{ status: Status; now: number }>) {
       )}
       {lowSpace && (
         <Alert tone="warning">The data volume's free space is running low.</Alert>
+      )}
+      {status.cluster?.voting === 2 && (
+        <Alert tone="warning">
+          The cluster has two voting nodes: losing either one stops the cluster until it is back. Add a third voting node.
+        </Alert>
       )}
       <BackupWarnings status={status} now={now} />
       {status.rebootRequired && (
@@ -112,6 +133,7 @@ export function DashboardPage() {
                   : <Link className={LINK} to="/wizard/">Continue the setup</Link>}
               </p>
               {status.addonStep && <p className="mt-3 text-sm text-content-muted">Installing add-on: {status.addonStep}</p>}
+              <ClusterSummary status={status} />
               {status.dataVolume && (
                 <p className="mt-3 text-sm text-content-muted">
                   Data volume: {formatBytes(status.dataVolume.freeBytes)} free of {formatBytes(status.dataVolume.sizeBytes)}

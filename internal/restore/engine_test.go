@@ -163,6 +163,10 @@ type restoreFixture struct {
 	keycloak *fakeKeycloak
 	// stalled stops the emulated operator from scaling its Deployments back up.
 	stalled atomic.Bool
+	// reconciling is held for each pass of the emulated operator. The engine's patch of the operator's Deployment
+	// waits for it, as on a cluster the engine waits for the operator's pod to exit: a pass that saw the operator
+	// running never scales a Deployment back up after the engine stopped it.
+	reconciling sync.Mutex
 	// cbomStore is the host:port of the CBOM store the restore writes to.
 	cbomStore string
 	// tagged are the platform bundles whose images the engine tagged.
@@ -426,7 +430,9 @@ func (f *restoreFixture) emulateOperator(t *testing.T) {
 	go func() {
 		defer close(done)
 		for ctx.Err() == nil {
+			f.reconciling.Lock()
 			f.operatorPass(ctx)
+			f.reconciling.Unlock()
 			time.Sleep(5 * time.Millisecond)
 		}
 	}()
@@ -463,7 +469,7 @@ func readyPlatform(t *testing.T, a *v1alpha1.Appliance) {
 	if spec.Spec.Platform == nil {
 		spec.Spec.Platform = &v1alpha1.PlatformSpec{}
 	}
-	p, _, err := platform.Render(spec, &release.Manifest{Platform: release.PlatformDefaults{ILMVersion: "2.20.0", HostName: newILMHost}}, platform.SecretNames{}, "")
+	p, _, err := platform.Render(spec, &release.Manifest{Platform: release.PlatformDefaults{ILMVersion: "2.20.0", HostName: newILMHost}}, platform.SecretNames{}, "", platform.Sizing{Database: 1, Messaging: 1, Keycloak: 1, Pooler: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +481,16 @@ func readyPlatform(t *testing.T, a *v1alpha1.Appliance) {
 	}
 }
 
-func (f *restoreFixture) engine(c client.Client) *Engine {
+func (f *restoreFixture) engine(c client.WithWatch) *Engine {
+	c = interceptor.NewClient(c, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetNamespace() == "ilm-operator-system" && obj.GetName() == "ilm-operator-controller-manager" {
+				f.reconciling.Lock()
+				defer f.reconciling.Unlock()
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
 	e := New(Deps{
 		Client: c, Dumper: f.dumper, Backups: f.backups, Audit: f.audit, Log: slog.New(slog.NewTextHandler(f.logs, nil)),
 		KeycloakURL: f.keycloak.url, CBOMStore: f.cbomStore,

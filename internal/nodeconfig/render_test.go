@@ -203,11 +203,52 @@ func TestRenderMatchesFirstBoot(t *testing.T) {
 	}
 }
 
+// TestKubeletDropsDeadAPIConnections: with or without a proxy, every node's services, the kubelet among them, run
+// with client-go's HTTP/2 health check of 5 s and 3 s, next to the proxy's variables.
+func TestKubeletDropsDeadAPIConnections(t *testing.T) {
+	for name, proxy := range map[string]*nodeconfig.Proxy{"no proxy": nil, "proxy": {HTTP: proxyURL}} {
+		env := nodeconfig.EnvironmentConfig(proxy, nodeIP, nil).EnvironmentVariables
+		for k, v := range wantElectionEnv {
+			if env[k] != v {
+				t.Errorf("%s: %s = %q, want %q", name, k, env[k], v)
+			}
+		}
+		if (proxy != nil) != (env["HTTP_PROXY"] == proxyURL) {
+			t.Errorf("%s: HTTP_PROXY %q", name, env["HTTP_PROXY"])
+		}
+	}
+}
+
+// TestNodeReachesZotPastTheProxy: every node's no-proxy list holds the addresses of the voting nodes, whose zot the
+// nodes pull through, before the administrator's entries; a voting node's own address is listed once.
+func TestNodeReachesZotPastTheProxy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		voting []netip.Addr
+		want   string
+	}{
+		"worker":           {[]netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr("10.0.1.12")}, nodeconfig.NoProxy(nodeIP, "10.0.1.11,10.0.1.12,.example.com")},
+		"voting node":      {[]netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr(nodeIP)}, nodeconfig.NoProxy(nodeIP, "10.0.1.11,.example.com")},
+		"only voting node": {[]netip.Addr{netip.MustParseAddr(nodeIP)}, nodeconfig.NoProxy(nodeIP, ".example.com")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, doc := range render(t, appliance(), nodeconfig.Node{IP: nodeIP, Link: runningLink(), Voting: tc.voting}) {
+				if env, ok := doc.(*runtime.EnvironmentV1Alpha1); ok && env.EnvironmentVariables["NO_PROXY"] != tc.want {
+					t.Errorf("NO_PROXY %q, want %q", env.EnvironmentVariables["NO_PROXY"], tc.want)
+				}
+			}
+		})
+	}
+	voting := []netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr("10.0.1.12")}
+	if got, want := nodeconfig.EnvironmentConfig(&nodeconfig.Proxy{HTTP: proxyURL}, nodeIP, voting).EnvironmentVariables["NO_PROXY"], nodeconfig.NoProxy(nodeIP, "10.0.1.11,10.0.1.12"); got != want {
+		t.Errorf("NO_PROXY without the administrator's entries %q, want %q", got, want)
+	}
+}
+
 func TestRenderWithDHCPAndNoProxy(t *testing.T) {
 	a := appliance()
 	a.Spec.FirstNode().Address, a.Spec.FirstNode().Gateway, a.Spec.Proxy, a.Spec.NTP.Servers = "", "", &v1alpha1.ProxySpec{}, nil
 	docs := render(t, a, nodeconfig.Node{IP: nodeIP})
-	if got, want := kinds(docs), []string{network.HostnameKind, network.ResolverKind, network.TimeSyncKind}; !slices.Equal(got, want) {
+	if got, want := kinds(docs), []string{network.HostnameKind, network.ResolverKind, network.TimeSyncKind, runtime.EnvironmentConfigKind}; !slices.Equal(got, want) {
 		t.Fatalf("kinds %v, want %v", got, want)
 	}
 	if ts := docs[2].(*network.TimeSyncConfigV1Alpha1); ts.TimeNTP != nil || ts.TimeBootTimeout == 0 {
@@ -459,6 +500,31 @@ func timings(docs []config.Document) (frequency any, grace []string) {
 	return frequency, grace
 }
 
+// managerElection returns the controller manager's leader election arguments and environment in docs.
+func managerElection(docs []config.Document) (args map[string]string, env map[string]string) {
+	for _, doc := range docs {
+		if d, ok := doc.(*k8s.KubeControllerManagerConfigV1Alpha1); ok {
+			args = map[string]string{}
+			for name, values := range d.PodArgs.ToMap() {
+				if strings.HasPrefix(name, "leader-elect-") && len(values) == 1 {
+					args[name] = values[0]
+				}
+			}
+			env = d.PodEnv
+		}
+	}
+	return args, env
+}
+
+// wantElection is the controller manager's leader election of a voting node: a new leader within about 8 s of a
+// lost one, renewing within the lease, and a dead API server connection dropped after 5 s idle and a 3 s ping.
+var (
+	wantElectionArgs = map[string]string{
+		"leader-elect-lease-duration": "8s", "leader-elect-renew-deadline": "6s", "leader-elect-retry-period": "2s",
+	}
+	wantElectionEnv = map[string]string{"HTTP2_READ_IDLE_TIMEOUT_SECONDS": "5", "HTTP2_PING_TIMEOUT_SECONDS": "3"}
+)
+
 // TestNodeDetectionTimings: the patch sets the kubelet's status update frequency on every node and the controller
 // manager's grace period on a voting node, keeping the rest of their documents; the first node's generated
 // configuration holds both.
@@ -497,6 +563,12 @@ func TestNodeDetectionTimings(t *testing.T) {
 		if frequency, grace := timings(patched.Documents()); frequency != "4s" || !slices.Equal(grace, tc.grace) {
 			t.Errorf("%s: status update frequency %v, grace period %v; want 4s and %v", name, frequency, grace, tc.grace)
 		}
+		if args, env := managerElection(patched.Documents()); tc.voting &&
+			(!maps.Equal(args, wantElectionArgs) || !maps.Equal(env, wantElectionEnv)) {
+			t.Errorf("%s: controller manager election %v env %v, want %v and %v", name, args, env, wantElectionArgs, wantElectionEnv)
+		} else if !tc.voting && (len(args) != 0 || len(env) != 0) {
+			t.Errorf("%s: a worker's controller manager document got election %v env %v", name, args, env)
+		}
 		for _, doc := range patched.Documents() {
 			if c, ok := doc.(interface{ Image() string }); ok && c.Image() != kubeletImage && c.Image() != managerImage {
 				t.Errorf("%s: the patch changed the image of %s to %q", name, doc.Kind(), c.Image())
@@ -509,6 +581,9 @@ func TestNodeDetectionTimings(t *testing.T) {
 
 	if frequency, grace := timings(generated(t).Documents()); frequency != "4s" || !slices.Equal(grace, []string{"16s"}) {
 		t.Errorf("generated: status update frequency %v, grace period %v; want 4s and 16s", frequency, grace)
+	}
+	if args, env := managerElection(generated(t).Documents()); !maps.Equal(args, wantElectionArgs) || !maps.Equal(env, wantElectionEnv) {
+		t.Errorf("generated: controller manager election %v env %v, want %v and %v", args, env, wantElectionArgs, wantElectionEnv)
 	}
 	if patch := nodeconfig.NodeDetectionPatch(nil, true); patch != nil {
 		t.Errorf("patch %q for a node without the documents", patch)

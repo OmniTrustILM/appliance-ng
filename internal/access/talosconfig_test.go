@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func generated(t *testing.T) []byte {
 
 func TestTalosconfigPointsAtTheNode(t *testing.T) {
 	node := &fakeNode{data: generated(t)}
-	data, err := Talosconfig(context.Background(), node, "192.0.2.10", RoleOSReader, 8*time.Hour)
+	data, err := Talosconfig(context.Background(), node, []string{"192.0.2.10", "192.0.2.11"}, RoleOSReader, 8*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +56,8 @@ func TestTalosconfigPointsAtTheNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := cfg.Contexts[cfg.Context]
-	if !slices.Equal(current.Endpoints, []string{"192.0.2.10"}) || !slices.Equal(current.Nodes, []string{"192.0.2.10"}) {
-		t.Errorf("endpoints %v and nodes %v", current.Endpoints, current.Nodes)
+	if !slices.Equal(current.Endpoints, []string{"192.0.2.10", "192.0.2.11"}) || !slices.Equal(current.Nodes, []string{"192.0.2.10"}) {
+		t.Errorf("endpoints %v and nodes %v, want every voting node and the first one", current.Endpoints, current.Nodes)
 	}
 	if current.Crt == "" || current.Key == "" {
 		t.Error("the client certificate is lost")
@@ -73,7 +74,7 @@ func TestTalosconfigRefusesBadRequests(t *testing.T) {
 		{RoleOSAdmin, 0, FieldHours},
 		{RoleOSAdmin, 9 * time.Hour, FieldHours},
 	} {
-		_, err := Talosconfig(context.Background(), &fakeNode{data: generated(t)}, "192.0.2.10", tc.role, tc.ttl)
+		_, err := Talosconfig(context.Background(), &fakeNode{data: generated(t)}, []string{"192.0.2.10"}, tc.role, tc.ttl)
 		var invalid *InvalidError
 		if !errors.As(err, &invalid) || invalid.Field != tc.field {
 			t.Errorf("%s for %v: %v, want an invalid %s", tc.role, tc.ttl, err, tc.field)
@@ -82,10 +83,10 @@ func TestTalosconfigRefusesBadRequests(t *testing.T) {
 }
 
 func TestTalosconfigErrors(t *testing.T) {
-	if _, err := Talosconfig(context.Background(), &fakeNode{err: errors.New("unavailable")}, "192.0.2.10", RoleOSAdmin, time.Hour); err == nil {
+	if _, err := Talosconfig(context.Background(), &fakeNode{err: errors.New("unavailable")}, []string{"192.0.2.10"}, RoleOSAdmin, time.Hour); err == nil {
 		t.Error("a node error: expected error")
 	}
-	_, err := Talosconfig(context.Background(), &fakeNode{data: []byte("key: [-----BEGIN PRIVATE")}, "192.0.2.10", RoleOSAdmin, time.Hour)
+	_, err := Talosconfig(context.Background(), &fakeNode{data: []byte("key: [-----BEGIN PRIVATE")}, []string{"192.0.2.10"}, RoleOSAdmin, time.Hour)
 	if err == nil || err.Error() != "the node returned an invalid talosconfig" {
 		t.Errorf("an unparsable talosconfig: %v", err)
 	}
@@ -179,5 +180,15 @@ func TestRecordTalosconfigRetriesAfterAConcurrentCreate(t *testing.T) {
 	}
 	if len(creds) != 2 {
 		t.Errorf("recorded %+v, want both talosconfigs", creds)
+	}
+}
+
+func TestTalosEndpointsListEveryVotingNode(t *testing.T) {
+	voting := []netip.Addr{netip.MustParseAddr("192.0.2.11"), netip.MustParseAddr("192.0.2.10")}
+	if got := TalosEndpoints("192.0.2.10", voting); !slices.Equal(got, []string{"192.0.2.10", "192.0.2.11"}) {
+		t.Errorf("endpoints %v, want the node first, then the other voting nodes", got)
+	}
+	if got := TalosEndpoints("192.0.2.10", nil); !slices.Equal(got, []string{"192.0.2.10"}) {
+		t.Errorf("endpoints %v, want the node while no voting node is known", got)
 	}
 }

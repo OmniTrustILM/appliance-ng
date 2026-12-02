@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"time"
 
@@ -91,6 +90,15 @@ func (s *Server) recoveryKitInfo(ctx context.Context, st *v1alpha1.RecoveryKitSt
 	}
 	if st.TalosconfigNotAfter != nil {
 		out.TalosconfigNotAfter = &st.TalosconfigNotAfter.Time
+	}
+	// The cache serves the status polls; without the targets the rest of the kit's description still helps.
+	to, conflict, err := s.credentialTargets(ctx, s.deps.Client)
+	if err != nil {
+		s.deps.Log.Warn("the targets of the recovery kit not read", "error", err)
+	}
+	if err == nil && conflict == nil {
+		reissue := recovery.ReissueRecommended(st, to.server, to.talos)
+		out.ReissueRecommended = &reissue
 	}
 	return out, nil
 }
@@ -243,7 +251,7 @@ func checkPassphrase(field, passphrase string) *refusal {
 // new issuance stored with key's public key, which becomes the backups' recipient; newKey only tells the log. Nothing
 // is handed out without its audit entry.
 func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphrase string, newKey bool) (issuedKit, *refusal, error) {
-	address, conflict, err := s.nodeAddress(ctx)
+	to, conflict, err := s.credentialTargets(ctx, s.deps.Reader)
 	if err != nil {
 		return issuedKit{}, nil, err
 	}
@@ -258,7 +266,7 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 		s.deps.Log.Warn("no access to the Talos API", "action", "recovery kit", "error", err)
 		return issuedKit{}, refusedKitUnavailable, nil
 	}
-	talosconfig, notAfter, err := access.BreakGlassTalosconfig(ctx, node, address)
+	talosconfig, notAfter, err := access.BreakGlassTalosconfig(ctx, node, to.talos)
 	if err != nil {
 		// The error names no secret: a talosconfig that does not parse is reported without its content.
 		s.deps.Log.Error("the node did not generate the recovery kit's talosconfig", "error", err)
@@ -272,13 +280,12 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 	if err != nil {
 		return issuedKit{}, nil, err
 	}
-	server := "https://" + net.JoinHostPort(address, apiServerPort)
-	kubeconfig, err := access.IssueBreakGlass(ctx, s.deps.Client, s.deps.Kube, server, s.deps.ClusterCA, user)
+	kubeconfig, err := access.IssueBreakGlass(ctx, s.deps.Client, s.deps.Kube, to.server, s.deps.ClusterCA, user)
 	if err != nil {
 		return issuedKit{}, nil, err
 	}
 	kit := recovery.Kit{BackupKey: key, Kubeconfig: kubeconfig, Talosconfig: talosconfig, Identity: recovery.Identity{
-		HostName: a.Spec.HostName(), Address: address, ApplianceVersion: a.Status.Versions.Appliance,
+		HostName: a.Spec.HostName(), Address: to.node, ApplianceVersion: a.Status.Versions.Appliance,
 	}}
 	if a.Spec.Platform != nil {
 		kit.Identity.ILMHostName = a.Spec.Platform.HostName
@@ -308,7 +315,10 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 	issued := metav1.NewTime(s.deps.Now().UTC().Truncate(time.Second))
 	expires := metav1.NewTime(notAfter)
 	err = s.updateRecoveryKit(ctx, func(*v1alpha1.RecoveryKitStatus) *v1alpha1.RecoveryKitStatus {
-		return &v1alpha1.RecoveryKitStatus{IssuedAt: &issued, TalosconfigNotAfter: &expires, Recipient: recipient, Issuance: issuance}
+		return &v1alpha1.RecoveryKitStatus{
+			IssuedAt: &issued, TalosconfigNotAfter: &expires, Recipient: recipient, Issuance: issuance,
+			Server: to.server, TalosEndpoints: to.talos,
+		}
 	})
 	if err != nil {
 		return issuedKit{}, nil, err

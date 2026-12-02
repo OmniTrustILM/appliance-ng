@@ -190,6 +190,62 @@ func TestManagerManifest(t *testing.T) {
 	}
 }
 
+// TestCiliumDropsDeadAPIConnections gives the Cilium agent an HTTP/2 health check, so that a connection held to a
+// lost node's API server is dropped within the announcement lease.
+func TestCiliumDropsDeadAPIConnections(t *testing.T) {
+	want := map[string]string{"HTTP2_READ_IDLE_TIMEOUT_SECONDS": "5", "HTTP2_PING_TIMEOUT_SECONDS": "3"}
+	for _, doc := range docs(t, "cilium.yaml") {
+		if doc["kind"] != "DaemonSet" || doc["metadata"].(map[string]any)["name"] != "cilium" {
+			continue
+		}
+		data, err := yaml.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		daemonSet := &appsv1.DaemonSet{}
+		if err := yaml.Unmarshal(data, daemonSet); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range daemonSet.Spec.Template.Spec.Containers {
+			if c.Name != "cilium-agent" {
+				continue
+			}
+			got := map[string]string{}
+			for _, e := range c.Env {
+				got[e.Name] = e.Value
+			}
+			for name, value := range want {
+				if got[name] != value {
+					t.Errorf("cilium-agent env %s = %q, want %q", name, got[name], value)
+				}
+			}
+			return
+		}
+	}
+	t.Error("cilium.yaml has no cilium-agent container")
+}
+
+// TestCiliumAnnouncementLease: a surviving agent takes a lost node's announcement within the 10 s lease once its API
+// connection is back, renewing within the lease and retrying every second.
+func TestCiliumAnnouncementLease(t *testing.T) {
+	want := map[string]string{
+		"l2-announcements-lease-duration": "10s", "l2-announcements-renew-deadline": "5s", "l2-announcements-retry-period": "1s",
+	}
+	for _, doc := range docs(t, "cilium.yaml") {
+		if doc["kind"] != "ConfigMap" || doc["metadata"].(map[string]any)["name"] != "cilium-config" {
+			continue
+		}
+		data := doc["data"].(map[string]any)
+		for key, value := range want {
+			if data[key] != value {
+				t.Errorf("cilium-config %s = %v, want %s", key, data[key], value)
+			}
+		}
+		return
+	}
+	t.Error("cilium.yaml has no cilium-config")
+}
+
 // TestManagerIsDaemonSetOnVotingNodes runs one manager on every voting node, replaced one node at a time, with the
 // permissions leader election and node actions need.
 func TestManagerIsDaemonSetOnVotingNodes(t *testing.T) {
