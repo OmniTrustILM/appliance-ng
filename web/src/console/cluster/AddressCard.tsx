@@ -95,7 +95,8 @@ export function AddressCard({ cluster, onChanged }: AddressCardProps) {
     setBusy(false);
     if (!result) return setErrors({ form: unreachable });
     if (result.response.ok) return onChanged();
-    const field = result.error?.field;
+    // The API answers a missing address at the virtual address, which the external-name choice does not show.
+    const field = kind === 'external' && result.error?.field === 'virtual' ? 'external' : result.error?.field;
     const message = result.error?.message ?? 'The cluster address could not be set.';
     if (field && fields.includes(field)) return setErrors({ [field]: message });
     setErrors({ form: message });

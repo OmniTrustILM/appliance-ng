@@ -331,6 +331,17 @@ describe('ClusterPage', () => {
     expect(await screen.findByText(/as an ipv4 address/i)).toBeInTheDocument();
   });
 
+  it('shows a missing external name at its field', async () => {
+    stubApi({
+      [CLUSTER]: [200, cluster({ address: undefined, addressChange: undefined, holder: undefined })],
+      [ADDRESS]: [400, { code: 'invalid_request', message: 'Enter a virtual address or an external name.', field: 'virtual' }],
+    });
+    renderPage();
+    await userEvent.click(await screen.findByLabelText(/external name/i, { selector: 'input[type=radio]' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Set the cluster address' }));
+    expect(await screen.findByLabelText('External name')).toHaveAccessibleDescription(/enter a virtual address or an external name/i);
+  });
+
   it('shows the cluster and console addresses in use, their holders and where DNS should point', async () => {
     stubApi({ [CLUSTER]: [200, cluster()] });
     renderPage();
