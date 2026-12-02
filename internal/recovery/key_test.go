@@ -94,3 +94,25 @@ func TestUsable(t *testing.T) {
 		}
 	}
 }
+
+func TestKitReissueWarning(t *testing.T) {
+	kit := &v1alpha1.RecoveryKitStatus{Server: "https://192.0.2.10:6443", TalosEndpoints: []string{"192.0.2.10", "192.0.2.11"}}
+	for _, tc := range []struct {
+		name      string
+		st        *v1alpha1.RecoveryKitStatus
+		server    string
+		endpoints []string
+		want      bool
+	}{
+		{"no kit", nil, "https://192.0.2.100:6443", []string{"192.0.2.10"}, false},
+		{"unchanged", kit, "https://192.0.2.10:6443", []string{"192.0.2.11", "192.0.2.10"}, false},
+		{"cluster address set", kit, "https://192.0.2.100:6443", []string{"192.0.2.10", "192.0.2.11"}, true},
+		{"voting node added", kit, "https://192.0.2.10:6443", []string{"192.0.2.10", "192.0.2.11", "192.0.2.12"}, true},
+		{"voting node removed", kit, "https://192.0.2.10:6443", []string{"192.0.2.10"}, true},
+		{"kit without targets", &v1alpha1.RecoveryKitStatus{Recipient: "age1"}, "https://192.0.2.100:6443", []string{"192.0.2.10"}, false},
+	} {
+		if got := ReissueRecommended(tc.st, tc.server, tc.endpoints); got != tc.want {
+			t.Errorf("%s: reissue recommended = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

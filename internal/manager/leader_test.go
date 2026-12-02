@@ -433,6 +433,32 @@ func TestHeldTalosClusterRefusesChangesWhenLeaseLost(t *testing.T) {
 	}
 }
 
+// TestEtcdRemovalFenced: a join that is undone removes the learner and resets its node through the cluster the lease
+// fences, as the manager hands it to the join job; a leader's calls reach Talos, a stale leader's never do.
+func TestEtcdRemovalFenced(t *testing.T) {
+	ctx := context.Background()
+	lease, _, clock, _ := heldLease(t)
+	fake := &recordingTalosCluster{node: &recordingNode{}}
+	nodes, err := lease.Cluster(func(context.Context) (talos.Cluster, error) { return fake, nil })(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodes.RemoveEtcdMember(ctx, 0x175560fd668d0203); err != nil || fake.removed != 1 {
+		t.Fatalf("the leader's removal of a learner: %v, %d removals", err, fake.removed)
+	}
+
+	clock.advance(30 * time.Second)
+	if err := nodes.RemoveEtcdMember(ctx, 0x175560fd668d0203); !errors.Is(err, ErrNotLeader) {
+		t.Errorf("a stale leader's removal: %v, want %v", err, ErrNotLeader)
+	}
+	if err := nodes.Reset(ctx, "ilm2"); !errors.Is(err, ErrNotLeader) {
+		t.Errorf("a stale leader's reset: %v, want %v", err, ErrNotLeader)
+	}
+	if fake.removed != 1 || fake.resets != 0 {
+		t.Errorf("Talos got %d removals and %d resets; want the leader's removal only", fake.removed, fake.resets)
+	}
+}
+
 // TestTakingTheLeadWaitsForACommit keeps a manager from taking the lead while a copy received from the leader
 // commits, and refuses every commit once it leads.
 func TestTakingTheLeadWaitsForACommit(t *testing.T) {

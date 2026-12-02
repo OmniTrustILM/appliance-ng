@@ -163,6 +163,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/setup/join/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What a cluster needs to know of the node before it joins
+         * @description The appliance release the node runs and whether it runs from the ISO, its CPUs, memory and disks, the link that holds its address and the network DHCP gave it. Nothing secret.
+         */
+        get: operations["getSetupJoinInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/setup/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Join a cluster with the machine configuration it sent
+         * @description Applies `config`, a cluster's machine configuration for this node, with the join request that keeps first boot from bootstrapping the node, and closes wizard part 1. The setup code is checked again, with the same lock-out. Refused with 409 once the node is configured.
+         */
+        post: operations["postSetupJoin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/session": {
         parameters: {
             query?: never;
@@ -534,6 +574,129 @@ export interface paths {
          */
         put: operations["putNode"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The nodes of the cluster, its address and the latest addition of nodes
+         * @description The cluster address, the node that holds a virtual one and its latest change; every node of the cluster, first node first, with what the leading manager last observed of it; the nodes of the leading manager and of the database primary; the latest addition of nodes; the ClusterHealthy condition; and whether the recovery kit should be issued again because the cluster address or the voting nodes changed. Nothing secret.
+         */
+        get: operations["getCluster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The cluster address and its latest change */
+        get: operations["getClusterAddress"];
+        /**
+         * Set the address the cluster is reached at
+         * @description Sets the cluster address to `virtual`, a free IPv4 address in the voting nodes' segment that Cilium announces,
+         *     with `console`, a second free address there for the console, or to `external`, a DNS name the administrator's
+         *     load balancer or DNS points at the nodes, optionally with `externalAddress`, the address the nodes resolve the
+         *     name to. In the background the manager announces a virtual address on ILM's and the API server's ports and
+         *     the console address on the console's port, waits until both answer, then makes the virtual address every
+         *     node's cluster endpoint and API server certificate name, which restarts the API servers, and waits until the
+         *     appliance is ready again; a change between the two kinds removes what the other needed. `addressChange` in
+         *     GET /cluster/address shows its progress. Kubeconfigs point at the address once the change is done. Refused
+         *     with 400 for a request with both or neither of `virtual` and `external`, a `virtual` without `console`, a
+         *     `console` with `external` or equal to `virtual`, or an invalid value, with field `virtual` or `console` code
+         *     `address_taken` for a node's own address and `not_in_segment` for one outside a voting node's segment; with
+         *     409 `not_bootstrapped` before setup is complete, `busy` while another long operation runs and
+         *     `address_changing` while a change runs and `joining` while nodes join.
+         */
+        put: operations["putClusterAddress"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/nodes/fingerprint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read the certificate fingerprint of a fresh appliance that is to join the cluster
+         * @description Connects to the first-boot service at `address` and returns the fingerprint of the certificate it presents, for the administrator to compare with the one on its console before its setup code is sent. Sends no setup code. Refused with 409 code `node_not_fresh` for a service that is not waiting in wizard part 1 and `unreachable` when it does not answer.
+         */
+        post: operations["postClusterNodesFingerprint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/nodes/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign in at a fresh appliance that is to join the cluster
+         * @description Connects to the first-boot service at `address` over connections pinned to `fingerprint`, the one the administrator confirmed, signs in with its setup code and returns what the node reports of itself. Refused with 400 code `invalid_code` for a wrong setup code and `fingerprint_unconfirmed` without a fingerprint; with 409 `fingerprint_changed` when the node presents another certificate, `node_too_old` for an appliance that cannot join a cluster, `node_not_fresh` for one that is not waiting in wizard part 1 (a node whose join was undone is reset or reinstalled first), `node_busy` while its setup is open elsewhere and `unreachable` when it does not answer.
+         */
+        post: operations["postClusterNodesProbe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/nodes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add nodes to the cluster
+         * @description Adds `nodes`, probed before, one after the other in the background: each gets its machine configuration over
+         *     the TLS connection pinned to its confirmed `fingerprint`, installs, joins and is ready, then the next one
+         *     follows. A node joins as a voting node while the cluster has fewer than three, else as a worker; a cluster has
+         *     at most 7 nodes. `status.cluster.join` of the Appliance shows the progress. Refused with 400 for an invalid
+         *     node, with field `nodes` code `address_taken` for an address in use and `host_name_taken` for a host name
+         *     in use; with 409 `not_bootstrapped` before setup is complete, `busy` while another long operation runs,
+         *     `address_changing` while the cluster address changes, `no_cluster_address` before a cluster address is set,
+         *     `joining` while nodes join, `too_many_nodes`, `cluster_unhealthy` while a voting node or an etcd member is
+         *     not healthy, and, naming the node, `invalid_code`, `fingerprint_changed`, `node_too_old`, `node_not_fresh`,
+         *     `node_busy`, `unreachable` and `release_mismatch`, naming the release to boot, for a node of another release
+         *     that cannot install the cluster's.
+         */
+        post: operations["postClusterNodes"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1726,6 +1889,76 @@ export interface components {
             ntp: string[];
             proxy?: components["schemas"]["Proxy"];
         };
+        SetupJoin: {
+            /** Format: password */
+            code: string;
+            /**
+             * Format: password
+             * @description The node's machine configuration as YAML; it carries the cluster's secrets.
+             */
+            config: string;
+        };
+        JoinInfo: {
+            /** @description The appliance release the node runs. */
+            release: string;
+            /** @description False while the node runs from the ISO and installs once configured. */
+            installed: boolean;
+            cpus: number;
+            /** Format: int64 */
+            memoryBytes: number;
+            disks: components["schemas"]["JoinDisk"][];
+            /** @description The link that holds the node's address. */
+            link?: string;
+            network: components["schemas"]["DhcpSettings"];
+        };
+        JoinDisk: {
+            devPath: string;
+            /** @description The serial, else the WWID, of the disk. */
+            id?: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            system: boolean;
+            empty: boolean;
+            /** @description The disk takes the data volume. */
+            data: boolean;
+        };
+        NodeAddress: {
+            /** @description The setup address the new node's console shows. */
+            address: string;
+        };
+        NodeFingerprint: {
+            /** @description The SHA-256 fingerprint of the certificate the node presents, as its console shows it. */
+            fingerprint: string;
+        };
+        NodeProbe: {
+            /** @description The setup address the new node's console shows. */
+            address: string;
+            /** Format: password */
+            code: string;
+            /** @description The fingerprint the administrator confirmed. */
+            fingerprint: string;
+        };
+        NodeProbeResult: {
+            /** @description The SHA-256 fingerprint of the certificate the node presents, as its console shows it. */
+            fingerprint: string;
+            info: components["schemas"]["JoinInfo"];
+        };
+        NodesAdd: {
+            nodes: components["schemas"]["NodeAdd"][];
+        };
+        NodeAdd: {
+            /** @description The setup address of the node. */
+            address: string;
+            /** Format: password */
+            code: string;
+            /** @description The fingerprint the administrator confirmed. */
+            fingerprint: string;
+            hostName: string;
+            /** @description The static node address in CIDR notation; empty keeps the address DHCP delivers. */
+            staticAddress?: string;
+            gateway?: string;
+            tags?: string[];
+        };
         DhcpSettings: {
             hostName?: string;
             /** @description The node address in CIDR notation. */
@@ -1777,6 +2010,14 @@ export interface components {
             backup?: components["schemas"]["StatusBackup"];
             /** @description The ILM administrator's certificate was renewed and ILM's administrator holds the new one, which has not been downloaded yet; the credential downloaded before no longer signs in. */
             adminCredentialRenewed?: boolean;
+            cluster?: components["schemas"]["StatusCluster"];
+        };
+        /** @description How many of the cluster's nodes are ready, and how many of them are voting nodes. */
+        StatusCluster: {
+            nodes: number;
+            ready: number;
+            /** @description With two voting nodes, losing either stops the cluster. */
+            voting: number;
         };
         /** @description The size and free space of the data volume; absent while the manager cannot read it. */
         DataVolume: {
@@ -1852,8 +2093,104 @@ export interface components {
         ClusterAddress: {
             /** @description A virtual IPv4 address the nodes share. */
             virtual?: string;
+            /** @description The virtual IPv4 address of the console, which goes with `virtual`. */
+            console?: string;
             /** @description A DNS name that resolves to the nodes. */
             external?: string;
+            /** @description The IPv4 address the nodes resolve the external name to; absent leaves the name to DNS. */
+            externalAddress?: string;
+        };
+        ClusterAddressState: {
+            address?: components["schemas"]["ClusterAddress"];
+            /** @description The host name of the node that announces the virtual address; absent while none does. */
+            holder?: string;
+            /** @description The host name of the node that announces the console address; absent while none does. */
+            consoleHolder?: string;
+            change?: components["schemas"]["ClusterAddressChange"];
+        };
+        /** @description The latest change of the cluster address. */
+        ClusterAddressChange: {
+            address: components["schemas"]["ClusterAddress"];
+            /**
+             * @description The step that runs, or failed with `failure`.
+             * @enum {string}
+             */
+            step: "announce" | "reachable" | "endpoint" | "ready" | "done";
+            /**
+             * @description Why the change stopped at its step: `addressUnreachable` when the virtual or the console address was not announced or did not answer, `noConsoleAddress` when a virtual address has no console address, `notReady` when the appliance did not get ready again; absent while it runs and once done.
+             * @enum {string}
+             */
+            failure?: "addressUnreachable" | "noConsoleAddress" | "notReady" | "failed";
+            /** Format: date-time */
+            startedAt: string;
+            startedBy?: string;
+        };
+        ClusterState: {
+            address?: components["schemas"]["ClusterAddress"];
+            /** @description The host name of the node that announces the virtual address; absent while none does. */
+            holder?: string;
+            /** @description The host name of the node that announces the console address; absent while none does. */
+            consoleHolder?: string;
+            addressChange?: components["schemas"]["ClusterAddressChange"];
+            /** @description The host name of the node whose manager leads; absent while it is not known. */
+            leader?: string;
+            /** @description The host name of the node that runs the database primary; absent while it is not known. */
+            databasePrimary?: string;
+            /** @description The nodes of the cluster, the first node first. */
+            nodes: components["schemas"]["ClusterNodeState"][];
+            join?: components["schemas"]["NodeJoin"];
+            health?: components["schemas"]["Condition"];
+            /** @description The appliance release the cluster runs, the one to boot a new node from. */
+            release?: string;
+            /** @description The cluster address or the voting nodes changed since the latest recovery kit was issued; issue it again. Absent while no kit was handed out or the targets cannot be read. */
+            kitReissueRecommended?: boolean;
+        };
+        ClusterNodeState: {
+            hostName: string;
+            /** @enum {string} */
+            role: "voting" | "worker";
+            /** @description The node's IPv4 address. */
+            address?: string;
+            /** @description The node's Kubernetes Ready condition. */
+            ready: boolean;
+            /** @description The node's etcd member is a healthy voter; always false for a worker. */
+            etcdHealthy: boolean;
+            talos?: string;
+            kubernetes?: string;
+            cpus?: number;
+            /** Format: int64 */
+            memoryBytes?: number;
+            dataVolume?: components["schemas"]["DataVolume"];
+            tags: string[];
+            /** @description The node lacks some of the leader's audit log, local backups or bundle files. */
+            copyBehind: boolean;
+            /** @description The node does not run the cluster's configuration yet. */
+            configPending: boolean;
+        };
+        /** @description The latest addition of nodes; the nodes join one after the other. */
+        NodeJoin: {
+            nodes: components["schemas"]["JoiningNode"][];
+            /** Format: date-time */
+            startedAt: string;
+            startedBy?: string;
+        };
+        JoiningNode: {
+            hostName: string;
+            setupAddress: string;
+            /** @description The static node address in CIDR notation; absent keeps the address DHCP delivers. */
+            address?: string;
+            /**
+             * @description The role, set when the node's turn comes.
+             * @enum {string}
+             */
+            role?: "voting" | "worker";
+            /**
+             * @description The step that runs, or failed with `failure`; absent while the node waits for its turn.
+             * @enum {string}
+             */
+            step?: "configure" | "install" | "etcd" | "ready" | "copies" | "sizing" | "done";
+            /** @description Why the node stopped at its step: `invalidCode`, `fingerprintChanged`, `nodeTooOld`, `nodeNotFresh`, `nodeBusy`, `nodeUnreachable`, `releaseMismatch`, `interrupted` when its turn came after the leader changed, `joinTimedOut` when it was undone, `joinStalledAfterPromotion` when its etcd member was promoted but did not get healthy, `notReady`, `copiesBehind`, `platformNotSized` when the platform was not sized for three voting nodes in time, or `failed`. */
+            failure?: string;
         };
         ClusterNode: {
             hostName: string;
@@ -1881,7 +2218,7 @@ export interface components {
             /** @description The signed-in user, or the existing account a sign-in attempt named; `system:manager` for what the manager did on its own, an expired kubeconfig revoked or a backup it started; empty otherwise. */
             user: string;
             /** @enum {string} */
-            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update";
+            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join";
             /**
              * @description `denied` when the request had a missing or wrong CSRF token or its session expired mid-request, `failure` when it was refused for another reason.
              * @enum {string}
@@ -1904,6 +2241,8 @@ export interface components {
             csrPending: boolean;
             certificate?: components["schemas"]["CertificateDetails"];
             acme?: components["schemas"]["AcmeInfo"];
+            /** @description The first of the cluster address, a virtual address or an external name, and the console address that the uploaded certificate in use does not cover; clients that reach the cluster or the console by it see a name mismatch. Absent when both are covered, when no cluster address is set and for the built-in and ACME certificates. */
+            uncoveredClusterAddress?: string;
         };
         /** @description The ACME settings, present when the source is `acme`. Never a secret value. */
         AcmeInfo: {
@@ -2108,6 +2447,8 @@ export interface components {
             recipient?: string;
             /** @description A random identifier of the latest kit, new with every issue, reissue and replace; absent while the latest kit was not handed out. */
             issuance?: string;
+            /** @description The cluster address or the voting nodes changed since the latest kit was issued, so its kubeconfig and talosconfig point elsewhere; issue the kit again. Nothing is blocked meanwhile. */
+            reissueRecommended?: boolean;
         };
         RecoveryKitConfirm: {
             /** @description The issuance of the kit that was stored, as its download answer named it. */
@@ -2987,6 +3328,53 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    getSetupJoinInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The node. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinInfo"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    postSetupJoin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupJoin"];
+            };
+        };
+        responses: {
+            /** @description The configuration is being applied. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Locked"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
     getSession: {
         parameters: {
             query?: never;
@@ -3496,6 +3884,163 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    getCluster: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 1 marks a read the console makes on its own, which does not keep the session from going idle. */
+                "X-Background-Refresh"?: "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cluster. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    getClusterAddress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cluster address, the node that holds a virtual one and the latest change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterAddressState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    putClusterAddress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClusterAddress"];
+            };
+        };
+        responses: {
+            /** @description The change is started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    postClusterNodesFingerprint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeAddress"];
+            };
+        };
+        responses: {
+            /** @description The node answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeFingerprint"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    postClusterNodesProbe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeProbe"];
+            };
+        };
+        responses: {
+            /** @description The node answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeProbeResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    postClusterNodes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodesAdd"];
+            };
+        };
+        responses: {
+            /** @description The nodes are joining. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     postSystemReboot: {

@@ -30,7 +30,10 @@ type Wizard struct {
 	Console fs.FS
 	// Network reports the network setup of the node for an address, such as talos.Node.Network.
 	Network func(ctx context.Context, addr netip.Addr) (talos.Network, error)
-	Log     *slog.Logger
+	// Hardware and Disks report the machine and the disks of the node to a cluster it is to join.
+	Hardware func(ctx context.Context) (talos.Hardware, error)
+	Disks    func(ctx context.Context, installSelector string) ([]talos.Disk, error)
+	Log      *slog.Logger
 }
 
 // Run serves wizard part 1 for the node address ip with a new self-signed certificate, hands the console lines to
@@ -50,6 +53,7 @@ func (w *Wizard) Run(ctx context.Context, ip netip.Addr, show func(lines []strin
 		Cert:    cert,
 		Console: w.Console,
 		Network: func(ctx context.Context) (talos.Network, error) { return w.Network(ctx, ip) },
+		Info:    w.info(ip),
 		Apply:   func(in machineconfig.Input) { answers <- in },
 		Log:     w.Log,
 	})
@@ -74,4 +78,22 @@ func (w *Wizard) Run(ctx context.Context, ip netip.Addr, show func(lines []strin
 		w.Log.Warn("wizard part 1 server did not stop cleanly", "error", serr)
 	}
 	return in, err
+}
+
+// info returns what the node at ip reports to a cluster it is to join.
+func (w *Wizard) info(ip netip.Addr) func(ctx context.Context) (NodeInfo, error) {
+	return func(ctx context.Context) (NodeInfo, error) {
+		info := NodeInfo{Release: w.Version}
+		var err error
+		if info.Network, err = w.Network(ctx, ip); err != nil {
+			return info, fmt.Errorf("read the network: %w", err)
+		}
+		if info.Hardware, err = w.Hardware(ctx); err != nil {
+			return info, fmt.Errorf("read the hardware: %w", err)
+		}
+		if info.Disks, err = w.Disks(ctx, machineconfig.InstallDiskSelector); err != nil {
+			return info, fmt.Errorf("list the disks: %w", err)
+		}
+		return info, nil
+	}
 }

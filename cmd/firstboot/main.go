@@ -76,13 +76,15 @@ func run(log *slog.Logger, socket, listen, setupListen, clusterName string) erro
 
 	code, display := setup.LoadCode(setup.DMIPath, rand.Reader, log)
 	wizard := &setup.Wizard{
-		Code:    code,
-		Display: display,
-		Version: version,
-		Listen:  func() (net.Listener, error) { return net.Listen("tcp", setupListen) },
-		Console: console.Files(),
-		Network: node.Network,
-		Log:     log,
+		Code:     code,
+		Display:  display,
+		Version:  version,
+		Listen:   func() (net.Listener, error) { return net.Listen("tcp", setupListen) },
+		Console:  console.Files(),
+		Network:  node.Network,
+		Hardware: node.Hardware,
+		Disks:    node.Disks,
+		Log:      log,
 	}
 
 	store := firstboot.NewStatusStore()

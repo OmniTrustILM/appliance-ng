@@ -449,3 +449,27 @@ func TestGenerateQuotesDataDisk(t *testing.T) {
 		t.Error("selector does not match the quoted ID")
 	}
 }
+
+func TestNoLayer2VIPConfig(t *testing.T) {
+	cfg, err := configloader.NewFromBytes(mustGenerate(t, testInput()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range cfg.Documents() {
+		if doc.Kind() == network.Layer2VIPKind {
+			t.Errorf("generated configuration has a %s; the shared address is Cilium's", doc.Kind())
+		}
+	}
+	var endpoint, issuer string
+	for _, doc := range cfg.Documents() {
+		switch d := doc.(type) {
+		case *k8s.KubeClusterConfigV1Alpha1:
+			endpoint = d.ClusterEndpoint().String()
+		case *k8s.KubeServiceAccountConfigV1Alpha1:
+			issuer = d.IssuerURL()
+		}
+	}
+	if want := Endpoint("10.0.2.15"); endpoint != want || issuer != want {
+		t.Errorf("endpoint %s, issuer %s, want %s for both; an address change keeps the issuer", endpoint, issuer, want)
+	}
+}

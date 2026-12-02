@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot test: boots the appliance offline, drives the onboarding wizard through its API and waits until it is ready.
 #
-#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] run.sh <iso|qcow2> <arch>
+#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] run.sh <iso|qcow2> <arch>
 #
 # The VM gets a random setup code preset through SMBIOS. While the node waits in maintenance mode, no resource Talos
 # serves without credentials may show the preset. test/boot/drive then answers both wizard parts, checks the
@@ -35,22 +35,38 @@
 # must still be there. drive then power-cycles the node with nothing changed and checks that the node, zot and the
 # branch's manager come back and that the update recorded no failure; the appliance must be ready again, the ILM UI
 # answer and the marker be there.
+# With CLUSTER=1 three VMs share one segment, vm.sh's segment: VM 1 boots the medium and is set up as above, without
+# the backup, and creates the ILM group restore-marker; VM 2 boots the qcow2 and VM 3 the ISO with a blank disk, each
+# with a setup code preset. drive sets the virtual cluster and console addresses, adds VM 2 and VM 3 in one call and
+# waits until the cluster is sized for three voting nodes. It then starts drive probe through the shared addresses,
+# switches the PostgreSQL primary to the VM that announces the console address, and after 30 s more powers that VM off
+# with SIGKILL for LOSS_SECONDS (default 150). The marker must be readable through the address meanwhile; the VM is
+# then powered on and the cluster must catch up. drive probe report judges the outage against the bars in
+# test/boot/drive/probe.go; the switchover's longest failing run is reported apart. Prints "PASS <seconds> address
+# <seconds> added <seconds> sized <seconds> caught up <seconds>". The probe log is in
+# out/boot/<arch>-<media>-cluster/probe/.
 # Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
 # <seconds> updated <seconds> rolled back <seconds>", with SYSTEM_UPDATE=1 "PASS <seconds> system updated <seconds>
 # rebooted <seconds>") or "FAIL <reason>"; exits 0 or 1. The VMs are always stopped.
 # PORT_OFFSET is added to every host port, as in vm.sh, so that the VM runs beside others.
-# VM state is kept in out/boot/<arch>-<media>/ (the second VM's in out/boot/<arch>-<media>-restore/) and recreated on
-# every run. TALOSCTL names the talosctl binary (default talosctl), which must match the Talos version of the release.
+# VM state is kept in out/boot/<arch>-<media>/ (the second VM's in out/boot/<arch>-<media>-restore/, with CLUSTER=1
+# each VM's in out/boot/<arch>-<media>-cluster/vm<n>/) and recreated on every run. TALOSCTL names the talosctl binary
+# (default talosctl), which must match the Talos version of the release.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 VM="$REPO/test/boot/vm.sh"
 export PORT_OFFSET="${PORT_OFFSET:-0}"
-STATUS_URL=http://127.0.0.1:$((18444 + PORT_OFFSET))/status
-CONSOLE_URL=https://127.0.0.1:$((18443 + PORT_OFFSET))
-APID=127.0.0.1:$((15000 + PORT_OFFSET))
+CLUSTER="${CLUSTER:-0}"
+# With CLUSTER=1 the VM under test is VM 1 of the segment, reached through the gateway's forwards for VM n at offset
+# PORT_OFFSET+10n; the shared address's are at PORT_OFFSET.
+vm_offset=$PORT_OFFSET
+if [[ "$CLUSTER" == 1 ]]; then vm_offset=$((PORT_OFFSET + 10)); fi
+STATUS_URL=http://127.0.0.1:$((18444 + vm_offset))/status
+CONSOLE_URL=https://127.0.0.1:$((18443 + vm_offset))
+APID=127.0.0.1:$((15000 + vm_offset))
 UI_HOST=ilm.appliance.internal
-UI_PORT=$((10443 + PORT_OFFSET))
+UI_PORT=$((10443 + vm_offset))
 UI_ADDR=127.0.0.1:$UI_PORT
 # A public catalogue connector whose image is in the offline cache. The operator registers every connector as a v2
 # connector, so it has to serve the v2 info, health and metrics interfaces.
@@ -66,7 +82,7 @@ SECRET_ALPHABET=A-Za-z0-9
 PRESET_KEY=io.otilm.appliance.setup-code-sha256=
 ADMIN='admin'
 # QEMU's user network with restrict=on offers no router or DNS server by DHCP; wizard part 1 sets these.
-KUBE_API=127.0.0.1:$((16443 + PORT_OFFSET))
+KUBE_API=127.0.0.1:$((16443 + vm_offset))
 # The SFTP and S3 servers on the host, which the guest reaches at the same ports of HOST_ALIAS.
 SFTP_ADDR=127.0.0.1:$((2222 + PORT_OFFSET))
 S3_ADDR=127.0.0.1:$((9000 + PORT_OFFSET))
@@ -89,11 +105,24 @@ TALOSCTL="${TALOSCTL:-talosctl}"
 # The appliance's registry, by whose address the bundle's curl image is pulled by its digest, as a load creates no tag:
 # the image cache holds the release's images under their upstream names only, so only a loaded bundle serves it.
 ZOT=127.0.0.1:5443
+# The cluster's segment (vm.sh), its shared and console addresses, the node host names by VM number and how long the
+# lost VM is off.
+SEGMENT_NET=10.0.1
+SHARED_ADDRESS=$SEGMENT_NET.100
+CONSOLE_ADDRESS=$SEGMENT_NET.101
+SHARED_CONSOLE_URL=https://127.0.0.1:$((18443 + PORT_OFFSET))
+SHARED_UI_PORT=$((10443 + PORT_OFFSET))
+NODE_HOSTS=("" "$UI_HOST" ilm2.appliance.internal ilm3.appliance.internal)
+LOSS_SECONDS="${LOSS_SECONDS:-150}"
+# Seconds of probing before the loss.
+BASELINE_SECONDS=30
 
 usage() { sed -n '4p' "$0" >&2; exit 2; }
 [[ $# -eq 2 ]] || usage
 media="$1" arch="$2"
 case "$media" in iso) mode=iso ;; qcow2) mode=disk ;; *) usage ;; esac
+# With CLUSTER=1 VM 1 boots the medium, VM 2 the qcow2 and VM 3 the ISO with a blank disk.
+vm_modes=("" "$mode" disk iso)
 bundle_file="${BUNDLE_FILE:-$REPO/out/$arch/platform-test.tar}"
 bundle_image=""
 platform_bundle="${PLATFORM_BUNDLE_FILE:-$REPO/out/$arch/platform-update.tar}"
@@ -103,7 +132,13 @@ system_updated="" rebooted=""
 
 export CPUS=4 MEM=12G DISK=50G
 first_dir="$REPO/out/boot/$arch-$media"
-restore_dir="$first_dir-restore"
+cluster_dir="$first_dir-cluster"
+if [[ "$CLUSTER" == 1 ]]; then first_dir="$cluster_dir/vm1"; fi
+restore_dir="$REPO/out/boot/$arch-$media-restore"
+segment_dir="$cluster_dir/segment"
+probe_dir="$cluster_dir/probe"
+node_codes=() probe_pid=""
+address_set="" added="" sized="" caught_up="" probe_verdict=""
 # dir, host and admin are those of the VM under test: the first one, then with RESTORE=1 the second one.
 dir="$first_dir" host="$UI_HOST" admin="$ADMIN" setup_mode=new
 drive="$dir/drive"
@@ -148,8 +183,8 @@ leaked() {
   local secrets=() secret client="$client_secret"
   # A check that failed after drive kept the ILM client's secret still has its serial logs scanned for it.
   if [[ -z "$client" && -s "$client_secret_file" ]]; then client="$(cat "$client_secret_file")"; fi
-  for secret in "${earlier[@]}" "$code" "$code_hash" "$password" "$seed" "$kit_passphrase" "$sftp_password" \
-    "$s3_secret" "$p12_password" "$client"; do
+  for secret in "${earlier[@]}" "${node_codes[@]}" "$code" "$code_hash" "$password" "$seed" "$kit_passphrase" \
+    "$sftp_password" "$s3_secret" "$p12_password" "$client"; do
     if [[ -n "$secret" ]]; then secrets+=(-e "$secret"); fi
   done
   grep -qF "${LEAK_PATTERNS[@]}" "${secrets[@]}" "${serials[@]}" 2>/dev/null
@@ -248,9 +283,11 @@ drive_wizard() { # drive_wizard <part1|part2|check|kit|backup|access|restore|bun
   local args=(--url "$CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file"
     --host-name "$host")
   case "$part" in
-    # The node address is 10.0.2.15, drive's default --server-name.
-    part1) args+=(--code "$code" --ca-file "$setup_cert" --gateway "$GATEWAY" --dns "$DNS" --mode "$setup_mode") ;;
-    part2) args+=(--component "$COMPONENT" --ca-file "$setup_cert") ;;
+    # The node address is 10.0.2.15, drive's default --server-name; on the segment DHCP names the gateway and DNS.
+    part1) args+=(--code "$code" --ca-file "$setup_cert" --mode "$setup_mode")
+      if [[ "$CLUSTER" == 1 ]]; then args+=(--server-name "$SEGMENT_NET.11"); else args+=(--gateway "$GATEWAY" --dns "$DNS"); fi ;;
+    part2) args+=(--component "$COMPONENT" --ca-file "$setup_cert")
+      if [[ "$CLUSTER" == 1 ]]; then args+=(--server-name "$SEGMENT_NET.11"); fi ;;
     check) args+=(--connector "$CONNECTOR_NAME" --ui-url "https://$host:$UI_PORT" --ui-addr "$UI_ADDR"
       --credential "$p12_file" --credential-password-file "$p12_password_file") ;;
     credential) args+=(--credential "$p12_file" --credential-password-file "$p12_password_file") ;;
@@ -391,6 +428,11 @@ until_ready() {
 }
 
 start_vm() { # start_vm: starts the VM under test with a preset of the setup code
+  if [[ "$CLUSTER" == 1 ]]; then
+    "$VM" segment start "$arch" "$segment_dir" || fail "the segment did not start"
+    SEGMENT=1 SMBIOS_OEM="$PRESET_KEY$code_hash" "$VM" start "$mode" "$arch" "$dir" || fail "VM 1 did not start"
+    return
+  fi
   HOST_ALIAS="$HOST_ALIAS" SMBIOS_OEM="$PRESET_KEY$code_hash" "$VM" start "$mode" "$arch" "$dir" || fail "VM did not start"
 }
 
@@ -471,6 +513,112 @@ system_update_test() {
   drive_marker --present
 }
 
+# drive_cluster <address|add|wait|primary> <console URL> [<flag>...]: runs drive cluster against the console
+drive_cluster() {
+  local action="$1" url="$2"
+  shift 2
+  "$drive" cluster "$action" --url "$url" --user "$admin" --password "$password" --seed-file "$seed_file" \
+    --host-name "$host" "$@" >&2 || fail "drive cluster $action failed"
+}
+
+# until_setup <n>: waits until VM n's first-boot service waits for wizard part 1.
+until_setup() {
+  local n="$1" start=$SECONDS current
+  until current="$(curl -sf --max-time 5 "http://127.0.0.1:$((18444 + PORT_OFFSET + 10 * n))/status")" &&
+    [[ "$(status="$current" field state)" == setup ]]; do
+    [[ $((SECONDS - start)) -lt "$STATUS_TIMEOUT" ]] || fail "VM $n does not wait for its setup within ${STATUS_TIMEOUT}s"
+    sleep 5
+  done
+  log "VM $n waits for its setup after $((SECONDS - start))s"
+}
+
+# probe <start|stop|report> [<flag>...]: runs drive probe through the shared address, from before the primary's
+# switchover to after the loss
+probe() {
+  local action="$1"
+  shift
+  "$drive" probe "$action" --dir "$probe_dir" --url "$SHARED_CONSOLE_URL" --host-name "$host" --credential "$p12_file" \
+    --credential-password-file "$p12_password_file" --ui-url "https://$host:$SHARED_UI_PORT" \
+    --ui-addr "127.0.0.1:$SHARED_UI_PORT" "$@"
+}
+
+# cluster_test grows VM 1 to three voting nodes, loses the VM that holds the console address and brings it back.
+cluster_test() {
+  local n start kit_args=(--kit "$kit_file" --passphrase-file "$kit_passphrase_file" --kube-addr "$KUBE_API")
+  local add_args=() lost holder_file="$cluster_dir/holder" event mark _
+  for n in 2 3; do
+    node_codes[n]="$(random "$CODE_ALPHABET" 32)" || fail "could not draw the setup code of VM $n"
+    (umask 077 && printf '%s' "${node_codes[n]}" >"$cluster_dir/vm$n.code") || fail "could not write VM $n's code"
+    serials+=("$cluster_dir/vm$n/serial.log")
+    add_args+=(--node "$SEGMENT_NET.1$n" --code-file "$cluster_dir/vm$n.code" --join-host "${NODE_HOSTS[n]}")
+  done
+  for n in 2 3; do
+    SEGMENT=$n SMBIOS_OEM="$PRESET_KEY$(sha256 "${node_codes[n]}")" "$VM" start "${vm_modes[n]}" "$arch" \
+      "$cluster_dir/vm$n" || fail "VM $n did not start"
+  done
+  until_setup 2
+  until_setup 3
+  start=$SECONDS
+  drive_cluster address "$CONSOLE_URL" --virtual "$SHARED_ADDRESS" --console "$CONSOLE_ADDRESS"
+  address_set=$((SECONDS - start))
+  log "cluster address set in ${address_set}s"
+  start=$SECONDS
+  drive_cluster add "$CONSOLE_URL" "${add_args[@]}"
+  added=$((SECONDS - start))
+  log "VM 2 and VM 3 added in ${added}s"
+  start=$SECONDS
+  drive_cluster wait "$CONSOLE_URL" --nodes 3 "${kit_args[@]}"
+  sized=$((SECONDS - start))
+  log "cluster sized for three voting nodes in ${sized}s"
+  mkdir -p "$probe_dir"
+  probe start >"$probe_dir/probe-start.log" 2>&1 &
+  probe_pid=$!
+  for _ in $(seq 60); do
+    [[ ! -s "$probe_dir/probe.log" ]] || break
+    kill -0 "$probe_pid" 2>/dev/null || fail "drive probe stopped: $(tail -n 3 "$probe_dir/probe-start.log")"
+    sleep 1
+  done
+  [[ -s "$probe_dir/probe.log" ]] || fail "drive probe logs nothing"
+  drive_cluster primary "$CONSOLE_URL" --out "$holder_file" "${kit_args[@]}"
+  mark=$(date +%s)
+  for n in 1 2 3; do
+    if [[ "$(head -n 1 "$holder_file")" == "${NODE_HOSTS[n]}" ]]; then lost=$n; fi
+  done
+  [[ -n "${lost:-}" ]] || fail "the console address holder is none of the VMs"
+  sleep "$BASELINE_SECONDS"
+  event=$(date +%s)
+  kill -KILL "$(cat "$cluster_dir/vm$lost/qemu.pid")" || fail "could not power VM $lost off"
+  log "VM $lost (${NODE_HOSTS[lost]}) powered off at $event; $(sed -n 2p "$holder_file")"
+  sleep "$LOSS_SECONDS"
+  "$drive" ilm-marker --present --url "$SHARED_CONSOLE_URL" --host-name "$host" --credential "$p12_file" \
+    --credential-password-file "$p12_password_file" --ui-url "https://$host:$SHARED_UI_PORT" \
+    --ui-addr "127.0.0.1:$SHARED_UI_PORT" >&2 || fail "the marker is not readable through the shared address"
+  start=$SECONDS
+  SEGMENT=$lost "$VM" start "${vm_modes[lost]}" "$arch" "$cluster_dir/vm$lost" || fail "VM $lost did not start again"
+  log "VM $lost powered on"
+  drive_cluster wait "$SHARED_CONSOLE_URL" --nodes 3 "${kit_args[@]}"
+  caught_up=$((SECONDS - start))
+  log "VM $lost caught up in ${caught_up}s"
+  probe stop >&2 || fail "drive probe did not stop"
+  probe_pid=""
+  probe report --event "$event" --baseline-from "$mark" >&2 || probe_verdict="drive probe report: outside the hard-loss bar"
+}
+
+# stop_cluster stops the probe, VM 2, VM 3 and the segment.
+stop_cluster() {
+  # probe_pid is the subshell's; drive itself is stopped through its pid file.
+  if [[ -n "$probe_pid" ]]; then
+    "$drive" probe stop --dir "$probe_dir" >/dev/null 2>&1 || true
+    kill "$probe_pid" 2>/dev/null || true
+  fi
+  "$VM" stop "$cluster_dir/vm2"
+  "$VM" stop "$cluster_dir/vm3"
+  "$VM" segment stop "$segment_dir"
+}
+
+if [[ "$CLUSTER" == 1 && "$E2E$RESTORE$BUNDLE$PLATFORM_UPDATE$SYSTEM_UPDATE" != 00000 ]]; then
+  fail "CLUSTER=1 runs apart from E2E=1, RESTORE=1, BUNDLE=1, PLATFORM_UPDATE=1 and SYSTEM_UPDATE=1"
+fi
 if [[ "$PLATFORM_UPDATE" == 1 && "$RESTORE" == 1 ]]; then fail "PLATFORM_UPDATE=1 and RESTORE=1 run apart"; fi
 if [[ "$SYSTEM_UPDATE" == 1 ]]; then
   [[ "$RESTORE$PLATFORM_UPDATE" == 00 ]] || fail "SYSTEM_UPDATE=1 runs apart from RESTORE=1 and PLATFORM_UPDATE=1"
@@ -493,6 +641,11 @@ for d in "$first_dir" "$restore_dir"; do
   "$VM" stop "$d" >/dev/null 2>&1 || true
   rm -rf "$d"
 done
+if [[ "$CLUSTER" == 1 ]]; then
+  for d in "$cluster_dir/vm2" "$cluster_dir/vm3"; do "$VM" stop "$d" >/dev/null 2>&1 || true; done
+  "$VM" segment stop "$segment_dir" >/dev/null 2>&1 || true
+  rm -rf "$cluster_dir"
+fi
 mkdir -p "$dir"
 (cd "$REPO" && go build -o "$drive" ./test/boot/drive) || fail "could not build test/boot/drive"
 if [[ "$E2E" == 1 ]]; then
@@ -516,7 +669,8 @@ trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret
     "$p12_password_file" "$restored_kit_file" "$client_secret_file"
   if [[ -n "$targets_pid" ]]; then kill "$targets_pid" 2>/dev/null || true; fi
   "$VM" stop "$first_dir"
-  if [[ "$RESTORE" == 1 ]]; then "$VM" stop "$restore_dir"; fi' EXIT
+  if [[ "$RESTORE" == 1 ]]; then "$VM" stop "$restore_dir"; fi
+  if [[ "$CLUSTER" == 1 ]]; then stop_cluster; rm -f "$cluster_dir"/vm?.code; fi' EXIT
 (umask 077 && printf '%s' "$kit_passphrase" >"$kit_passphrase_file" &&
   printf '%s' "$sftp_password" >"$sftp_password_file" && printf '%s' "$s3_secret" >"$s3_secret_file" &&
   printf '%s' "$p12_password" >"$p12_password_file") ||
@@ -541,9 +695,14 @@ if [[ "$RESTORE" == 1 ]]; then
 fi
 if [[ "$SYSTEM_UPDATE" == 1 ]]; then drive_marker --create; fi
 if [[ "$PLATFORM_UPDATE" == 1 ]]; then drive_marker --create --direct; fi
-serve_targets
-drive_wizard backup "$targets_fingerprint"
+if [[ "$CLUSTER" == 1 ]]; then
+  drive_marker --create
+else
+  serve_targets
+  drive_wizard backup "$targets_fingerprint"
+fi
 drive_wizard access
+if [[ "$CLUSTER" == 1 ]]; then cluster_test; fi
 if [[ "$BUNDLE" == 1 ]]; then drive_wizard bundle-load; fi
 if [[ "$PLATFORM_UPDATE" == 1 ]]; then platform_update_test; fi
 if [[ "$SYSTEM_UPDATE" == 1 ]]; then system_update_test; fi
@@ -554,12 +713,15 @@ if leaked; then
   fail "serial log contains key material or a secret of the wizard"
 fi
 
+if [[ -n "$probe_verdict" ]]; then fail "$probe_verdict"; fi
 if [[ "$RESTORE" == 1 ]]; then
   echo "PASS $first_ready restored $restored"
 elif [[ "$PLATFORM_UPDATE" == 1 ]]; then
   echo "PASS $first_ready updated $updated rolled back $rolled_back"
 elif [[ "$SYSTEM_UPDATE" == 1 ]]; then
   echo "PASS $first_ready system updated $system_updated rebooted $rebooted"
+elif [[ "$CLUSTER" == 1 ]]; then
+  echo "PASS $first_ready address $address_set added $added sized $sized caught up $caught_up"
 else
   echo "PASS $first_ready"
 fi

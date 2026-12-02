@@ -31,8 +31,9 @@ func TestStatusVersions(t *testing.T) {
 	createAppliance(t, spec)
 	r, _ := newReconciler(testClient, &fakeCluster{})
 	r.Version = "1.2.3"
+	operator, _ := r.Release.Operator()
 	runReconcile(t, r)
-	wantVersions(t, v1alpha1.Versions{Appliance: "1.2.3", Operator: "v1.1.0"})
+	wantVersions(t, v1alpha1.Versions{Appliance: "1.2.3", Operator: operator.Version})
 
 	p := getPlatform(t)
 	p.Status.ObservedVersion = "2.20.0"
@@ -40,12 +41,12 @@ func TestStatusVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	runReconcile(t, r)
-	wantVersions(t, v1alpha1.Versions{Appliance: "1.2.3", Operator: "v1.1.0", ILM: "2.20.0"})
+	wantVersions(t, v1alpha1.Versions{Appliance: "1.2.3", Operator: operator.Version, ILM: "2.20.0"})
 
 	createNode(t, testBootID)
 	node := &fakeNodeConfig{docs: firstBootDocuments(t, importedSpec()), talosVersion: "v1.14.5", kubernetesVersion: "v1.37.1"}
 	mustReconcileNode(t, newNodeReconciler(node))
-	all := v1alpha1.Versions{Appliance: "1.2.3", Operator: "v1.1.0", ILM: "2.20.0", Talos: "v1.14.5", Kubernetes: "v1.37.1"}
+	all := v1alpha1.Versions{Appliance: "1.2.3", Operator: operator.Version, ILM: "2.20.0", Talos: "v1.14.5", Kubernetes: "v1.37.1"}
 	wantVersions(t, all)
 	if got := getAppliance(t).Status.NodeAddress; got != "192.0.2.10" {
 		t.Errorf("node address %q, want 192.0.2.10", got)

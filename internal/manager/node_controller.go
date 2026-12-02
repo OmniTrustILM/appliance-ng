@@ -274,13 +274,19 @@ func (r *NodeReconciler) configure(ctx context.Context, a *v1alpha1.Appliance, t
 	running := slices.DeleteFunc(slices.Clone(all), func(d configdoc.Document) bool {
 		return slices.Contains(nodeconfig.NodeDetectionKinds, d.Kind())
 	})
-	voting := entry.Role != v1alpha1.NodeRoleWorker
+	voting := entry.Voting()
 	zot, err := r.registry(ctx, running)
 	if err != nil {
 		logger.Error(err, "could not tell whether zot is ready")
 		return reasonFailed, false, err
 	}
 	if zot != nil && !voting {
+		if len(in.voting) == 0 {
+			// The node's own loopback has no zot: a worker pulls through the voting nodes only.
+			err := errors.New("no voting node address is known for the registry mirrors")
+			logger.Error(err, "the worker's mirrors wait for a voting node")
+			return reasonFailed, false, err
+		}
 		zot.Voting = in.voting
 	}
 	waiting := zot == nil && slices.ContainsFunc(r.Steps, isRegistryStep)

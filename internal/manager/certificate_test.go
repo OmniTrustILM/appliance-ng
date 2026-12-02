@@ -132,6 +132,40 @@ func TestReconcileIssuesTheBuiltinCertificate(t *testing.T) {
 	}
 }
 
+func TestCertificateCoversClusterAddress(t *testing.T) {
+	for _, address := range []v1alpha1.ClusterAddress{{Virtual: "192.0.2.100", Console: "192.0.2.101"}, {External: "cluster.example.com", ExternalAddress: "192.0.2.50"}} {
+		t.Run(address.Host(), func(t *testing.T) { checkCertificateCovers(t, address) })
+	}
+}
+
+func checkCertificateCovers(t *testing.T, address v1alpha1.ClusterAddress) {
+	cleanCertificates(t)
+	createAppliance(t, v1alpha1.ApplianceSpec{
+		Cluster: v1alpha1.ClusterSpec{Address: address, Nodes: []v1alpha1.ClusterNode{
+			{HostName: "appliance.example.com", Address: "192.0.2.10/24", Role: v1alpha1.NodeRoleVoting},
+			{HostName: "appliance2.example.com", Address: "192.0.2.11/24", Role: v1alpha1.NodeRoleVoting},
+		}},
+		Platform: &v1alpha1.PlatformSpec{HostName: "pki.example.com"},
+	})
+	r, _ := newReconciler(testClient, &fakeCluster{})
+	runReconcile(t, r)
+
+	leaf := leafCertificate(t)
+	wantDNS := []string{"appliance.example.com", "pki.example.com", "appliance2.example.com"}
+	wantIPs := []string{"192.0.2.10", "192.0.2.11"}
+	if address.External != "" {
+		wantDNS = append(wantDNS, address.External)
+	} else {
+		wantIPs = []string{"192.0.2.10", "192.0.2.11", "192.0.2.100", "192.0.2.101"}
+	}
+	if dns, _, _ := unstructured.NestedStringSlice(leaf.Object, "spec", "dnsNames"); !reflect.DeepEqual(dns, wantDNS) {
+		t.Errorf("dnsNames %v, want %v", dns, wantDNS)
+	}
+	if ips, _, _ := unstructured.NestedStringSlice(leaf.Object, "spec", "ipAddresses"); !reflect.DeepEqual(ips, wantIPs) {
+		t.Errorf("ipAddresses %v, want %v", ips, wantIPs)
+	}
+}
+
 func TestReconcileIssuesPeerCertificates(t *testing.T) {
 	cleanCertificates(t)
 	createAppliance(t, v1alpha1.ApplianceSpec{Cluster: v1alpha1.ClusterSpec{Nodes: []v1alpha1.ClusterNode{

@@ -82,6 +82,7 @@ func newTestServer(t *testing.T) *testServer {
 		Addr:    "127.0.0.1:0",
 		Console: fstest.MapFS{"index.html": {Data: []byte("<html>console</html>")}},
 		Network: testNetwork,
+		Info:    testInfo,
 		Apply:   func(in machineconfig.Input) { s.applied <- in },
 		Log:     slog.New(slog.NewTextHandler(s.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Now:     s.clock.now,

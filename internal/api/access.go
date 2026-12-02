@@ -5,14 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/access"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 )
 
 const (
@@ -20,8 +22,6 @@ const (
 	kubeconfigPath  = accessPath + "/kubeconfig"
 	talosconfigPath = accessPath + "/talosconfig"
 
-	// apiServerPort is the port of the cluster's API server on the node address.
-	apiServerPort = "6443"
 	// neverExpires is the expiry a long-lived kubeconfig has in the audit log.
 	neverExpires = "never"
 
@@ -60,15 +60,14 @@ func (s *Server) PostAccessKubeconfig(ctx context.Context, req PostAccessKubecon
 		}
 		ttl = time.Duration(*body.Hours) * time.Hour
 	}
-	address, conflict, err := s.nodeAddress(ctx)
+	to, conflict, err := s.credentialTargets(ctx, s.deps.Reader)
 	if err != nil {
 		return nil, err
 	}
 	if conflict != nil {
 		return PostAccessKubeconfig409JSONResponse{ConflictJSONResponse: *conflict}, nil
 	}
-	server := "https://" + net.JoinHostPort(address, apiServerPort)
-	data, name, err := access.IssueKubeconfig(ctx, s.deps.Client, s.deps.Kube, server, s.deps.ClusterCA, access.KubeRequest{
+	data, name, err := access.IssueKubeconfig(ctx, s.deps.Client, s.deps.Kube, to.server, s.deps.ClusterCA, access.KubeRequest{
 		Role: string(body.Role), TTL: ttl, Name: deref(body.Name), IssuedBy: requestFrom(ctx).user,
 	})
 	var invalid *access.InvalidError
@@ -181,7 +180,7 @@ func (s *Server) PostAccessTalosconfig(ctx context.Context, req PostAccessTalosc
 	if err := access.ValidateTalosconfig(role, ttl); errors.As(err, &invalid) {
 		return PostAccessTalosconfig400JSONResponse{BadRequestJSONResponse: badRequestField(invalid.Field, invalid.Message)}, nil
 	}
-	address, conflict, err := s.nodeAddress(ctx)
+	to, conflict, err := s.credentialTargets(ctx, s.deps.Reader)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +196,7 @@ func (s *Server) PostAccessTalosconfig(ctx context.Context, req PostAccessTalosc
 		s.deps.Log.Warn("no access to the Talos API", "action", "talosconfig", "error", err)
 		return unavailable, nil
 	}
-	data, err := access.Talosconfig(ctx, node, address, role, ttl)
+	data, err := access.Talosconfig(ctx, node, to.talos, role, ttl)
 	if err != nil {
 		// The error names no secret: a talosconfig that does not parse is reported without its content.
 		s.deps.Log.Error("the node did not generate a talosconfig", "error", err)
@@ -222,22 +221,41 @@ func (s *Server) PostAccessTalosconfig(ctx context.Context, req PostAccessTalosc
 	}, nil
 }
 
-// nodeAddress returns the node address, or the conflict to answer while the Appliance or its address is missing.
-func (s *Server) nodeAddress(ctx context.Context) (string, *ConflictJSONResponse, error) {
+// targets are where issued credentials point: the API server URL of a kubeconfig, and the endpoints of a
+// talosconfig, the node's own address first.
+type targets struct {
+	server string
+	talos  []string
+	// node is the node address.
+	node string
+}
+
+// credentialTargets returns the targets of the credentials issued now, read with reader, or the conflict to answer
+// while the Appliance or the node address is missing.
+func (s *Server) credentialTargets(ctx context.Context, reader client.Reader) (targets, *ConflictJSONResponse, error) {
 	a, err := s.appliance(ctx)
 	if apierrors.IsNotFound(err) {
 		conflict := notSetUp()
-		return "", &conflict, nil
+		return targets{}, &conflict, nil
 	}
 	if err != nil {
-		return "", nil, err
+		return targets{}, nil, err
 	}
-	addr, ok, err := certs.NodeAddress(ctx, s.deps.Reader, a)
+	addr, ok, err := certs.NodeAddress(ctx, reader, a)
 	if err != nil {
-		return "", nil, err
+		return targets{}, nil, err
 	}
 	if !ok {
-		return "", &ConflictJSONResponse{Code: "no_node_address", Message: "The node address is not known yet; try again shortly."}, nil
+		return targets{}, &ConflictJSONResponse{Code: "no_node_address", Message: "The node address is not known yet; try again shortly."}, nil
 	}
-	return addr.String(), nil, nil
+	voting, err := peer.VotingNodes(ctx, reader, a)
+	if err != nil {
+		return targets{}, nil, err
+	}
+	addrs := make([]netip.Addr, 0, len(voting))
+	for _, v := range voting {
+		addrs = append(addrs, v.Address)
+	}
+	node := addr.String()
+	return targets{server: access.Server(a, node), talos: access.TalosEndpoints(node, addrs), node: node}, nil, nil
 }

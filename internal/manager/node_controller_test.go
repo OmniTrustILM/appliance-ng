@@ -921,6 +921,46 @@ func TestReconcileConfiguresWorkers(t *testing.T) {
 	}
 }
 
+// TestWorkerMirrorsFollowTheVotingNodes: a node without a role is the first node, a voting node, whose zot a worker
+// pulls through; a worker without any voting node gets no mirrors on its loopback, where it has no zot, and stays
+// pending.
+func TestWorkerMirrorsFollowTheVotingNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		firstRole v1alpha1.NodeRole
+		mirror    bool
+	}{
+		{"first node without a role", "", true},
+		{"no voting node", v1alpha1.NodeRoleWorker, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := clusterSpec(v1alpha1.NodeRoleWorker)
+			spec.Cluster.Nodes[0].Role = tc.firstRole
+			_, worker, _, r := startCluster(t, spec)
+			issueRootCA(t)
+			zot := mirrorReconciler(worker, &fakeCluster{})
+			r.Cluster, r.Upstreams, r.Steps = zot.Cluster, zot.Upstreams, zot.Steps
+
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ApplianceName}}); err != nil {
+				t.Fatal(err)
+			}
+			hosts := map[string]bool{}
+			for _, doc := range worker.docs {
+				if tls, ok := doc.(*cri.RegistryTLSConfigV1Alpha1); ok {
+					hosts[tls.MetaName] = true
+				}
+			}
+			if hosts[nodeconfig.MirrorHost] {
+				t.Errorf("the worker pulls through its own loopback: %v", hosts)
+			}
+			if hosts["192.0.2.10:5443"] != tc.mirror {
+				t.Errorf("the worker's mirrors %v, want the first node's zot %v", hosts, tc.mirror)
+			}
+			wantPending(t, map[string]bool{"node2.example.com": !tc.mirror})
+		})
+	}
+}
+
 // TestReconcileRecordsRebootPerNode: a proxy change requires a reboot of every node, which each node's reboot
 // clears for that node only.
 func TestReconcileRecordsRebootPerNode(t *testing.T) {

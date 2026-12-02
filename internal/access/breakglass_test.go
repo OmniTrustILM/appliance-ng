@@ -139,7 +139,7 @@ func certified(t *testing.T, notAfter time.Time) []byte {
 func TestBreakGlassTalosconfig(t *testing.T) {
 	notAfter := time.Now().Add(BreakGlassTalosconfigTTL).UTC().Truncate(time.Second)
 	node := &fakeNode{data: certified(t, notAfter)}
-	data, got, err := BreakGlassTalosconfig(context.Background(), node, "192.0.2.10")
+	data, got, err := BreakGlassTalosconfig(context.Background(), node, []string{"192.0.2.10"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestBreakGlassTalosconfig(t *testing.T) {
 	if endpoints := cfg.Contexts[cfg.Context].Endpoints; !slices.Equal(endpoints, []string{"192.0.2.10"}) {
 		t.Errorf("endpoints %v", endpoints)
 	}
-	if _, _, err := BreakGlassTalosconfig(context.Background(), &fakeNode{data: generated(t)}, "192.0.2.10"); err == nil {
+	if _, _, err := BreakGlassTalosconfig(context.Background(), &fakeNode{data: generated(t)}, []string{"192.0.2.10"}); err == nil {
 		t.Error("accepted a talosconfig without a certificate")
 	}
 }

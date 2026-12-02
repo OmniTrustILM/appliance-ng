@@ -82,7 +82,28 @@ func (s *Server) GetCertificate(ctx context.Context, _ GetCertificateRequestObje
 	if out.Certificate, err = s.certificateInUse(ctx, s.deps.Reader, a); err != nil {
 		return nil, err
 	}
+	if out.UncoveredClusterAddress, err = s.uncoveredClusterAddress(ctx, a); err != nil {
+		return nil, err
+	}
 	return GetCertificate200JSONResponse(out), nil
+}
+
+// uncoveredClusterAddress returns the first of the cluster address of a and its console address that the uploaded
+// certificate in use does not cover, nil when it covers both; the built-in and ACME certificates follow both.
+func (s *Server) uncoveredClusterAddress(ctx context.Context, a *v1alpha1.Appliance) (*string, error) {
+	address := a.Spec.Cluster.Address
+	if a.Spec.TLS.Source != v1alpha1.TLSSourceSecret || address.Host() == "" {
+		return nil, nil
+	}
+	hosts := []string{address.Host()}
+	if address.Console != "" {
+		hosts = append(hosts, address.Console)
+	}
+	inUse, err := s.systemSecret(ctx, a.Spec.TLS.SecretRef)
+	if err != nil || inUse == nil {
+		return nil, err
+	}
+	return optional(certs.UncoveredHost(inUse.Data[corev1.TLSCertKey], hosts)), nil
 }
 
 // certificateInUse describes the certificate the appliance serves, read with r: the built-in one, the issued ACME

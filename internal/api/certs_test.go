@@ -858,3 +858,53 @@ func TestACMEILMOptionsWithoutILMOrSetup(t *testing.T) {
 	setILMReady(t)
 	wantMessage(t, h.request(http.MethodGet, pathILMOptions, nil, s), http.StatusConflict, "ILM is not ready yet; try again shortly.")
 }
+
+func TestUploadedCertificateWarnsWithoutClusterAddress(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createCertificateAppliance(t)
+	ca := newTestCA(t)
+	certPEM, keyPEM := ca.leaf(t)
+	wantStatus(t, h.upload(http.MethodPut, pathCertificate, map[string][]byte{"certificate": certPEM, "key": keyPEM, "chain": ca.pem}, s), http.StatusAccepted)
+	if info := h.certificateInfo(s); info.UncoveredClusterAddress != nil {
+		t.Errorf("warning %q without a cluster address", *info.UncoveredClusterAddress)
+	}
+
+	setAddress := func(address v1alpha1.ClusterAddress) {
+		a := getAppliance(t)
+		a.Spec.Cluster.Address = address
+		if err := testClient.Update(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, address := range []v1alpha1.ClusterAddress{{Virtual: "192.0.2.100"}, {External: "cluster.example.com"}} {
+		setAddress(address)
+		if info := h.certificateInfo(s); info.UncoveredClusterAddress == nil || *info.UncoveredClusterAddress != address.Host() {
+			t.Errorf("%s: warning %v, want the uncovered cluster address", address.Host(), info.UncoveredClusterAddress)
+		}
+	}
+
+	// A certificate for the cluster address, as an IP address or a DNS name, is not warned about.
+	key := newECKey(t)
+	covering := ca.issue(t, key.Public(), []string{"appliance.example.com", "cluster.example.com"}, []net.IP{net.ParseIP("192.0.2.100")})
+	wantStatus(t, h.upload(http.MethodPut, pathCertificate, map[string][]byte{"certificate": covering, "key": pkcs8PEM(t, key), "chain": ca.pem}, s), http.StatusAccepted)
+	for _, address := range []v1alpha1.ClusterAddress{{Virtual: "192.0.2.100"}, {External: "cluster.example.com"}} {
+		setAddress(address)
+		if info := h.certificateInfo(s); info.UncoveredClusterAddress != nil {
+			t.Errorf("%s: warning %q for a covering certificate", address.Host(), *info.UncoveredClusterAddress)
+		}
+	}
+
+	// The console is served at its own address with the same certificate.
+	setAddress(v1alpha1.ClusterAddress{Virtual: "192.0.2.100", Console: "192.0.2.110"})
+	if info := h.certificateInfo(s); info.UncoveredClusterAddress == nil || *info.UncoveredClusterAddress != "192.0.2.110" {
+		t.Errorf("warning %v, want the uncovered console address", info.UncoveredClusterAddress)
+	}
+
+	// The built-in certificate follows the cluster address, so it is never warned about.
+	wantStatus(t, h.request(http.MethodPut, pathBuiltin, nil, s), http.StatusAccepted)
+	setAddress(v1alpha1.ClusterAddress{Virtual: "192.0.2.101"})
+	if info := h.certificateInfo(s); info.UncoveredClusterAddress != nil {
+		t.Errorf("warning %q for the built-in certificate", *info.UncoveredClusterAddress)
+	}
+}

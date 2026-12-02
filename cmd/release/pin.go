@@ -41,7 +41,7 @@ var runtimeDependencies = []string{"ghcr.io/cloudnative-pg/postgresql", "index.d
 var (
 	refField       = regexp.MustCompile(`ref: "([^"]+)"`)
 	ilmVersionLine = regexp.MustCompile(`^(\s*ilmVersion:\s*)\S+$`)
-	specVersion    = regexp.MustCompile(`^(\s*version:\s*)"[^"]*"$`)
+	specVersion    = regexp.MustCompile(`^(  version:\s*)"[^"]*"$`)
 )
 
 func pin(args []string) int {
@@ -74,7 +74,8 @@ type pinner struct {
 }
 
 // pin rewrites, under root, the ilm-operator add-on (its file, entry and download line), the platform add-on and
-// platform.ilmVersion, and the digest of each platform image the operator's bill of materials and manifest name.
+// platform.ilmVersion, and the digest of each platform image the operator's bill of materials and manifest name. For
+// the operator release.yaml already names, it keeps the add-on's file, source and download line.
 // It refuses to move either version backwards, the ILM version unless olderILM is set, and changes no file when a
 // check, a download or a write fails.
 func (p pinner) pin(ctx context.Context, root, operator, ilm string) error {
@@ -94,8 +95,8 @@ func (p pinner) pin(ctx context.Context, root, operator, ilm string) error {
 	if err := refuseDependencyChange(m, refs); err != nil {
 		return err
 	}
-	source := fmt.Sprintf(operatorManifestURL, operator)
-	manifest, err := p.download(ctx, source)
+	same := current.Version == "v"+operator
+	source, manifest, err := p.operatorManifest(ctx, root, current, operator, same)
 	if err != nil {
 		return err
 	}
@@ -115,16 +116,26 @@ func (p pinner) pin(ctx context.Context, root, operator, ilm string) error {
 		specVersion.MatchString, func(line string) string { return specVersion.ReplaceAllString(line, `${1}"`+ilm+`"`) }); err != nil {
 		return err
 	}
-	if files[downloadsFile], err = editLine(files[downloadsFile], "the "+release.OperatorAddon+" download",
-		func(line string) bool { return strings.HasPrefix(line, current.File+" ") },
-		func(string) string { return current.File + " " + source }); err != nil {
-		return err
+	if !same {
+		files[downloadsFile] = setDownload(files[downloadsFile], current.File, source)
 	}
 	if files[releaseFile], err = p.editRelease(ctx, files, ilm, "v"+operator, source, refs); err != nil {
 		return err
 	}
 
 	return writeAll(root, files)
+}
+
+// operatorManifest returns the source and the manifest of the operator release: the add-on file as it is when same,
+// for the operator release.yaml already names, which may be a build without a release to download.
+func (p pinner) operatorManifest(ctx context.Context, root string, current release.AddonFile, operator string, same bool) (string, []byte, error) {
+	if same {
+		manifest, err := os.ReadFile(filepath.Join(root, "addons", current.File))
+		return current.Source, manifest, err
+	}
+	source := fmt.Sprintf(operatorManifestURL, operator)
+	manifest, err := p.download(ctx, source)
+	return source, manifest, err
 }
 
 // checkVersions refuses to move the operator of m backwards, and its ILM version unless olderILM is set, and returns
@@ -332,6 +343,19 @@ func imageLine(repo string) func(string) bool {
 func setField(line, key, value string) string {
 	pattern := regexp.MustCompile(`(\b` + regexp.QuoteMeta(key) + `:\s*)"[^"]*"`)
 	return pattern.ReplaceAllString(line, "${1}"+strings.ReplaceAll(`"`+value+`"`, "$", "$$"))
+}
+
+// setDownload sets the download line of file in the downloads list data to url, adding it when an operator built
+// from a branch left none.
+func setDownload(data []byte, file, url string) []byte {
+	line := file + " " + url
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, file+" ") }); i >= 0 {
+		lines[i] = line
+	} else {
+		lines = append(lines, line)
+	}
+	return []byte(strings.Join(lines, "\n") + "\n")
 }
 
 // editLine replaces the one line of data that match selects with edit's result.

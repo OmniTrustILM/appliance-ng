@@ -4,23 +4,82 @@ apiVersion: otilm.com/v1alpha1
 kind: Platform
 metadata: { name: ilm, namespace: ilm }
 spec:
-  version: "2.20.0"
+  version: "2.21.0"
   common:
     hostName: ilm.appliance.internal
   core:
     clientCertHeader: X-Forwarded-Tls-Client-Cert
   database:
     mode: managed
-    managed: { instances: 1, version: "18", storage: { size: 8Gi } }
-    pgBouncer: { managed: true }
+    managed:
+      instances: 1
+      version: "18"
+      storage: { size: 8Gi }
+      # Placement from the first node on, so that growing changes only counts. Overrides are merged onto the whole
+      # rendered object, hence under spec.
+      overrides:
+        spec:
+          affinity:
+            enablePodAntiAffinity: true
+            podAntiAffinityType: required
+            topologyKey: kubernetes.io/hostname
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: Exists }]
+    # One pooler per voting node, replaced one at a time: a surge pod finds no free node.
+    pgBouncer:
+      managed: true
+      instances: 1
+      parameters: { server_login_retry: "1", server_connect_timeout: "3" }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: Exists }]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: { matchLabels: { cnpg.io/poolerName: ilm-db-pooler } }
+      strategy: { type: RollingUpdate, rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } }
+    socketTimeoutSeconds: 30
   messaging:
     mode: managed
     brokerType: rabbitmq
-    managed: { replicas: 1, version: "4.3.1", storage: { size: 2Gi } }
+    managed:
+      replicas: 1
+      version: "4.3.1"
+      storage: { size: 2Gi }
+      overrides:
+        spec:
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: Exists }]
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector: { matchLabels: { app.kubernetes.io/name: ilm-messaging } }
   keycloak:
     mode: managed
     realm: ilm
-    managed: { instances: 1 }
+    managed:
+      instances: 1
+      overrides:
+        spec:
+          scheduling:
+            affinity:
+              nodeAffinity:
+                requiredDuringSchedulingIgnoredDuringExecution:
+                  nodeSelectorTerms:
+                    - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: Exists }]
+              podAntiAffinity:
+                preferredDuringSchedulingIgnoredDuringExecution:
+                  - weight: 100
+                    podAffinityTerm:
+                      topologyKey: kubernetes.io/hostname
+                      labelSelector: { matchLabels: { app: keycloak, app.kubernetes.io/instance: ilm-keycloak } }
   registerAdmin:
     enabled: true
     username: admin

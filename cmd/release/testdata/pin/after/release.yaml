@@ -10,7 +10,7 @@ platform:
 addons:
   - { name: cert-manager, file: cert-manager.yaml, version: "v1.20.2", source: "https://github.com/cert-manager/cert-manager/releases/download/v1.20.2/cert-manager.yaml", sha256: "1ce11cae912adecc69e6bb623435fafc9ed21505f9efff98bd71d7b80f01db1f" }
   - { name: ilm-operator, file: ilm-operator.yaml, version: "v1.1.0", source: "https://github.com/OmniTrustILM/operator/releases/download/v1.1.0/ilm-operator.yaml", sha256: "c1973ac5643330d8397f9388f91005f59c0fd7aa937dee7ccebfed94966b67b2" }
-  - { name: platform, file: platform.yaml, version: "2.20.0", source: "local", sha256: "69cf68b3f7603eed2a526fb754a84597127434cc221bb8917297c5b9d61ec9b2" }
+  - { name: platform, file: platform.yaml, version: "2.20.0", source: "local", sha256: "e8864189db4fcc9f7e8ace24b93dc9dcbde858105334c41bce588b2ef7048c40" }
 images:
   # Comments and the order of the entries stay as they are.
   - { ref: "registry.k8s.io/pause:3.10.2", digest: "sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4", bundle: system }

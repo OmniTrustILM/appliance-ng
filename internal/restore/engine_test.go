@@ -463,7 +463,7 @@ func readyPlatform(t *testing.T, a *v1alpha1.Appliance) {
 	if spec.Spec.Platform == nil {
 		spec.Spec.Platform = &v1alpha1.PlatformSpec{}
 	}
-	p, _, err := platform.Render(spec, &release.Manifest{Platform: release.PlatformDefaults{ILMVersion: "2.20.0", HostName: newILMHost}}, platform.SecretNames{}, "")
+	p, _, err := platform.Render(spec, &release.Manifest{Platform: release.PlatformDefaults{ILMVersion: "2.20.0", HostName: newILMHost}}, platform.SecretNames{}, "", platform.Sizing{Database: 1, Messaging: 1, Keycloak: 1, Pooler: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

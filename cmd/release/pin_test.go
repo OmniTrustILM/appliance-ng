@@ -139,6 +139,87 @@ func TestPinRewritesOperatorAndImages(t *testing.T) {
 	}
 }
 
+// TestPinSameOperatorKeepsItsManifest: pinning another ILM version with the operator release.yaml already names
+// downloads nothing, so it works for an operator built from a branch, which has no release to download.
+func TestPinSameOperatorKeepsItsManifest(t *testing.T) {
+	refs, err := release.BOMImageRefs("2.19.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := upstream(t, "0.0.0", nil, append(refs, "hub.omnitrustregistry.com/ilm/operator:1.1.0"))
+	root := copyTree(t, "testdata/pin/after")
+	before := map[string][]byte{}
+	for _, file := range []string{"addons/ilm-operator.yaml", "addons/src/downloads.txt"} {
+		if before[file], err = os.ReadFile(filepath.Join(root, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := (pinner{transport: transport, olderILM: true}).pin(t.Context(), root, "1.1.0", "2.19.0"); err != nil {
+		t.Fatal(err)
+	}
+
+	for file, want := range before {
+		if got, err := os.ReadFile(filepath.Join(root, file)); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s changed (%v)", file, err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(root, "release.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := release.Parse(data, "release.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator, _ := m.Operator()
+	if m.Platform.ILMVersion != "2.19.0" || operator.Version != "v1.1.0" ||
+		operator.Source != "https://github.com/OmniTrustILM/operator/releases/download/v1.1.0/ilm-operator.yaml" {
+		t.Errorf("ILM %s, operator %+v; want ILM 2.19.0 with the operator as it was", m.Platform.ILMVersion, operator)
+	}
+}
+
+// TestPinAddsTheDownloadLine: a release after an operator built from a branch, which has no download line, gets one.
+func TestPinAddsTheDownloadLine(t *testing.T) {
+	manifest, err := os.ReadFile("testdata/pin/ilm-operator-v1.1.0.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := release.BOMImageRefs("2.20.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := upstream(t, "1.1.0", manifest, append(refs, "hub.omnitrustregistry.com/ilm/operator:1.1.0"))
+	root := copyTree(t, "testdata/pin/before")
+	downloads := filepath.Join(root, "addons/src/downloads.txt")
+	data, err := os.ReadFile(downloads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, line := range strings.SplitAfter(string(data), "\n") {
+		if !strings.HasPrefix(line, "ilm-operator.yaml ") {
+			kept = append(kept, line)
+		}
+	}
+	if err := os.WriteFile(downloads, []byte(strings.Join(kept, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := (pinner{transport: transport}).pin(t.Context(), root, "1.1.0", "2.20.0"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(downloads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ilm-operator.yaml https://github.com/OmniTrustILM/operator/releases/download/v1.1.0/ilm-operator.yaml\n"
+	if strings.Count(string(got), "ilm-operator.yaml ") != 1 || !strings.HasSuffix(string(got), want) {
+		t.Errorf("downloads.txt:\n%s\nwant the operator's download line added", got)
+	}
+}
+
 func TestPinRefusesDowngrade(t *testing.T) {
 	for _, tc := range []struct{ name, operator, ilm, want string }{
 		{"operator", "0.9.0", "2.20.0", "operator from v1.0.0 to 0.9.0"},

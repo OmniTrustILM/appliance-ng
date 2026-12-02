@@ -12,8 +12,23 @@ cgroup:
   autoMount:
     enabled: false
   hostRoot: /sys/fs/cgroup
+# L2 announcements of the cluster's virtual address; inert while no LoadBalancer IP pool exists. The client rate
+# leaves room for the announcement Leases' renewals.
 l2announcements:
   enabled: true
+  leaseDuration: 10s
+  leaseRenewDeadline: 5s
+  leaseRetryPeriod: 1s
+k8sClientRateLimit:
+  qps: 20
+  burst: 40
+# Client-go pings an idle HTTP/2 connection and drops it when unanswered, so that an agent holding a connection to a
+# lost node's API server (through KubePrism) moves on within the announcement lease.
+extraEnv:
+  - name: HTTP2_READ_IDLE_TIMEOUT_SECONDS
+    value: "5"
+  - name: HTTP2_PING_TIMEOUT_SECONDS
+    value: "3"
 externalIPs:
   enabled: true
 operator:

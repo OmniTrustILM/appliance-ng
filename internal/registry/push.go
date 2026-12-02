@@ -208,3 +208,27 @@ func (c *Client) imageRefs(im bundle.ImageRef) (name.Digest, name.Tag, error) {
 	}
 	return repo.Digest(digest.String()), t, nil
 }
+
+// HasImage reports whether the registry holds the tag of the image reference ref under its upstream name, as a pull
+// through the registry mirror asks for it.
+func (c *Client) HasImage(ctx context.Context, ref string) (bool, error) {
+	path, tag, err := splitRef(ref)
+	if err != nil {
+		return false, err
+	}
+	if tag == "" {
+		return false, fmt.Errorf("the image reference %q has no tag", ref)
+	}
+	repo, err := c.repository(path)
+	if err != nil {
+		return false, err
+	}
+	_, err = remote.Head(repo.Tag(tag), c.options(ctx)...)
+	switch {
+	case isNotFound(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("image %s: %w", ref, err)
+	}
+	return true, nil
+}

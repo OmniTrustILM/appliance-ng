@@ -5,6 +5,7 @@ import type { Status } from './useStatus';
 const areas = [
   { name: 'Setup', types: ['HandoverComplete'] },
   { name: 'Node', types: ['NodeConfigured'] },
+  { name: 'Cluster', types: ['ClusterHealthy'] },
   { name: 'Add-ons', types: ['AddonsReady'] },
   { name: 'Platform', types: ['PlatformReady', 'ConnectorsReady', 'ILMSettingsApplied', 'CBOMRepositoryApplied', 'AdminCertificateRegistered'] },
   { name: 'Certificate', types: ['CertificateReady'] },

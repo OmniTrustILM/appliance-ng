@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 
 	"filippo.io/age"
 	corev1 "k8s.io/api/core/v1"
@@ -87,4 +88,15 @@ func HandedOut(st *v1alpha1.RecoveryKitStatus, stored Stored) bool {
 // confirmed holding it.
 func Usable(st *v1alpha1.RecoveryKitStatus, stored Stored) bool {
 	return HandedOut(st, stored) && st.Confirmed
+}
+
+// ReissueRecommended tells whether the kit st records points elsewhere than server and talosEndpoints, the API server
+// and the voting nodes a kit issued now points at, as after the cluster address or the voting nodes changed. A kit
+// whose status records neither is not judged.
+func ReissueRecommended(st *v1alpha1.RecoveryKitStatus, server string, talosEndpoints []string) bool {
+	if st == nil || st.Server == "" {
+		return false
+	}
+	recorded, current := slices.Sorted(slices.Values(st.TalosEndpoints)), slices.Sorted(slices.Values(talosEndpoints))
+	return st.Server != server || !slices.Equal(recorded, current)
 }

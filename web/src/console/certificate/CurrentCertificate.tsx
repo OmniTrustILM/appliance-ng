@@ -20,6 +20,12 @@ export function CurrentCertificate({ info }: Readonly<{ info: CertificateInfo }>
   return (
     <>
       {notice && <Alert tone="warning">{notice}</Alert>}
+      {info.uncoveredClusterAddress && (
+        <Alert tone="warning">
+          The certificate does not cover {info.uncoveredClusterAddress}, the cluster or console address: clients that reach the
+          appliance by it see a name mismatch. Upload a certificate that covers the cluster and console addresses.
+        </Alert>
+      )}
       <dl className="m-0">
         <SummaryRow term="Source">{sources[info.source]}</SummaryRow>
         <SummaryRow term="Subject">{certificate.subject}</SummaryRow>

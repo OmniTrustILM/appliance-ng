@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -15,11 +16,9 @@ import (
 
 	"github.com/siderolabs/talos/pkg/machinery/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
-	"github.com/siderolabs/talos/pkg/machinery/config/encoder"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
 	"github.com/siderolabs/talos/pkg/machinery/config/machine"
-	"github.com/siderolabs/talos/pkg/machinery/config/validation"
 	"github.com/siderolabs/talos/pkg/machinery/constants"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
@@ -61,10 +60,21 @@ type Input struct {
 	DataDisk string
 	// Handover is the content of the hand-over file mounted into the firstboot service, if any.
 	Handover []byte
+	// Join is a cluster's configuration for the node, with the join request; when set, it is applied as it is and the
+	// other fields are unused.
+	Join []byte
 }
 
 // Proxy is the outbound HTTP proxy of the node and its services.
 type Proxy = nodeconfig.Proxy
+
+// apiServerPort is the port of the Kubernetes API server on every voting node and on the cluster address.
+const apiServerPort = "6443"
+
+// Endpoint returns the cluster endpoint at host, an address or a DNS name: the URL of the Kubernetes API server.
+func Endpoint(host string) string {
+	return "https://" + net.JoinHostPort(host, apiServerPort)
+}
 
 // metalMode is the validation mode of a bare-metal node that installs itself to disk.
 type metalMode struct{}
@@ -93,7 +103,8 @@ func Generate(in Input) ([]byte, error) {
 		return nil, fmt.Errorf("generate secrets: %w", err)
 	}
 
-	input, err := generate.NewInput(in.ClusterName, "https://"+addr.String()+":6443", kubernetesVersion,
+	// The service-account issuer is set from this endpoint and stays when the endpoint moves to the cluster address.
+	input, err := generate.NewInput(in.ClusterName, Endpoint(addr.String()), kubernetesVersion,
 		generate.WithSecretsBundle(bundle),
 		generate.WithAllowSchedulingOnControlPlanes(true),
 	)
@@ -106,7 +117,7 @@ func Generate(in Input) ([]byte, error) {
 		return nil, fmt.Errorf("generate configuration: %w", err)
 	}
 
-	patches, err := loadPatches(in)
+	patches, err := loadPatches(in, func(string) bool { return true })
 	if err != nil {
 		return nil, err
 	}
@@ -136,23 +147,20 @@ func Generate(in Input) ([]byte, error) {
 		return nil, fmt.Errorf("read patched configuration: %w", err)
 	}
 
-	if _, err := cfg.ValidateAsClient(metalMode{}, validation.WithStrict()); err != nil {
-		return nil, fmt.Errorf("validate configuration: %w", err)
-	}
-
-	out, err := cfg.EncodeBytes(encoder.WithComments(encoder.CommentsDisabled))
+	out, err := encodeValid(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("encode configuration: %w", err)
+		return nil, err
 	}
 
-	slog.Info("generated machine configuration", "endpoint", "https://"+addr.String()+":6443", "installer", in.InstallerImage)
+	slog.Info("generated machine configuration", "endpoint", Endpoint(addr.String()), "installer", in.InstallerImage)
 
 	return out, nil
 }
 
-// loadPatches renders the embedded patches in file name order and loads them as strategic merge patches.
-func loadPatches(in Input) ([]configpatcher.Patch, error) {
-	templates := patchTemplates.Templates()
+// loadPatches renders the embedded patches whose file name take accepts in file name order and loads them as
+// strategic merge patches.
+func loadPatches(in Input, take func(name string) bool) ([]configpatcher.Patch, error) {
+	templates := slices.DeleteFunc(patchTemplates.Templates(), func(t *template.Template) bool { return !take(t.Name()) })
 	slices.SortFunc(templates, func(a, b *template.Template) int { return strings.Compare(a.Name(), b.Name()) })
 
 	params := struct{ InstallerImage, DiskSelector, DataSelector string }{

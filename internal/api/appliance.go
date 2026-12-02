@@ -52,7 +52,7 @@ func (s *Server) GetAppliance(ctx context.Context, _ GetApplianceRequestObject) 
 func clusterSettings(c v1alpha1.ClusterSpec) ClusterSettings {
 	out := ClusterSettings{Nodes: make([]ClusterNode, len(c.Nodes))}
 	if c.Address.Virtual != "" || c.Address.External != "" {
-		out.Address = &ClusterAddress{Virtual: optional(c.Address.Virtual), External: optional(c.Address.External)}
+		out.Address = &ClusterAddress{Virtual: optional(c.Address.Virtual), Console: optional(c.Address.Console), External: optional(c.Address.External)}
 	}
 	for i, n := range c.Nodes {
 		out.Nodes[i] = ClusterNode{

@@ -184,13 +184,26 @@ const (
 	nodeStatusUpdateFrequencyKey = "nodeStatusUpdateFrequency"
 )
 
+// managerArgs are the controller manager's arguments on a voting node: the grace period and a leader election that
+// replaces a lost leader within about 8 s, renewing within its lease.
+var managerArgs = [][2]string{
+	{nodeMonitorGracePeriodArg, nodeMonitorGracePeriod},
+	{"leader-elect-lease-duration", "8s"},
+	{"leader-elect-renew-deadline", "6s"},
+	{"leader-elect-retry-period", "2s"},
+}
+
+// managerEnv gives the controller manager client-go's HTTP/2 health check, so that a connection held to a lost
+// node's API server, through KubePrism, is dropped after 5 s idle and a 3 s ping.
+var managerEnv = [][2]string{{"HTTP2_READ_IDLE_TIMEOUT_SECONDS", "5"}, {"HTTP2_PING_TIMEOUT_SECONDS", "3"}}
+
 // NodeDetectionKinds are the kinds of the documents that hold the node-loss detection timings.
 var NodeDetectionKinds = []string{k8s.KubeletConfig, k8s.KubeControllerManagerConfig}
 
 // NodeDetectionPatch returns the strategic merge patch that sets the node-loss detection timings in those documents
 // of docs that lack them: the kubelet's status update frequency on every node and, on a voting node, the controller
-// manager's grace period. It is nil when docs hold the timings or lack those documents; a patch never adds one, as
-// the documents name the images of their component.
+// manager's grace period, leader election and HTTP/2 health check. It is nil when docs hold the timings or lack those
+// documents; a patch never adds one, as the documents name the images of their component.
 func NodeDetectionPatch(docs []config.Document, voting bool) []byte {
 	var parts []string
 	for _, doc := range docs {
@@ -201,9 +214,8 @@ func NodeDetectionPatch(docs []config.Document, voting bool) []byte {
 					k8s.KubeletConfig, nodeStatusUpdateFrequencyKey, nodeStatusUpdateFrequency))
 			}
 		case *k8s.KubeControllerManagerConfigV1Alpha1:
-			if voting && !slices.Equal(d.PodArgs.ToMap()[nodeMonitorGracePeriodArg], []string{nodeMonitorGracePeriod}) {
-				parts = append(parts, fmt.Sprintf("apiVersion: v1alpha1\nkind: %s\nextraArgs:\n  %s: %s\n",
-					k8s.KubeControllerManagerConfig, nodeMonitorGracePeriodArg, nodeMonitorGracePeriod))
+			if voting && !managerTimed(d) {
+				parts = append(parts, managerPatch())
 			}
 		}
 	}
@@ -211,4 +223,34 @@ func NodeDetectionPatch(docs []config.Document, voting bool) []byte {
 		return nil
 	}
 	return []byte(strings.Join(parts, "---\n"))
+}
+
+// managerTimed reports whether d holds every argument and variable of managerArgs and managerEnv.
+func managerTimed(d *k8s.KubeControllerManagerConfigV1Alpha1) bool {
+	args := d.PodArgs.ToMap()
+	for _, a := range managerArgs {
+		if !slices.Equal(args[a[0]], []string{a[1]}) {
+			return false
+		}
+	}
+	for _, e := range managerEnv {
+		if d.PodEnv[e[0]] != e[1] {
+			return false
+		}
+	}
+	return true
+}
+
+// managerPatch is the controller manager document part of the patch.
+func managerPatch() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "apiVersion: v1alpha1\nkind: %s\nextraArgs:\n", k8s.KubeControllerManagerConfig)
+	for _, a := range managerArgs {
+		fmt.Fprintf(&b, "  %s: %s\n", a[0], a[1])
+	}
+	b.WriteString("env:\n")
+	for _, e := range managerEnv {
+		fmt.Fprintf(&b, "  %s: %q\n", e[0], e[1])
+	}
+	return b.String()
 }

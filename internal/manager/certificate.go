@@ -124,10 +124,41 @@ func (r *ApplianceReconciler) reconcileACME(ctx context.Context, a *v1alpha1.App
 }
 
 func (r *ApplianceReconciler) ensureCertificate(ctx context.Context, a *v1alpha1.Appliance, ip netip.Addr) (bool, error) {
-	if _, err := certs.EnsureBuiltin(ctx, r.Client, certs.Hosts(a), certs.Addresses(a, ip)); err != nil {
+	if _, err := certs.EnsureBuiltin(ctx, r.Client, builtinHosts(a), builtinAddresses(a, ip)); err != nil {
 		return false, err
 	}
 	return certs.Ready(ctx, r.Client)
+}
+
+// builtinHosts returns the host names the built-in certificate covers: those of certs.Hosts, every node's host
+// name and the cluster's external name, as the console and ILM are reached by any of them.
+func builtinHosts(a *v1alpha1.Appliance) []string {
+	hosts := certs.Hosts(a)
+	for _, n := range a.Spec.Cluster.Nodes {
+		hosts = append(hosts, n.HostName)
+	}
+	if name := a.Spec.Cluster.Address.External; name != "" {
+		hosts = append(hosts, name)
+	}
+	seen := map[string]bool{}
+	return slices.DeleteFunc(hosts, func(h string) bool {
+		dup := seen[h]
+		seen[h] = true
+		return dup
+	})
+}
+
+// builtinAddresses returns the addresses of certs.Addresses and the cluster's virtual and console addresses, in
+// ascending order.
+func builtinAddresses(a *v1alpha1.Appliance, ip netip.Addr) []netip.Addr {
+	addrs := certs.Addresses(a, ip)
+	for _, shared := range []string{a.Spec.Cluster.Address.Virtual, a.Spec.Cluster.Address.Console} {
+		if addr, ok := certs.ParseAddress(shared); ok && !slices.Contains(addrs, addr) {
+			addrs = append(addrs, addr)
+		}
+	}
+	slices.SortFunc(addrs, netip.Addr.Compare)
+	return addrs
 }
 
 // ensurePeerCertificates requests the peer certificate of every voting node that has a Kubernetes node and an

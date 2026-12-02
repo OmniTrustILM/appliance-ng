@@ -19,7 +19,9 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
+	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 )
 
 // Namespace holds the ServiceAccounts of the issued kubeconfigs and the record of the issued talosconfigs.
@@ -114,6 +116,16 @@ func (r KubeRequest) validate() error {
 		return &InvalidError{FieldName, "The name break-glass is reserved for the recovery kit."}
 	}
 	return nil
+}
+
+// Server returns the URL of the API server a kubeconfig of the appliance a points at: the cluster address once it
+// is in use, else nodeAddress.
+func Server(a *v1alpha1.Appliance, nodeAddress string) string {
+	host := a.Status.Cluster.AddressInUse()
+	if host == "" {
+		host = nodeAddress
+	}
+	return machineconfig.Endpoint(host)
 }
 
 // BreakGlass is the ServiceAccount of the recovery kit's kubeconfig. Issuing the kit again replaces it; it is not

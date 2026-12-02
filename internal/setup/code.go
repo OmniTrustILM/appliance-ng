@@ -94,6 +94,11 @@ func lockDuration(n int) time.Duration {
 	return min(lock, maxLock)
 }
 
+// SameCode reports whether two typed setup codes are the same code.
+func SameCode(a, b string) bool {
+	return normalise(a) != "" && normalise(a) == normalise(b)
+}
+
 // normalise upper-cases the ASCII letters of input and drops the separators people type. Other characters stay as
 // they are: Unicode case mapping would turn some of them into code letters.
 func normalise(input string) string {

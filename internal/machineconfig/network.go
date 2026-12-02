@@ -51,6 +51,11 @@ func nodePatches(in Input) ([]configpatcher.Patch, error) {
 	docs = appendProxyDoc(docs, in)
 	docs = appendHandoverDoc(docs, in)
 
+	return documentPatches(docs)
+}
+
+// documentPatches returns each of docs as a strategic merge patch.
+func documentPatches(docs []config.Document) ([]configpatcher.Patch, error) {
 	patches := make([]configpatcher.Patch, 0, len(docs))
 
 	for _, doc := range docs {

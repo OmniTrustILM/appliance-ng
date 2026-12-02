@@ -50,6 +50,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/addons"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -572,7 +573,7 @@ func (r *ApplianceReconciler) reconcilePlatform(ctx context.Context, a *v1alpha1
 	if err := ensureAdminPassword(ctx, r.Client); err != nil {
 		return false, "", err
 	}
-	p, connectors, err := platform.Render(a, r.Release, secrets, nodeIP)
+	p, connectors, err := platform.Render(a, r.Release, secrets, nodeIP, cluster.SizingOf(a))
 	if err != nil {
 		return false, "", fmt.Errorf("render the platform: %w", err)
 	}

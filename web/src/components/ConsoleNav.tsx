@@ -5,6 +5,7 @@ import { cx } from './cx';
 export const consoleLinks = [
   { to: '/', label: 'Dashboard' },
   { to: '/node', label: 'Node' },
+  { to: '/cluster', label: 'Cluster' },
   { to: '/certificate', label: 'Certificate' },
   { to: '/trust', label: 'Trusted CAs' },
   { to: '/registries', label: 'Registries' },

@@ -198,6 +198,12 @@ func (n *fakeNode) ExtensionConfigFile(_ context.Context, name, file string) ([]
 	}
 	return nil, nil
 }
+func (*fakeNode) Hardware(context.Context) (talos.Hardware, error) {
+	return talos.Hardware{}, errNotUsed
+}
+func (*fakeNode) DataVolume(context.Context) (uint64, uint64, error) {
+	return 0, 0, errNotUsed
+}
 func (*fakeNode) Versions(context.Context) (string, string, error) { return "", "", errNotUsed }
 func (*fakeNode) Reboot(context.Context) error                     { return errNotUsed }
 func (*fakeNode) Shutdown(context.Context) error                   { return errNotUsed }
@@ -1441,5 +1447,58 @@ func TestUnreadableJoinStateNeverBootstraps(t *testing.T) {
 				t.Errorf("log quotes the configuration:\n%s", h.log.String())
 			}
 		})
+	}
+}
+
+// TestWorkerFirstBootIdles: a joined worker has no etcd to bootstrap or wait for; first boot reports it joined and
+// stays idle, without the manager manifest or the Appliance.
+func TestWorkerFirstBootIdles(t *testing.T) {
+	node := joiningNode()
+	node.stage, node.joinRequest = talos.StageRunning, []byte(`{"version":1,"role":"worker"}`)
+	node.bootCheckErr = errors.New("etcd is not running on a worker")
+	cluster := newReadyCluster()
+	h := newHarness(node, cluster)
+	h.start(t)
+	h.waitState(t, StateJoined)
+	calls := node.snapshot().stageCalls
+	time.Sleep(50 * time.Millisecond)
+	h.stop(t)
+
+	s := node.snapshot()
+	if s.bootstrapCalls != 0 || s.kubeCalls != 0 || s.stageCalls != calls {
+		t.Errorf("Bootstrap %d, Kubeconfig %d, stage reads %d after %d; want an idle worker", s.bootstrapCalls, s.kubeCalls, s.stageCalls, calls)
+	}
+	if applied, created, _ := cluster.snapshot(); len(applied) != 0 || len(created) != 0 {
+		t.Errorf("applied %q and created %q on a worker", applied, created)
+	}
+}
+
+// TestJoinedNodeNeverAppliesTheManifest: a joined voting node leaves the manager to the cluster's DaemonSet even
+// when it cannot see one, and creates no Appliance; it reports the cluster's Appliance.
+func TestJoinedNodeNeverAppliesTheManifest(t *testing.T) {
+	node := joiningNode()
+	node.bootstrapped = true
+	cluster := newReadyCluster()
+	cluster.appliance = existingAppliance()
+	h := newHarness(node, cluster)
+	h.start(t)
+	h.waitState(t, StateReady)
+	h.stop(t)
+	if applied, created, _ := cluster.snapshot(); len(applied) != 0 || len(created) != 0 {
+		t.Errorf("applied %q and created %q on a joined node", applied, created)
+	}
+}
+
+// TestRunAppliesTheJoinConfiguration: a join request through the wizard applies the cluster's configuration as it is.
+func TestRunAppliesTheJoinConfiguration(t *testing.T) {
+	node := &fakeNode{stage: talos.StageMaintenance, addrs: [][]netip.Prefix{globalAddr}}
+	h := newHarness(node, nil)
+	h.wizard.in = machineconfig.Input{Join: []byte("cluster-config")}
+	h.start(t)
+	eventually(t, "apply", func() bool { return len(node.snapshot().applied) == 1 })
+	h.waitState(t, StateInstalling)
+	h.stop(t)
+	if s := node.snapshot(); string(s.applied[0]) != "cluster-config" || len(h.inputs) != 0 {
+		t.Errorf("applied %q after generating %d times, want the cluster's configuration", s.applied, len(h.inputs))
 	}
 }

@@ -37,6 +37,8 @@ tags:
     description: The installed ILM platform.
   - name: node
     description: The network settings of the node.
+  - name: cluster
+    description: The nodes of the cluster and the address it is reached at.
   - name: system
     description: Reboot and shutdown of the appliance.
   - name: trust
@@ -248,6 +250,53 @@ paths:
           description: The settings are being applied.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /setup/join/info:
+    get:
+      tags: [setup]
+      operationId: getSetupJoinInfo
+      summary: What a cluster needs to know of the node before it joins
+      description: >-
+        The appliance release the node runs and whether it runs from the ISO, its CPUs, memory and disks, the link
+        that holds its address and the network DHCP gave it. Nothing secret.
+      security:
+        - session: []
+      responses:
+        '200':
+          description: The node.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /setup/join:
+    post:
+      tags: [setup]
+      operationId: postSetupJoin
+      summary: Join a cluster with the machine configuration it sent
+      description: >-
+        Applies `config`, a cluster's machine configuration for this node, with the join request that keeps first
+        boot from bootstrapping the node, and closes wizard part 1. The setup code is checked again, with the same
+        lock-out. Refused with 409 once the node is configured.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetupJoin'
+      responses:
+        '202':
+          description: The configuration is being applied.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Locked'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
@@ -777,6 +826,199 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+  /cluster:
+    get:
+      tags: [cluster]
+      operationId: getCluster
+      summary: The nodes of the cluster, its address and the latest addition of nodes
+      description: >-
+        The cluster address, the node that holds a virtual one and its latest change; every node of the cluster, first
+        node first, with what the leading manager last observed of it; the nodes of the leading manager and of the
+        database primary; the latest addition of nodes; the ClusterHealthy condition; and whether the recovery kit
+        should be issued again because the cluster address or the voting nodes changed. Nothing secret.
+      security:
+        - session: []
+      parameters:
+        - name: X-Background-Refresh
+          in: header
+          required: false
+          description: 1 marks a read the console makes on its own, which does not keep the session from going idle.
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: The cluster.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /cluster/address:
+    get:
+      tags: [cluster]
+      operationId: getClusterAddress
+      summary: The cluster address and its latest change
+      responses:
+        '200':
+          description: The cluster address, the node that holds a virtual one and the latest change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterAddressState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags: [cluster]
+      operationId: putClusterAddress
+      summary: Set the address the cluster is reached at
+      description: |
+        Sets the cluster address to `virtual`, a free IPv4 address in the voting nodes' segment that Cilium announces,
+        with `console`, a second free address there for the console, or to `external`, a DNS name the administrator's
+        load balancer or DNS points at the nodes, optionally with `externalAddress`, the address the nodes resolve the
+        name to. In the background the manager announces a virtual address on ILM's and the API server's ports and
+        the console address on the console's port, waits until both answer, then makes the virtual address every
+        node's cluster endpoint and API server certificate name, which restarts the API servers, and waits until the
+        appliance is ready again; a change between the two kinds removes what the other needed. `addressChange` in
+        GET /cluster/address shows its progress. Kubeconfigs point at the address once the change is done. Refused
+        with 400 for a request with both or neither of `virtual` and `external`, a `virtual` without `console`, a
+        `console` with `external` or equal to `virtual`, or an invalid value, with field `virtual` or `console` code
+        `address_taken` for a node's own address and `not_in_segment` for one outside a voting node's segment; with
+        409 `not_bootstrapped` before setup is complete, `busy` while another long operation runs and
+        `address_changing` while a change runs and `joining` while nodes join.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterAddress'
+      responses:
+        '202':
+          description: The change is started.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /cluster/nodes/fingerprint:
+    post:
+      tags: [cluster]
+      operationId: postClusterNodesFingerprint
+      summary: Read the certificate fingerprint of a fresh appliance that is to join the cluster
+      description: >-
+        Connects to the first-boot service at `address` and returns the fingerprint of the certificate it presents,
+        for the administrator to compare with the one on its console before its setup code is sent. Sends no setup
+        code. Refused with 409 code `node_not_fresh` for a service that is not waiting in wizard part 1 and
+        `unreachable` when it does not answer.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeAddress'
+      responses:
+        '200':
+          description: The node answered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeFingerprint'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /cluster/nodes/probe:
+    post:
+      tags: [cluster]
+      operationId: postClusterNodesProbe
+      summary: Sign in at a fresh appliance that is to join the cluster
+      description: >-
+        Connects to the first-boot service at `address` over connections pinned to `fingerprint`, the one the
+        administrator confirmed, signs in with its setup code and returns what the node reports of itself. Refused
+        with 400 code `invalid_code` for a wrong setup code and `fingerprint_unconfirmed` without a fingerprint; with
+        409 `fingerprint_changed` when the node presents another certificate, `node_too_old` for an appliance that
+        cannot join a cluster, `node_not_fresh` for one that is not waiting in wizard part 1 (a node whose join was
+        undone is reset or reinstalled first), `node_busy` while its setup is open elsewhere and `unreachable` when it
+        does not answer.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeProbe'
+      responses:
+        '200':
+          description: The node answered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeProbeResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /cluster/nodes:
+    post:
+      tags: [cluster]
+      operationId: postClusterNodes
+      summary: Add nodes to the cluster
+      description: |
+        Adds `nodes`, probed before, one after the other in the background: each gets its machine configuration over
+        the TLS connection pinned to its confirmed `fingerprint`, installs, joins and is ready, then the next one
+        follows. A node joins as a voting node while the cluster has fewer than three, else as a worker; a cluster has
+        at most 7 nodes. `status.cluster.join` of the Appliance shows the progress. Refused with 400 for an invalid
+        node, with field `nodes` code `address_taken` for an address in use and `host_name_taken` for a host name
+        in use; with 409 `not_bootstrapped` before setup is complete, `busy` while another long operation runs,
+        `address_changing` while the cluster address changes, `no_cluster_address` before a cluster address is set,
+        `joining` while nodes join, `too_many_nodes`, `cluster_unhealthy` while a voting node or an etcd member is
+        not healthy, and, naming the node, `invalid_code`, `fingerprint_changed`, `node_too_old`, `node_not_fresh`,
+        `node_busy`, `unreachable` and `release_mismatch`, naming the release to boot, for a node of another release
+        that cannot install the cluster's.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodesAdd'
+      responses:
+        '202':
+          description: The nodes are joining.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /system/reboot:
     post:
       tags: [system]
@@ -2701,6 +2943,134 @@ components:
             type: string
         proxy:
           $ref: '#/components/schemas/Proxy'
+    SetupJoin:
+      type: object
+      required: [code, config]
+      properties:
+        code:
+          type: string
+          format: password
+          writeOnly: true
+        config:
+          type: string
+          format: password
+          writeOnly: true
+          description: The node's machine configuration as YAML; it carries the cluster's secrets.
+    JoinInfo:
+      type: object
+      required: [release, installed, cpus, memoryBytes, disks, network]
+      properties:
+        release:
+          type: string
+          description: The appliance release the node runs.
+        installed:
+          type: boolean
+          description: False while the node runs from the ISO and installs once configured.
+        cpus:
+          type: integer
+        memoryBytes:
+          type: integer
+          format: int64
+        disks:
+          type: array
+          items:
+            $ref: '#/components/schemas/JoinDisk'
+        link:
+          type: string
+          description: The link that holds the node's address.
+        network:
+          $ref: '#/components/schemas/DhcpSettings'
+    JoinDisk:
+      type: object
+      required: [devPath, sizeBytes, system, empty, data]
+      properties:
+        devPath:
+          type: string
+        id:
+          type: string
+          description: The serial, else the WWID, of the disk.
+        sizeBytes:
+          type: integer
+          format: int64
+        system:
+          type: boolean
+        empty:
+          type: boolean
+        data:
+          type: boolean
+          description: The disk takes the data volume.
+    NodeAddress:
+      type: object
+      required: [address]
+      properties:
+        address:
+          type: string
+          description: The setup address the new node's console shows.
+    NodeFingerprint:
+      type: object
+      required: [fingerprint]
+      properties:
+        fingerprint:
+          type: string
+          description: The SHA-256 fingerprint of the certificate the node presents, as its console shows it.
+    NodeProbe:
+      type: object
+      required: [address, code, fingerprint]
+      properties:
+        address:
+          type: string
+          description: The setup address the new node's console shows.
+        code:
+          type: string
+          format: password
+          writeOnly: true
+        fingerprint:
+          type: string
+          description: The fingerprint the administrator confirmed.
+    NodeProbeResult:
+      type: object
+      required: [fingerprint, info]
+      properties:
+        fingerprint:
+          type: string
+          description: The SHA-256 fingerprint of the certificate the node presents, as its console shows it.
+        info:
+          $ref: '#/components/schemas/JoinInfo'
+    NodesAdd:
+      type: object
+      required: [nodes]
+      properties:
+        nodes:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/NodeAdd'
+    NodeAdd:
+      type: object
+      required: [address, code, fingerprint, hostName]
+      properties:
+        address:
+          type: string
+          description: The setup address of the node.
+        code:
+          type: string
+          format: password
+          writeOnly: true
+        fingerprint:
+          type: string
+          description: The fingerprint the administrator confirmed.
+        hostName:
+          type: string
+        staticAddress:
+          type: string
+          description: The static node address in CIDR notation; empty keeps the address DHCP delivers.
+        gateway:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
     DhcpSettings:
       type: object
       properties:
@@ -2803,6 +3173,20 @@ components:
           description: >-
             The ILM administrator's certificate was renewed and ILM's administrator holds the new one, which has not
             been downloaded yet; the credential downloaded before no longer signs in.
+        cluster:
+          $ref: '#/components/schemas/StatusCluster'
+    StatusCluster:
+      type: object
+      description: How many of the cluster's nodes are ready, and how many of them are voting nodes.
+      required: [nodes, ready, voting]
+      properties:
+        nodes:
+          type: integer
+        ready:
+          type: integer
+        voting:
+          type: integer
+          description: With two voting nodes, losing either stops the cluster.
     DataVolume:
       type: object
       description: The size and free space of the data volume; absent while the manager cannot read it.
@@ -2948,9 +3332,167 @@ components:
         virtual:
           type: string
           description: A virtual IPv4 address the nodes share.
+        console:
+          type: string
+          description: The virtual IPv4 address of the console, which goes with `virtual`.
         external:
           type: string
           description: A DNS name that resolves to the nodes.
+        externalAddress:
+          type: string
+          description: The IPv4 address the nodes resolve the external name to; absent leaves the name to DNS.
+    ClusterAddressState:
+      type: object
+      properties:
+        address:
+          $ref: '#/components/schemas/ClusterAddress'
+        holder:
+          type: string
+          description: The host name of the node that announces the virtual address; absent while none does.
+        consoleHolder:
+          type: string
+          description: The host name of the node that announces the console address; absent while none does.
+        change:
+          $ref: '#/components/schemas/ClusterAddressChange'
+    ClusterAddressChange:
+      type: object
+      description: The latest change of the cluster address.
+      required: [address, step, startedAt]
+      properties:
+        address:
+          $ref: '#/components/schemas/ClusterAddress'
+        step:
+          type: string
+          enum: [announce, reachable, endpoint, ready, done]
+          description: The step that runs, or failed with `failure`.
+        failure:
+          type: string
+          enum: [addressUnreachable, noConsoleAddress, notReady, failed]
+          description: >-
+            Why the change stopped at its step: `addressUnreachable` when the virtual or the console address was not
+            announced or did not answer, `noConsoleAddress` when a virtual address has no console address, `notReady` when the appliance did not get ready again; absent while it runs and once done.
+        startedAt:
+          type: string
+          format: date-time
+        startedBy:
+          type: string
+    ClusterState:
+      type: object
+      required: [nodes]
+      properties:
+        address:
+          $ref: '#/components/schemas/ClusterAddress'
+        holder:
+          type: string
+          description: The host name of the node that announces the virtual address; absent while none does.
+        consoleHolder:
+          type: string
+          description: The host name of the node that announces the console address; absent while none does.
+        addressChange:
+          $ref: '#/components/schemas/ClusterAddressChange'
+        leader:
+          type: string
+          description: The host name of the node whose manager leads; absent while it is not known.
+        databasePrimary:
+          type: string
+          description: The host name of the node that runs the database primary; absent while it is not known.
+        nodes:
+          type: array
+          description: The nodes of the cluster, the first node first.
+          items:
+            $ref: '#/components/schemas/ClusterNodeState'
+        join:
+          $ref: '#/components/schemas/NodeJoin'
+        health:
+          $ref: '#/components/schemas/Condition'
+        release:
+          type: string
+          description: The appliance release the cluster runs, the one to boot a new node from.
+        kitReissueRecommended:
+          type: boolean
+          description: >-
+            The cluster address or the voting nodes changed since the latest recovery kit was issued; issue it again.
+            Absent while no kit was handed out or the targets cannot be read.
+    ClusterNodeState:
+      type: object
+      required: [hostName, role, ready, etcdHealthy, tags, copyBehind, configPending]
+      properties:
+        hostName:
+          type: string
+        role:
+          type: string
+          enum: [voting, worker]
+        address:
+          type: string
+          description: The node's IPv4 address.
+        ready:
+          type: boolean
+          description: The node's Kubernetes Ready condition.
+        etcdHealthy:
+          type: boolean
+          description: The node's etcd member is a healthy voter; always false for a worker.
+        talos:
+          type: string
+        kubernetes:
+          type: string
+        cpus:
+          type: integer
+        memoryBytes:
+          type: integer
+          format: int64
+        dataVolume:
+          $ref: '#/components/schemas/DataVolume'
+        tags:
+          type: array
+          items:
+            type: string
+        copyBehind:
+          type: boolean
+          description: The node lacks some of the leader's audit log, local backups or bundle files.
+        configPending:
+          type: boolean
+          description: The node does not run the cluster's configuration yet.
+    NodeJoin:
+      type: object
+      description: The latest addition of nodes; the nodes join one after the other.
+      required: [nodes, startedAt]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/JoiningNode'
+        startedAt:
+          type: string
+          format: date-time
+        startedBy:
+          type: string
+    JoiningNode:
+      type: object
+      required: [hostName, setupAddress]
+      properties:
+        hostName:
+          type: string
+        setupAddress:
+          type: string
+        address:
+          type: string
+          description: The static node address in CIDR notation; absent keeps the address DHCP delivers.
+        role:
+          type: string
+          enum: [voting, worker]
+          description: The role, set when the node's turn comes.
+        step:
+          type: string
+          enum: [configure, install, etcd, ready, copies, sizing, done]
+          description: The step that runs, or failed with `failure`; absent while the node waits for its turn.
+        failure:
+          type: string
+          description: >-
+            Why the node stopped at its step: `invalidCode`, `fingerprintChanged`, `nodeTooOld`, `nodeNotFresh`,
+            `nodeBusy`, `nodeUnreachable`, `releaseMismatch`, `interrupted` when its turn came after the leader
+            changed, `joinTimedOut` when it was undone, `joinStalledAfterPromotion` when its etcd member was promoted
+            but did not get healthy, `notReady`, `copiesBehind`, `platformNotSized` when the platform was not sized for
+            three voting nodes in time, or `failed`.
     ClusterNode:
       type: object
       required: [hostName, tags, maintenance]
@@ -3012,7 +3554,8 @@ components:
             backup-target-test, backup-host-key-scan, restore-upload, restore-fetch, restore-inspect, restore-start,
             restore-resume, restore-abandon, restore, update-check, update-upload, update-fetch, bundle-loaded,
             platform-update-start, platform-update, platform-rollback-start, system-update-start,
-            system-update]
+            system-update, cluster-address, cluster-node-fingerprint, cluster-node-probe, cluster-node-add,
+            node-join]
         result:
           type: string
           enum: [success, failure, denied]
@@ -3049,6 +3592,13 @@ components:
           $ref: '#/components/schemas/CertificateDetails'
         acme:
           $ref: '#/components/schemas/AcmeInfo'
+        uncoveredClusterAddress:
+          type: string
+          description: >-
+            The first of the cluster address, a virtual address or an external name, and the console address that the
+            uploaded certificate in use does not cover; clients that reach the cluster or the console by it see a name
+            mismatch. Absent when both are covered, when no cluster address is set and for the built-in and ACME
+            certificates.
     AcmeInfo:
       type: object
       description: The ACME settings, present when the source is `acme`. Never a secret value.
@@ -3391,6 +3941,11 @@ components:
           description: >-
             A random identifier of the latest kit, new with every issue, reissue and replace; absent while the latest
             kit was not handed out.
+        reissueRecommended:
+          type: boolean
+          description: >-
+            The cluster address or the voting nodes changed since the latest kit was issued, so its kubeconfig and
+            talosconfig point elsewhere; issue the kit again. Nothing is blocked meanwhile.
     RecoveryKitConfirm:
       type: object
       required: [issuance]

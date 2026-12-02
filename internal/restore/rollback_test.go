@@ -256,7 +256,7 @@ func operatorRuns(ctx context.Context) bool {
 }
 
 func createPlatform(ctx context.Context, a *v1alpha1.Appliance) {
-	p, _, err := platform.Render(a, &release.Manifest{Platform: release.PlatformDefaults{ILMVersion: "2.0.0", HostName: newILMHost}}, platform.SecretNames{}, "")
+	p, _, err := platform.Render(a, &release.Manifest{Platform: release.PlatformDefaults{ILMVersion: "2.0.0", HostName: newILMHost}}, platform.SecretNames{}, "", platform.Sizing{Database: 1, Messaging: 1, Keycloak: 1, Pooler: 1})
 	if err != nil {
 		return
 	}

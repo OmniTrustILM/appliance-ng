@@ -19,8 +19,8 @@ import (
 const caFileName = `attachment; filename="ilm-appliance-ca.pem"`
 
 // GetStatus returns the setup phase, the conditions, the versions, the node address, whether a reboot is required,
-// the backups and, when it can be read, when the certificate in use expires. The condition messages are fixed texts
-// the manager sets; they carry no error text and no secret.
+// how many nodes are ready and voting, the backups and, when it can be read, when the certificate in use expires. The
+// condition messages are fixed texts the manager sets; they carry no error text and no secret.
 func (s *Server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetStatusResponseObject, error) {
 	a, err := s.appliance(ctx)
 	if err != nil {
@@ -51,6 +51,7 @@ func (s *Server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 		out.DataVolume = &DataVolume{SizeBytes: v.SizeBytes, FreeBytes: v.FreeBytes, LowSpace: v.LowSpace}
 	}
 	out.AddonStep = addonStep(st.Conditions)
+	out.Cluster = statusCluster(a)
 	out.Backup = s.statusBackup(a)
 	// Without the kit the rest of the status still helps; the console reads an absent kit as unknown.
 	if out.RecoveryKit, err = s.recoveryKitInfo(ctx, st.RecoveryKit); err != nil {
@@ -80,6 +81,25 @@ func condition(c metav1.Condition) Condition {
 		Message:            optional(c.Message),
 		LastTransitionTime: &changed,
 	}
+}
+
+// statusCluster counts the nodes of a's spec, the voting ones and the ready ones.
+func statusCluster(a *v1alpha1.Appliance) *StatusCluster {
+	out := &StatusCluster{Nodes: len(a.Spec.Cluster.Nodes)}
+	for _, n := range a.Spec.Cluster.Nodes {
+		if n.Voting() {
+			out.Voting++
+		}
+	}
+	if a.Status.Cluster == nil {
+		return out
+	}
+	for _, n := range a.Status.Cluster.Nodes {
+		if n.Ready && a.Spec.NodeNamed(n.HostName) != nil {
+			out.Ready++
+		}
+	}
+	return out
 }
 
 // addonStep is the add-on step of the AddonsReady condition while it progresses; its message starts with the

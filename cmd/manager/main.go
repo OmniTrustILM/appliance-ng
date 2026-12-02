@@ -43,6 +43,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup/target"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/console"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
@@ -212,6 +213,10 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if err := setupNodeControllers(mgr, users, talosAccess, nodesAccess, reconciler, upstreams); err != nil {
 		return err
 	}
+	// The leader records the state of every node, read past the cache.
+	if err := mgr.Add(manager.OnLeader((&manager.ClusterObserver{Client: direct, Nodes: nodesAccess}).Run)); err != nil {
+		return fmt.Errorf("add the cluster status: %w", err)
+	}
 
 	kubeClient, clusterCA, err := clusterAccess(cfg)
 	if err != nil {
@@ -233,7 +238,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	}
 	s := services{
 		mgr: mgr, direct: direct, audit: auditLog, log: log, upstreams: upstreams, external: backup.ExternalDumpers(direct, cfg, postgres),
-		talos: talosAccess, console: consoleCheck(direct, cert, listen), replicas: copier,
+		talos: talosAccess, nodes: nodesAccess, console: consoleCheck(direct, cert, listen), replicas: copier,
 	}
 	ops, err := newOperations(s, rel, reconciler, data, updateRepository)
 	if err != nil {
@@ -267,6 +272,8 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		Finder:     ops.finder,
 		UpdatesDir: filepath.Join(data, updatesDir),
 		Platform:   ops.jobs,
+		Address:    ops.addresses,
+		Joins:      ops.joins,
 	})
 	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, peers); err != nil {
 		return err
@@ -372,8 +379,9 @@ type services struct {
 	// upstreams are the registries the registry mirror serves.
 	upstreams []string
 	external  func(v1alpha1.ExternalDatabase) backup.Dumper
-	// talos reaches the node's Talos API; console checks that the console answers.
+	// talos reaches the node's Talos API and nodes that of every node; console checks that the console answers.
 	talos   func(context.Context) (talos.Node, error)
+	nodes   func(context.Context) (talos.Cluster, error)
 	console func(context.Context) error
 	// replicas copies new backups and bundles to the other voting nodes.
 	replicas *replica.Copier
@@ -381,11 +389,13 @@ type services struct {
 
 // operations are the long operations, which share the backup runner's admission.
 type operations struct {
-	backups  *backup.Runner
-	restorer *restore.Engine
-	loader   *update.Loader
-	finder   *update.Finder
-	jobs     *update.Jobs
+	backups   *backup.Runner
+	restorer  *restore.Engine
+	loader    *update.Loader
+	finder    *update.Finder
+	jobs      *update.Jobs
+	addresses *cluster.Addresses
+	joins     *cluster.Joins
 }
 
 // newOperations returns the backup runner with its schedule, the restore engine, the bundle loader and finder of the
@@ -403,7 +413,50 @@ func newOperations(s services, rel *release.Manifest, reconciler *manager.Applia
 	if err != nil {
 		return operations{}, err
 	}
-	return operations{backups: backups, restorer: restorer, loader: loader, finder: finder, jobs: jobs}, nil
+	addresses, err := newAddresses(s, backups)
+	if err != nil {
+		return operations{}, err
+	}
+	joins, err := newJoins(s, backups, addresses)
+	if err != nil {
+		return operations{}, err
+	}
+	return operations{backups: backups, restorer: restorer, loader: loader, finder: finder, jobs: jobs, addresses: addresses, joins: joins}, nil
+}
+
+// newJoins returns the additions of nodes, which share the admission of backups, reach every node through the fenced
+// Talos API, look for the installer in the node's zot, copy files with the replicas and refresh the announcement of
+// addresses. Once the manager leads, they resume an addition a restart cut off.
+func newJoins(s services, backups *backup.Runner, addresses *cluster.Addresses) (*cluster.Joins, error) {
+	reader := s.mgr.GetAPIReader()
+	joins := cluster.NewJoins(cluster.JoinDeps{
+		Client: s.direct, Admission: backups, Nodes: s.nodes, Audit: s.audit, Log: s.log,
+		Installer: func(ctx context.Context, image string) (bool, error) {
+			zot, err := zotClient(ctx, reader)
+			if err != nil {
+				return false, err
+			}
+			return zot.HasImage(ctx, image)
+		},
+		Copies:    s.replicas.Sync,
+		Announce:  addresses.Reannounce,
+		Upstreams: s.upstreams,
+		Release:   version,
+	})
+	if err := s.mgr.Add(manager.OnLeader(joins.KeepResuming)); err != nil {
+		return nil, fmt.Errorf("add the additions of nodes: %w", err)
+	}
+	return joins, nil
+}
+
+// newAddresses returns the changes of the cluster address, which share the admission of backups. Once the manager
+// leads, they resume a change a restart cut off and report the node that holds a virtual address.
+func newAddresses(s services, backups *backup.Runner) (*cluster.Addresses, error) {
+	addresses := cluster.NewAddresses(cluster.AddressDeps{Client: s.direct, Admission: backups, Nodes: s.nodes, Log: s.log})
+	if err := s.mgr.Add(manager.OnLeader(addresses.KeepResuming)); err != nil {
+		return nil, fmt.Errorf("add the changes of the cluster address: %w", err)
+	}
+	return addresses, nil
 }
 
 // newJobs returns the update jobs, which share the admission of backups, fetch a bundle not loaded with loader, tag

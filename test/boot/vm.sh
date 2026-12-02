@@ -4,6 +4,8 @@
 #   vm.sh start <iso|disk> <arch> <dir>   start a VM with its state in <dir>
 #   vm.sh stop <dir>                      stop it
 #   vm.sh status <dir>                    print running or stopped
+#   vm.sh segment start <arch> <dir>      start the shared segment of a cluster test, its state in <dir>
+#   vm.sh segment stop <dir>              stop it
 #
 # iso:  boots out/<arch>/ilm-appliance-<version>-<arch>.iso with a blank disk; the disk comes first in the boot
 #       order, so an installed disk boots before the CD.
@@ -22,6 +24,15 @@
 # to the guest as an SMBIOS type 11 OEM string (no commas). Serial log: <dir>/serial.log.
 # EXTRA_DISK=<size> adds a second blank disk with serial ilm-data (created with the VM). It sits at a fixed PCI
 # address because a device in the automatic order would rename the NIC and lose its static address.
+#
+# Several VMs share one segment, like appliances on one LAN: test/boot/segdhcp is the switch at 127.0.0.1 UDP port
+# 17700+PORT_OFFSET, with a DHCP server that leases <net>.1n to VM n (SEGMENT_NET, default 10.0.1), and a gateway
+# QEMU without a guest is the segment's router <net>.1 and DNS server <net>.3 (a user network, no route out). The
+# gateway forwards host ports, bound to 127.0.0.1 and with the offset PORT_OFFSET+10n for VM n and PORT_OFFSET for the
+# shared address <net>.100: 18443->8443, 18444->8444, 10443->443, 15000->50000, 16443->6443; the shared 18443 goes to
+# the console address <net>.101 instead. A VM started with
+# SEGMENT=<n> (1..3) has the segment's NIC (enp0s17, MAC 52:54:00:77:00:1n) instead of a user network of its own, so it
+# has none of the forwards above and no HOST_ALIAS. Segment log: <dir>/segdhcp.log.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -29,7 +40,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 log() { echo "[vm] $*" >&2; }
 die() { log "error: $*"; exit 1; }
 
-usage() { sed -n '2,6p' "$0" >&2; exit 2; }
+usage() { sed -n '2,8p' "$0" >&2; exit 2; }
 
 first_file() { # first_file <path>...: prints the first path that exists
   local f
@@ -113,13 +124,21 @@ start() {
   fi
   [[ -f "$dir/vars.fd" ]] || cp "$VARS" "$dir/vars.fd"
 
-  local o="${PORT_OFFSET:-0}"
-  local fwd="hostfwd=tcp:127.0.0.1:$((18443 + o))-:8443,hostfwd=tcp:127.0.0.1:$((18444 + o))-:8444"
-  fwd+=",hostfwd=tcp:127.0.0.1:$((10443 + o))-:443,hostfwd=tcp:127.0.0.1:$((15000 + o))-:50000"
-  fwd+=",hostfwd=tcp:127.0.0.1:$((16443 + o))-:6443"
-  if [[ -n "${HOST_ALIAS:-}" ]]; then
-    local sftp=$((2222 + o)) s3=$((9000 + o))
-    fwd+=",guestfwd=tcp:$HOST_ALIAS:$sftp-cmd:nc 127.0.0.1 $sftp,guestfwd=tcp:$HOST_ALIAS:$s3-cmd:nc 127.0.0.1 $s3"
+  local o="${PORT_OFFSET:-0}" nic
+  if [[ -n "${SEGMENT:-}" ]]; then
+    [[ "$SEGMENT" =~ ^[1-3]$ ]] || die "SEGMENT is 1, 2 or 3"
+    local port=$((17700 + o))
+    nic=(-netdev "dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port=$((port + 10 + SEGMENT)),remote.type=inet,remote.host=127.0.0.1,remote.port=$port"
+         -device "virtio-net-pci,netdev=n0,mac=52:54:00:77:00:1$SEGMENT,addr=0x11")
+  else
+    local fwd="hostfwd=tcp:127.0.0.1:$((18443 + o))-:8443,hostfwd=tcp:127.0.0.1:$((18444 + o))-:8444"
+    fwd+=",hostfwd=tcp:127.0.0.1:$((10443 + o))-:443,hostfwd=tcp:127.0.0.1:$((15000 + o))-:50000"
+    fwd+=",hostfwd=tcp:127.0.0.1:$((16443 + o))-:6443"
+    if [[ -n "${HOST_ALIAS:-}" ]]; then
+      local sftp=$((2222 + o)) s3=$((9000 + o))
+      fwd+=",guestfwd=tcp:$HOST_ALIAS:$sftp-cmd:nc 127.0.0.1 $sftp,guestfwd=tcp:$HOST_ALIAS:$s3-cmd:nc 127.0.0.1 $s3"
+    fi
+    nic=(-netdev "user,id=n0,restrict=on,$fwd" -device "virtio-net-pci,netdev=n0")
   fi
   local smbios=()
   if [[ -n "${SMBIOS_OEM:-}" ]]; then smbios=(-smbios "type=11,value=$SMBIOS_OEM"); fi
@@ -128,7 +147,7 @@ start() {
     -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
     -drive "if=pflash,format=raw,file=$dir/vars.fd" \
     "${drives[@]}" \
-    -netdev "user,id=n0,restrict=on,$fwd" -device virtio-net-pci,netdev=n0 \
+    "${nic[@]}" \
     -device virtio-rng-pci \
     "${smbios[@]}" \
     -display none \
@@ -150,7 +169,55 @@ stop() {
   log "stopped pid $pid"
 }
 
+pid_running() { # pid_running <pid file> <pattern>: true only if the pid file names a live process matching pattern
+  local pidfile="$1" pattern="$2" pid
+  pid="$(cat "$pidfile" 2>/dev/null)" || return 1
+  ps -p "$pid" -o command= 2>/dev/null | grep -qF -- "$pattern"
+}
+
+segment_start() {
+  local arch="$1" dir="$2" net="${SEGMENT_NET:-10.0.1}" o="${PORT_OFFSET:-0}" fwd="" n off addr console
+  firmware "$arch"
+  mkdir -p "$dir"
+  dir="$(cd "$dir" && pwd)"
+  pid_running "$dir/segdhcp.pid" "$dir/segdhcp" && die "a segment is already running in $dir"
+  (cd "$REPO" && go build -o "$dir/segdhcp" ./test/boot/segdhcp) || die "could not build test/boot/segdhcp"
+  "$dir/segdhcp" -port $((17700 + o)) -net "$net" >>"$dir/segdhcp.log" 2>&1 &
+  echo $! >"$dir/segdhcp.pid"
+  for n in 0 1 2 3; do
+    off=$((o + 10 * n)) addr="$net.1$n" console="$net.1$n"
+    if [[ $n == 0 ]]; then addr="$net.100" console="$net.101"; fi
+    fwd+=",hostfwd=tcp:127.0.0.1:$((18443 + off))-$console:8443,hostfwd=tcp:127.0.0.1:$((18444 + off))-$addr:8444"
+    fwd+=",hostfwd=tcp:127.0.0.1:$((10443 + off))-$addr:443,hostfwd=tcp:127.0.0.1:$((15000 + off))-$addr:50000"
+    fwd+=",hostfwd=tcp:127.0.0.1:$((16443 + off))-$addr:6443"
+  done
+  # The gateway's own DHCP server is never heard: segdhcp drops its answers.
+  "$QEMU" -name appliance-gateway -machine none -nodefaults -display none \
+    -netdev "user,id=u,net=$net.0/24,host=$net.1,dns=$net.3,dhcpstart=$net.200,restrict=on$fwd" \
+    -netdev hubport,id=h0,hubid=0,netdev=u \
+    -netdev "dgram,id=d,local.type=inet,local.host=127.0.0.1,local.port=$((17710 + o)),remote.type=inet,remote.host=127.0.0.1,remote.port=$((17700 + o))" \
+    -netdev hubport,id=h1,hubid=0,netdev=d \
+    -pidfile "$dir/gateway.pid" -daemonize 2>&1 | { grep -v "hub 0 with no nics" || true; } >&2
+  log "started the segment $net.0/24 in $dir (switch pid $(cat "$dir/segdhcp.pid"), gateway pid $(cat "$dir/gateway.pid"))"
+}
+
+segment_stop() {
+  local given="$1" dir name
+  dir="$(cd "$given" 2>/dev/null && pwd)" || { log "no segment in $given"; return 0; }
+  for name in gateway segdhcp; do
+    if pid_running "$dir/$name.pid" "$dir/"; then kill "$(cat "$dir/$name.pid")"; fi
+    rm -f "$dir/$name.pid"
+  done
+  log "stopped the segment in $dir"
+}
+
 case "${1:-}" in
+  segment)
+    case "${2:-}" in
+      start) [[ $# -eq 4 ]] || usage; segment_start "$3" "$4" ;;
+      stop) [[ $# -eq 3 ]] || usage; segment_stop "$3" ;;
+      *) usage ;;
+    esac ;;
   start) [[ $# -eq 4 ]] || usage; start "$2" "$3" "$4" ;;
   stop) [[ $# -eq 2 ]] || usage; stop "$2" ;;
   status) [[ $# -eq 2 ]] || usage; if running "$2"; then echo running; else echo stopped; fi ;;

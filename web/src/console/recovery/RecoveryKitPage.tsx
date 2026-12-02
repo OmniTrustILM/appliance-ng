@@ -52,6 +52,14 @@ function KitState({ kit, downloaded, onConfirmed }: Readonly<{ kit: Kit; downloa
         </p>
       )}
       {kit.recipient && <p className="mt-1 break-all font-mono text-[13px] text-content-muted">Backup key {kit.recipient}</p>}
+      {kit.reissueRecommended && (
+        <div className="mt-4">
+          <Alert tone="warning">
+            The cluster address or the voting nodes changed since this kit was issued, so its break-glass access points elsewhere. Issue
+            the kit again below.
+          </Alert>
+        </div>
+      )}
       <div className="mt-4">
         {error && <Alert tone="error">{error}</Alert>}
         {confirmed ? (

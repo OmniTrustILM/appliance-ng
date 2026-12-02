@@ -105,16 +105,29 @@ rules:
   - apiGroups: [traefik.io]
     resources: [middlewares, tlsoptions, ingressroutes]
     verbs: [get, list, watch, create, update, patch]
-  # Draining a node cordons it and evicts its pods.
+  # Draining a node cordons it and evicts its pods; a join that is undone deletes the node.
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [get, list, watch, patch]
+    verbs: [get, list, watch, patch, delete]
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
   - apiGroups: ["", events.k8s.io]
     resources: [events]
     verbs: [get, list, watch, create, patch]
+  # The cluster's virtual address: Cilium's IP pool and announcement policy and the Services that share the address,
+  # which a change to an external name deletes.
+  - apiGroups: [cilium.io]
+    resources: [ciliumloadbalancerippools, ciliuml2announcementpolicies]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [cilium.io]
+    resources: [ciliumloadbalancerippools, ciliuml2announcementpolicies]
+    resourceNames: [appliance-cluster-address]
+    verbs: [delete]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [appliance-cluster-address]
+    verbs: [delete]
   # Revoking a kubeconfig the console issued deletes its binding.
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterrolebindings]
@@ -190,7 +203,7 @@ rules:
     verbs: [get, list, watch, create, update, delete]
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, create, delete, deletecollection]
+    verbs: [get, list, create, delete, deletecollection]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [get, list, create, delete]
@@ -213,7 +226,9 @@ subjects:
     namespace: appliance-system
 ---
 # A system update moves the control plane to a new Kubernetes version one component after the other and waits for each
-# static pod to run ready at its new image. Applying the manager's own manifest needs nothing beyond the ClusterRole.
+# static pod to run ready at its new image; a change of the cluster address waits the same way for each API server.
+# Applying the manager's own manifest needs nothing beyond the ClusterRole. The node that announces the cluster's
+# virtual address holds Cilium's announcement Lease of the API servers' Service.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -223,6 +238,12 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames:
+      - cilium-l2announce-kube-system-appliance-cluster-address
+      - cilium-l2announce-appliance-system-appliance-cluster-address
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

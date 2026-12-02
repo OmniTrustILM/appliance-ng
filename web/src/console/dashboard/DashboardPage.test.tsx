@@ -209,6 +209,31 @@ describe('DashboardPage', () => {
     expect(screen.getByRole('link', { name: 'Open the recovery kit page' })).toHaveAttribute('href', '/recovery-kit');
   });
 
+  it('asks for the recovery kit again once the cluster address or the voting nodes changed', async () => {
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, recoveryKit: { issued: true, confirmed: true, reissueRecommended: true } }] });
+    renderPage();
+    expect(await screen.findByText(/cluster address or the voting nodes changed since the recovery kit was issued/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the recovery kit page' })).toHaveAttribute('href', '/recovery-kit');
+  });
+
+  it('sums up the cluster: nodes ready of all, and its warnings', async () => {
+    const conditions = [{ type: 'ClusterHealthy', status: 'False', reason: 'nodeDown', message: 'not ready: ilm3.example.com' }];
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, conditions, cluster: { nodes: 3, ready: 2, voting: 2 } }] });
+    renderPage();
+    const line = await screen.findByText(/2 of 3 nodes ready/i);
+    expect(line).toHaveTextContent(/not healthy/i);
+    expect(within(line).getByRole('link', { name: /open the cluster page/i })).toHaveAttribute('href', '/cluster');
+    expect(screen.getByText(/the cluster has two voting nodes/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Cluster' })).toBeInTheDocument();
+  });
+
+  it('does not warn about the cluster with one node', async () => {
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, cluster: { nodes: 1, ready: 1, voting: 1 } }] });
+    renderPage();
+    expect(await screen.findByText(/1 of 1 node ready/i)).not.toHaveTextContent(/not healthy/i);
+    expect(screen.queryByText(/two voting nodes/i)).not.toBeInTheDocument();
+  });
+
   it('judges the expiry dates again on each refresh while the dashboard stays open', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const day = 24 * 60 * 60 * 1000;

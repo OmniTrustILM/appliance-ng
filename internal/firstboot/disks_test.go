@@ -12,49 +12,6 @@ import (
 
 const gb = 1000 * 1000 * 1000
 
-func TestChooseDataDisk(t *testing.T) {
-	system := talos.Disk{ID: "sys", DevPath: "/dev/vda", SizeBytes: 50 * gb, System: true}
-	small := talos.Disk{ID: "small", DevPath: "/dev/vdb", SizeBytes: 19 * gb, Empty: true}
-	exact := talos.Disk{ID: "exact", DevPath: "/dev/vdc", SizeBytes: 20 * gb, Empty: true}
-	large := talos.Disk{ID: "large", DevPath: "/dev/vdd", SizeBytes: 100 * gb, Empty: true}
-	used := talos.Disk{ID: "used", DevPath: "/dev/vde", SizeBytes: 500 * gb}
-	noID := talos.Disk{DevPath: "/dev/vdf", SizeBytes: 500 * gb, Empty: true}
-	emptySystem := talos.Disk{ID: "sys2", DevPath: "/dev/vdg", SizeBytes: 500 * gb, System: true, Empty: true}
-
-	usb := talos.Disk{ID: "usb", DevPath: "/dev/sdb", SizeBytes: 500 * gb, Empty: true, USB: true}
-	shared := talos.Disk{ID: "same", DevPath: "/dev/vdh", SizeBytes: 500 * gb, Empty: true, SharedID: true}
-	// Before the install, the disk the installer will take is marked System and is as empty as the others.
-	installTarget := talos.Disk{ID: "target", DevPath: "/dev/vda", SizeBytes: 500 * gb, System: true, Empty: true, Probed: true}
-
-	tests := []struct {
-		name  string
-		disks []talos.Disk
-		want  string
-	}{
-		{"none", nil, ""},
-		{"system only", []talos.Disk{system}, ""},
-		{"one small", []talos.Disk{system, small}, ""},
-		{"exactly the minimum", []talos.Disk{system, exact}, "exact"},
-		{"two empty, the largest", []talos.Disk{system, exact, large}, "large"},
-		{"in use", []talos.Disk{system, used}, ""},
-		{"usb", []talos.Disk{system, usb}, ""},
-		{"without an ID", []talos.Disk{system, noID}, ""},
-		{"system disk is never chosen", []talos.Disk{emptySystem}, ""},
-		{"largest eligible", []talos.Disk{system, noID, used, small, exact}, "exact"},
-		{"ID shared with another disk", []talos.Disk{system, shared, exact}, "exact"},
-		{"never the install target", []talos.Disk{installTarget, large}, "large"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, ok := chooseDataDisk(tt.disks)
-			if ok != (tt.want != "") || got.ID != tt.want {
-				t.Errorf("got %q, %v; want %q", got.ID, ok, tt.want)
-			}
-		})
-	}
-}
-
 func TestRunListsDisksWithTheInstallSelector(t *testing.T) {
 	node := &fakeNode{stage: talos.StageMaintenance, addrs: [][]netip.Prefix{globalAddr}}
 	h := newHarness(node, nil)

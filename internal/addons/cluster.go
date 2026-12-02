@@ -1,6 +1,7 @@
 package addons
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -35,15 +36,16 @@ var singleReplica = []struct{ namespace, name string }{
 }
 
 // ClusterPatches returns the patches that place the add-ons on the voting nodes at voting: the single-replica add-ons
-// leave a lost node early, the CloudNativePG operator runs on two voting nodes, or the one there is, zot's certificate
-// covers each voting node's address and CoreDNS is spread over them again when their number changes.
+// leave a lost node early, the CloudNativePG operator runs on two voting nodes, or the one there is, and drops a
+// connection to a lost API server early, zot's certificate covers each voting node's address and CoreDNS is spread
+// over them again when their number changes.
 func ClusterPatches(voting []netip.Addr) []Patch {
 	patches := make([]Patch, 0, len(singleReplica)+3)
 	for _, d := range singleReplica {
 		patches = append(patches, Patch{Kind: "Deployment", Namespace: d.namespace, Name: d.name, Apply: tolerateUnreachable})
 	}
 	return append(patches,
-		Patch{Kind: "Deployment", Namespace: "cnpg-system", Name: "cnpg-controller-manager", Apply: onVotingNodes(min(2, max(1, len(voting))))},
+		Patch{Kind: "Deployment", Namespace: "cnpg-system", Name: "cnpg-controller-manager", Apply: cnpgOperator(min(2, max(1, len(voting))))},
 		Patch{Kind: "Certificate", Namespace: "appliance-system", Name: "zot-tls", Apply: zotAddresses(voting)},
 		Patch{Kind: "Deployment", Namespace: "kube-system", Name: "coredns", Apply: votingCount(len(voting))},
 	)
@@ -63,11 +65,45 @@ func tolerateUnreachable(obj map[string]any) error {
 	return unstructured.SetNestedSlice(obj, tolerations, "spec", "template", "spec", "tolerations")
 }
 
-// onVotingNodes returns the patch that runs a Deployment with replicas replicas, each on another voting node. Only the
-// replicas of one revision repel each other, and a rollout replaces one replica at a time without a surge, so that it
-// never waits for a node.
-func onVotingNodes(replicas int) func(obj map[string]any) error {
-	return func(obj map[string]any) error { return spreadOverVotingNodes(obj, replicas) }
+// http2Timeouts make client-go check an idle HTTP/2 connection to the API server after 10 s and drop it when its ping
+// is not answered in 5 s, instead of 30 s and 15 s: a connection to a lost node's API server is not cut otherwise.
+func http2Timeouts() []any {
+	return []any{
+		map[string]any{"name": "HTTP2_READ_IDLE_TIMEOUT_SECONDS", "value": "10"},
+		map[string]any{"name": "HTTP2_PING_TIMEOUT_SECONDS", "value": "5"},
+	}
+}
+
+// cnpgOperator returns the patch that runs the CloudNativePG operator with replicas replicas, each on another voting
+// node, with the http2Timeouts. Only the replicas of one revision repel each other, and a rollout replaces one
+// replica at a time without a surge, so that it never waits for a node.
+func cnpgOperator(replicas int) func(obj map[string]any) error {
+	return func(obj map[string]any) error {
+		if err := spreadOverVotingNodes(obj, replicas); err != nil {
+			return err
+		}
+		return addEnv(obj, http2Timeouts())
+	}
+}
+
+// addEnv adds env to each container of the Deployment obj.
+func addEnv(obj map[string]any, env []any) error {
+	containers, _, err := unstructured.NestedSlice(obj, "spec", "template", "spec", "containers")
+	if err != nil {
+		return err
+	}
+	for i, c := range containers {
+		container, ok := c.(map[string]any)
+		if !ok {
+			return fmt.Errorf("container %d is not an object", i)
+		}
+		vars, _, err := unstructured.NestedSlice(container, "env")
+		if err != nil {
+			return err
+		}
+		container["env"] = append(vars, env...)
+	}
+	return unstructured.SetNestedSlice(obj, containers, "spec", "template", "spec", "containers")
 }
 
 // spreadOverVotingNodes runs the Deployment obj with replicas replicas, each on another voting node.
