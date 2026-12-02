@@ -18,7 +18,8 @@ const ReasonPlatformNotSized = "platformNotSized"
 const SizingTimeout = 30 * time.Minute
 
 // Sizing is the platform sizing of a cluster with voting voting nodes: from three on, the high-availability profile,
-// three copies of PostgreSQL, RabbitMQ and the pooler and two of Keycloak; below, a single copy of each.
+// three copies of PostgreSQL, RabbitMQ and the pooler and two of Keycloak, PostgreSQL committing synchronously to one
+// standby; below, a single copy of each.
 func Sizing(voting int) platform.Sizing {
 	if voting < votingNodes {
 		return platform.Sizing{Database: 1, Messaging: 1, Keycloak: 1, Pooler: 1}

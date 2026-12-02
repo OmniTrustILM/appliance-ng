@@ -911,6 +911,26 @@ func TestRenderSizing(t *testing.T) {
 	}
 }
 
+// TestSynchronousReplication: with three voting nodes a commit waits for one of the two standbys, so a lost primary
+// loses no acknowledged write; one node runs without standbys and stays asynchronous.
+func TestSynchronousReplication(t *testing.T) {
+	three, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, Sizing{HighAvailability: true, Database: 3, Messaging: 3, Keycloak: 2, Pooler: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"method": "any", "number": float64(1), "dataDurability": "preferred"}
+	if got := field(overrides(t, three.Spec.Database.Managed.Overrides), "spec", "postgresql", "synchronous"); !reflect.DeepEqual(got, want) {
+		t.Errorf("three voting nodes: synchronous %v, want %v", got, want)
+	}
+	one, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := field(overrides(t, one.Spec.Database.Managed.Overrides), "spec", "postgresql"); got != nil {
+		t.Errorf("one node: postgresql %v, want none", got)
+	}
+}
+
 func TestApplied(t *testing.T) {
 	three := Sizing{HighAvailability: true, Database: 3, Messaging: 3, Keycloak: 2, Pooler: 3}
 	sized := func(s Sizing, mutate func(p *otilm.Platform)) *otilm.Platform {

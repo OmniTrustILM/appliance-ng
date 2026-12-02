@@ -359,6 +359,7 @@ type Sizing struct {
 func size(spec *otilm.PlatformSpec, s Sizing) {
 	if s.HighAvailability {
 		spec.HighAvailability = &otilm.HighAvailabilitySpec{Enabled: true}
+		spec.Database.Managed.Overrides = databaseOverrides(true)
 	}
 	spec.Database.Managed.Instances = s.Database
 	spec.Messaging.Managed.Replicas = s.Messaging
@@ -392,14 +393,23 @@ const (
 // node, one per node, required for PostgreSQL and RabbitMQ and preferred for Keycloak. The operator merges overrides
 // onto the whole rendered object, so they sit under spec.
 
-// databasePlacement is the placement of the CloudNativePG Cluster.
-func databasePlacement() *runtime.RawExtension {
-	return specOverrides(map[string]any{"affinity": map[string]any{
+// databaseOverrides is the placement of the CloudNativePG Cluster and, when synchronous, quorum synchronous
+// replication: a commit waits for one of the standbys, so the standby promoted after a lost primary holds every
+// acknowledged write. Preferred durability lets the primary commit alone while no standby streams, as while new
+// copies catch up or a second node is down, instead of blocking writes.
+func databaseOverrides(synchronous bool) *runtime.RawExtension {
+	spec := map[string]any{"affinity": map[string]any{
 		"enablePodAntiAffinity": true,
 		"podAntiAffinityType":   "required",
 		"topologyKey":           hostnameLabel,
 		"nodeAffinity":          votingNodes(),
-	}})
+	}}
+	if synchronous {
+		spec["postgresql"] = map[string]any{"synchronous": map[string]any{
+			"method": "any", "number": 1, "dataDurability": "preferred",
+		}}
+	}
+	return specOverrides(spec)
 }
 
 // messagingPlacement is the placement of the RabbitmqCluster.
@@ -484,7 +494,7 @@ func defaultPlatform(version, hostName string) *otilm.Platform {
 			Database: otilm.DatabaseSpec{
 				Mode: "managed",
 				Managed: &otilm.ManagedDatabaseSpec{Instances: 1, Version: "18", Storage: otilm.StorageSpec{Size: "8Gi"},
-					Overrides: databasePlacement()},
+					Overrides: databaseOverrides(false)},
 				PgBouncer: pooler(),
 				// Frees Core's and the scheduler's connections stuck on a lost database or pooler node.
 				SocketTimeoutSeconds: ptr(int32(30)),
