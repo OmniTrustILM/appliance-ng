@@ -65,6 +65,7 @@ func (in *ACMESpec) DeepCopy() *ACMESpec {
 func (in *AddressChange) DeepCopyInto(out *AddressChange) {
 	*out = *in
 	out.Address = in.Address
+	out.Previous = in.Previous
 	in.StartedAt.DeepCopyInto(&out.StartedAt)
 }
 

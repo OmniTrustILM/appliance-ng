@@ -1059,6 +1059,9 @@ func TestAddressChangeFailsWhenTheAddressDoesNotAnswer(t *testing.T) {
 	if node.applies != 0 || node.endpoint() != "https://"+nodeIP+":6443" {
 		t.Errorf("%d applies, endpoint %s, want the endpoint kept", node.applies, node.endpoint())
 	}
+	if got := h.appliance().Spec.Cluster.Address; got != (v1alpha1.ClusterAddress{}) {
+		t.Errorf("spec address %+v, want the previous one restored", got)
+	}
 	if h.adm.held {
 		t.Error("the failed change kept the admission")
 	}
@@ -1136,4 +1139,55 @@ func TestResumedChangeSetsTheSpec(t *testing.T) {
 	if got.Spec.Cluster.Address != want {
 		t.Errorf("spec address %+v, want %+v", got.Spec.Cluster.Address, want)
 	}
+}
+
+// TestFailedAnnounceRestoresTheSpec: a change that fails before the endpoint step leaves the spec on the previous
+// address, which the change records so that a resumed one restores it too.
+func TestFailedAnnounceRestoresTheSpec(t *testing.T) {
+	previous := v1alpha1.ClusterAddress{External: external, ExternalAddress: "10.0.1.50"}
+	t.Run("started", func(t *testing.T) {
+		a := newAppliance(v1alpha1.SetupComplete)
+		a.Spec.Cluster.Address = previous
+		node := newFakeNode(t, nodeIP, nodeIP)
+		h := newHarness(t, a, node)
+		// The Talos API goes down once the change is admitted, so the announcement fails.
+		h.jobs.deps.Nodes = func(context.Context) (talos.Cluster, error) {
+			if h.appliance().Status.Cluster != nil {
+				return nil, errors.New("the Talos API is down")
+			}
+			return &fakeCluster{nodes: map[string]*fakeNode{"ilm": node}}, nil
+		}
+
+		ch := h.change(v1alpha1.ClusterAddress{Virtual: virtual, Console: console})
+
+		if ch.Step != v1alpha1.AddressStepAnnounce || ch.Failure == "" || ch.Previous != previous {
+			t.Errorf("change %+v, want failed at announce with the previous address recorded", ch)
+		}
+		if got := h.appliance().Spec.Cluster.Address; got != previous {
+			t.Errorf("spec address %+v, want the previous %+v", got, previous)
+		}
+	})
+	t.Run("resumed", func(t *testing.T) {
+		a := newAppliance(v1alpha1.SetupComplete)
+		a.Spec.Cluster.Address.Virtual = virtual
+		a.Status.Cluster = &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{
+			Address: v1alpha1.ClusterAddress{Virtual: virtual}, Previous: previous, Step: v1alpha1.AddressStepAnnounce,
+		}}
+		h := newHarness(t, a, newFakeNode(t, nodeIP, nodeIP))
+
+		if err := h.jobs.Resume(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for (h.appliance().Status.Cluster.AddressChange.Running() || h.jobs.busy()) && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		got := h.appliance()
+		if ch := got.Status.Cluster.AddressChange; ch.Failure != ReasonNoConsoleAddress {
+			t.Errorf("change %+v, want failed with %s", ch, ReasonNoConsoleAddress)
+		}
+		if got.Spec.Cluster.Address != previous {
+			t.Errorf("spec address %+v, want the previous %+v", got.Spec.Cluster.Address, previous)
+		}
+	})
 }

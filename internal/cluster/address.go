@@ -190,9 +190,10 @@ func (j *Addresses) busy() bool {
 	return j.running
 }
 
-// Start sets the cluster address to address, started by user, and changes the cluster to it in the background. It
-// refuses with an *Error before setup is complete, while another long operation or address change runs, and for a
-// virtual or console address that is a node's own or outside a voting node's segment.
+// Start records a change to address, started by user, and runs it in the background, which sets the cluster address
+// of the spec and changes the cluster to it. It refuses with an *Error before setup is complete, while another long
+// operation or address change runs, and for a virtual or console address that is a node's own or outside a voting
+// node's segment.
 func (j *Addresses) Start(ctx context.Context, address v1alpha1.ClusterAddress, user string) error {
 	if !j.begin() {
 		return &Error{Reason: ReasonAddressChanging}
@@ -250,7 +251,8 @@ func (j *Addresses) admit(ctx context.Context, address v1alpha1.ClusterAddress, 
 		return nil, err
 	}
 	change := &v1alpha1.AddressChange{
-		Address: address, Step: v1alpha1.AddressStepAnnounce, StartedAt: metav1.NewTime(j.deps.Now()), StartedBy: user,
+		Address: address, Previous: a.Spec.Cluster.Address, Step: v1alpha1.AddressStepAnnounce,
+		StartedAt: metav1.NewTime(j.deps.Now()), StartedBy: user,
 	}
 	return change, j.record(ctx, change)
 }
@@ -370,13 +372,20 @@ func (j *Addresses) runStep(ctx context.Context, do func(context.Context, *v1alp
 	return do(ctx, a, address)
 }
 
-// stop records the failure err of change, unless the end of ctx cut the step off.
+// stop records the failure err of change, unless the end of ctx cut the step off. A change failing before its
+// endpoint step, which the nodes never applied, first sets the spec back to the previous cluster address; a
+// restart before the failure is recorded resumes the change.
 func (j *Addresses) stop(ctx context.Context, change *v1alpha1.AddressChange, err error) {
 	if ctx.Err() != nil {
 		j.deps.Log.Warn("cluster address change interrupted; it resumes from its recorded step", "step", change.Step, "error", err)
 		return
 	}
 	j.deps.Log.Error("cluster address change failed", "step", change.Step, "reason", Reason(err), "error", err)
+	if change.Step == v1alpha1.AddressStepAnnounce || change.Step == v1alpha1.AddressStepReachable {
+		if err := j.setAddress(ctx, change.Previous); err != nil {
+			j.deps.Log.Warn("could not restore the previous cluster address", "error", err)
+		}
+	}
 	change.Failure = Reason(err)
 	if err := j.record(ctx, change); err != nil {
 		j.deps.Log.Warn("could not record the failed cluster address change", "error", err)

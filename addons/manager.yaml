@@ -897,6 +897,59 @@ spec:
                         description: Failure is a fixed reason the change stopped
                           at its step; unset while it runs and once it is done.
                         type: string
+                      previous:
+                        description: Previous is the cluster address before the change,
+                          which a change failing before its endpoint step restores.
+                        properties:
+                          console:
+                            description: Console is the virtual IPv4 address of the
+                              console, announced apart from Virtual.
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.console must be an IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                          external:
+                            maxLength: 253
+                            pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+)?$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.external must be a DNS name,
+                                not an IP address
+                              rule: '!isIP(self)'
+                          externalAddress:
+                            description: ExternalAddress is the address the nodes
+                              resolve the external name to; empty leaves the name
+                              to DNS.
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.externalAddress must be an
+                                IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                          virtual:
+                            maxLength: 15
+                            type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.virtual must be an IPv4 address
+                              rule: self == '' || (isIP(self) && ip(self).family()
+                                == 4)
+                        type: object
+                        x-kubernetes-validations:
+                        - message: cluster.address takes virtual or external, not
+                            both
+                          rule: '!has(self.virtual) || size(self.virtual) == 0 ||
+                            !has(self.external) || size(self.external) == 0'
+                        - message: cluster.address.externalAddress needs external
+                          rule: '!has(self.externalAddress) || size(self.externalAddress)
+                            == 0 || (has(self.external) && size(self.external) > 0)'
+                        - message: cluster.address.console needs virtual and must
+                            differ from it
+                          rule: '!has(self.console) || size(self.console) == 0 ||
+                            (has(self.virtual) && size(self.virtual) > 0 && self.console
+                            != self.virtual)'
                       startedAt:
                         format: date-time
                         type: string

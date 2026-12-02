@@ -741,6 +741,9 @@ const (
 type AddressChange struct {
 	// Address is the cluster address the change sets.
 	Address ClusterAddress `json:"address"`
+	// Previous is the cluster address before the change, which a change failing before its endpoint step restores.
+	// +optional
+	Previous ClusterAddress `json:"previous,omitempty"`
 	// +kubebuilder:validation:Enum=announce;reachable;endpoint;ready;done
 	Step string `json:"step"`
 	// Failure is a fixed reason the change stopped at its step; unset while it runs and once it is done.
