@@ -221,6 +221,8 @@ func parseClusterAddress(body ClusterAddress) (v1alpha1.ClusterAddress, *fieldEr
 		return out, &fieldError{"virtual", "Enter the virtual address as an IPv4 address."}
 	case out.External != "" && (len(out.External) > 253 || !externalName.MatchString(out.External)):
 		return out, &fieldError{"external", "Enter the external name as a DNS name such as cluster.example.com."}
+	case out.External != "" && isIPAddress(out.External):
+		return out, &fieldError{"external", "Enter the external name as a DNS name such as cluster.example.com, not an IP address."}
 	case out.ExternalAddress != "" && out.External == "":
 		return out, &fieldError{"externalAddress", "An address goes with an external name only."}
 	case out.ExternalAddress != "" && !globalIPv4(out.ExternalAddress):
@@ -249,6 +251,12 @@ func checkConsoleAddress(a v1alpha1.ClusterAddress) *fieldError {
 func globalIPv4(s string) bool {
 	addr, err := netip.ParseAddr(s)
 	return err == nil && addr.Is4() && addr.IsGlobalUnicast()
+}
+
+// isIPAddress reports whether s is an IP address.
+func isIPAddress(s string) bool {
+	_, err := netip.ParseAddr(s)
+	return err == nil
 }
 
 // Write timeouts of a fingerprint read and a probe, two requests to the node, and of an addition, which reaches

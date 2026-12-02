@@ -162,6 +162,7 @@ type ClusterAddress struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+)?$`
+	// +kubebuilder:validation:XValidation:rule="!isIP(self)",message="cluster.address.external must be a DNS name, not an IP address"
 	External string `json:"external,omitempty"`
 	// ExternalAddress is the address the nodes resolve the external name to; empty leaves the name to DNS.
 	// +optional

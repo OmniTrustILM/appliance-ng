@@ -198,6 +198,10 @@ spec:
                         maxLength: 253
                         pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+)?$
                         type: string
+                        x-kubernetes-validations:
+                        - message: cluster.address.external must be a DNS name, not
+                            an IP address
+                          rule: '!isIP(self)'
                       externalAddress:
                         description: ExternalAddress is the address the nodes resolve
                           the external name to; empty leaves the name to DNS.
@@ -853,6 +857,10 @@ spec:
                             maxLength: 253
                             pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+)?$
                             type: string
+                            x-kubernetes-validations:
+                            - message: cluster.address.external must be a DNS name,
+                                not an IP address
+                              rule: '!isIP(self)'
                           externalAddress:
                             description: ExternalAddress is the address the nodes
                               resolve the external name to; empty leaves the name

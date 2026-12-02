@@ -67,6 +67,7 @@ func TestPutClusterAddress(t *testing.T) {
 		{ClusterAddress{Virtual: ptr("127.0.0.1")}, "virtual"},
 		{ClusterAddress{External: ptr("cluster")}, "external"},
 		{ClusterAddress{External: ptr("-bad.example.com")}, "external"},
+		{ClusterAddress{External: ptr("10.0.2.100")}, "external"},
 		{ClusterAddress{Virtual: ptr("192.0.2.100"), ExternalAddress: ptr("192.0.2.50")}, "externalAddress"},
 		{ClusterAddress{External: ptr("cluster.example.com"), ExternalAddress: ptr("cluster")}, "externalAddress"},
 		{ClusterAddress{Virtual: ptr("192.0.2.100")}, "console"},
@@ -82,6 +83,8 @@ func TestPutClusterAddress(t *testing.T) {
 			t.Errorf("%+v: refusal %+v, want field %s", tc.body, e, tc.field)
 		}
 	}
+	wantMessage(t, h.request(http.MethodPut, pathClusterAddress, ClusterAddress{External: ptr("10.0.2.100")}, s), http.StatusBadRequest,
+		"Enter the external name as a DNS name such as cluster.example.com, not an IP address.")
 	if len(f.started) != 2 {
 		t.Errorf("invalid requests started changes: %+v", f.started)
 	}
