@@ -1582,7 +1582,7 @@ func TestHealthGateDecidesOnTheRunningTalos(t *testing.T) {
 				e.wantCalls()
 				return
 			}
-			e.wantRolledBack()
+			e.wantRolledBack(jobs)
 		})
 	}
 }
@@ -1593,8 +1593,9 @@ func (e *systemEnv) pastDeadline() {
 }
 
 // wantRolledBack waits for the rollback of Talos, never handed back before it. The step is recorded before the
-// rollback is called, so the call is waited for too.
-func (e *systemEnv) wantRolledBack() {
+// rollback is called, so the call is waited for too, and then for jobs to stop, so that its update never runs on into
+// the next test, which shares the API server.
+func (e *systemEnv) wantRolledBack(jobs *update.Jobs) {
 	e.t.Helper()
 	e.waitFor("the rollback", func(u *v1alpha1.UpdateStatus) bool {
 		return u.Step == update.StepRolledBack && e.node.count("rollback") > 0
@@ -1605,6 +1606,7 @@ func (e *systemEnv) wantRolledBack() {
 	if u := e.appliance().Status.Update; u.HandBack != "" && u.HandBack != update.HealthCheckFailed {
 		e.t.Errorf("update %+v handed back on the new Talos", u)
 	}
+	e.waitStopped(jobs)
 }
 
 // TestUnreadableTalosIsDecidedLater neither rolls back nor hands back at the deadline while the node or the Talos API
@@ -1640,10 +1642,11 @@ func TestUnreadableTalosIsDecidedLater(t *testing.T) {
 			e.node.mu.Lock()
 			e.node.readErr = nil
 			e.node.mu.Unlock()
-			if err := e.newManager().Resume(t.Context()); err != nil {
+			jobs = e.newManager()
+			if err := jobs.Resume(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			e.wantRolledBack()
+			e.wantRolledBack(jobs)
 		})
 	}
 }
