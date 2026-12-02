@@ -471,6 +471,18 @@ func onePerNode(labels map[string]any) map[string]any {
 	return map[string]any{"topologyKey": hostnameLabel, "labelSelector": map[string]any{"matchLabels": labels}}
 }
 
+// spread is the high-availability profile's placement of the stateless component, set at any size: the operator
+// adds it only with the profile, and replaces Core and auth by stopping the old pod first, so a placement that
+// changed when the cluster grows would stop ILM.
+func spread(component string) otilm.ComponentSpec {
+	return otilm.ComponentSpec{Affinity: &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{Weight: 100,
+			PodAffinityTerm: corev1.PodAffinityTerm{TopologyKey: hostnameLabel,
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": component}}},
+		}},
+	}}}
+}
+
 // specOverrides is the merge patch that sets spec onto a rendered object.
 func specOverrides(spec map[string]any) *runtime.RawExtension {
 	raw, err := json.Marshal(map[string]any{"spec": spec})
@@ -488,9 +500,13 @@ func defaultPlatform(version, hostName string) *otilm.Platform {
 		TypeMeta:   metav1.TypeMeta{APIVersion: otilm.GroupVersion.String(), Kind: "Platform"},
 		ObjectMeta: metav1.ObjectMeta{Name: Name, Namespace: Namespace},
 		Spec: otilm.PlatformSpec{
-			Version: version,
-			Common:  otilm.CommonSpec{HostName: hostName},
-			Core:    otilm.CoreSpec{ClientCertHeader: "X-Forwarded-Tls-Client-Cert"},
+			Version:         version,
+			Common:          otilm.CommonSpec{HostName: hostName},
+			Core:            otilm.CoreSpec{ClientCertHeader: "X-Forwarded-Tls-Client-Cert", ComponentSpec: spread("core")},
+			Auth:            otilm.AuthSpec{ComponentSpec: spread("auth")},
+			Scheduler:       otilm.SchedulerSpec{ComponentSpec: spread("scheduler")},
+			AuthOpaPolicies: otilm.AuthOpaPoliciesSpec{ComponentSpec: spread("auth-opa-policies")},
+			FeAdministrator: otilm.FeAdministratorSpec{ComponentSpec: spread("fe-administrator")},
 			Database: otilm.DatabaseSpec{
 				Mode: "managed",
 				Managed: &otilm.ManagedDatabaseSpec{Instances: 1, Version: "18", Storage: otilm.StorageSpec{Size: "8Gi"},
@@ -529,7 +545,7 @@ func defaultPlatform(version, hostName string) *otilm.Platform {
 				},
 			},
 			// Talos' default pod network; Traefik and the node reach Kong from it.
-			Gateway: otilm.GatewaySpec{TrustedIPs: []string{"10.244.0.0/16"}}, // NOSONAR: a private pod network range, not an address to connect to
+			Gateway: otilm.GatewaySpec{TrustedIPs: []string{"10.244.0.0/16"}, ComponentSpec: spread("api-gateway")}, // NOSONAR: a private pod network range, not an address to connect to
 		},
 	}
 }

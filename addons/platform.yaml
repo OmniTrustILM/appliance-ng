@@ -7,8 +7,49 @@ spec:
   version: "2.21.0"
   common:
     hostName: ilm.appliance.internal
+  # The stateless components' spread from the first node on, as the high-availability profile sets it, so that
+  # growing only adds a copy: the operator replaces Core and auth by stopping the old pod first.
   core:
     clientCertHeader: X-Forwarded-Tls-Client-Cert
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector: { matchLabels: { app.kubernetes.io/name: core } }
+  auth:
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector: { matchLabels: { app.kubernetes.io/name: auth } }
+  scheduler:
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector: { matchLabels: { app.kubernetes.io/name: scheduler } }
+  authOpaPolicies:
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector: { matchLabels: { app.kubernetes.io/name: auth-opa-policies } }
+  feAdministrator:
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector: { matchLabels: { app.kubernetes.io/name: fe-administrator } }
   database:
     mode: managed
     managed:
@@ -103,3 +144,10 @@ spec:
   gateway:
     # Talos' default pod network; Traefik and the node (through cilium_host) reach Kong from it.
     trustedIps: ["10.244.0.0/16"]
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector: { matchLabels: { app.kubernetes.io/name: api-gateway } }

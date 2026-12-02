@@ -886,6 +886,33 @@ func TestPlatformDataOnlyOnVotingNodes(t *testing.T) {
 	}
 }
 
+// TestStatelessSpreadAtAnySize: ILM's stateless components carry the high-availability profile's spread from the
+// first node on, so that growing to three voting nodes only adds a copy of each instead of replacing Core and auth,
+// which the operator replaces by stopping the old pod first.
+func TestStatelessSpreadAtAnySize(t *testing.T) {
+	for name, s := range map[string]Sizing{"one": single, "three": {HighAvailability: true, Database: 3, Messaging: 3, Keycloak: 2, Pooler: 3}} {
+		p, _, err := Render(defaultAppliance(), loadManifest(t), SecretNames{}, testNodeIP, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for component, spec := range map[string]otilm.ComponentSpec{
+			"core": p.Spec.Core.ComponentSpec, "auth": p.Spec.Auth.ComponentSpec, "scheduler": p.Spec.Scheduler.ComponentSpec,
+			"auth-opa-policies": p.Spec.AuthOpaPolicies.ComponentSpec, "fe-administrator": p.Spec.FeAdministrator.ComponentSpec,
+			"api-gateway": p.Spec.Gateway.ComponentSpec,
+		} {
+			want := &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{Weight: 100,
+					PodAffinityTerm: corev1.PodAffinityTerm{TopologyKey: "kubernetes.io/hostname",
+						LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": component}}},
+				}},
+			}}
+			if !reflect.DeepEqual(spec.Affinity, want) {
+				t.Errorf("%s nodes: %s affinity %+v, want %+v", name, component, spec.Affinity, want)
+			}
+		}
+	}
+}
+
 // TestCoreSocketTimeout: Core and the scheduler give up on a database reply after 30 s, which frees connections stuck
 // on a lost database or pooler node.
 func TestCoreSocketTimeout(t *testing.T) {
