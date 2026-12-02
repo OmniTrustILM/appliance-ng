@@ -37,6 +37,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/api/setupapi"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
+	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -1131,6 +1132,74 @@ func TestFingerprintOfANodeNotInSetup(t *testing.T) {
 	srv.Close()
 	_, err = NewFirstBoot().Fingerprint(context.Background(), addr)
 	wantReason(t, err, ReasonNodeUnreachable)
+}
+
+// TestSetupCodeNotToAnotherCertificate: a node that presents another certificate than the one whose fingerprint was
+// read, before the sign-in or on the sign-in's own connection, gets no setup code.
+func TestSetupCodeNotToAnotherCertificate(t *testing.T) {
+	ctx := context.Background()
+	w := newJoinWorld(t, joinedAppliance())
+	var codes atomic.Int32
+	n := newJoinNode(t, clusterRelease, false, codeRecorder(&codes))
+	fp, err := w.jobs.Fingerprint(ctx, n.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.replaceCertificate()
+	_, err = w.jobs.Probe(ctx, n.addr, n.display, fp)
+	wantReason(t, err, ReasonFingerprintChanged)
+
+	// The certificate read first matches the pin, and the sign-in's connection meets another.
+	first, pin, err := setup.SelfSigned([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := setup.SelfSigned([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handshakes atomic.Int32
+	addr := serveFirstBoot(t, &codes, func() *tls.Certificate {
+		if handshakes.Add(1) == 1 {
+			return &first
+		}
+		return &other
+	})
+	_, err = NewFirstBoot().Open(ctx, addr, "C", pin)
+	wantReason(t, err, ReasonFingerprintChanged)
+	if codes.Load() != 0 {
+		t.Fatal("the setup code went to a node that presented another certificate")
+	}
+}
+
+// TestCertificateWithoutNamesRefused: a service whose certificate names no address is not a first-boot service.
+func TestCertificateWithoutNamesRefused(t *testing.T) {
+	ctx := context.Background()
+	unnamed, err := certs.SelfSigned("unnamed", nil, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codes atomic.Int32
+	addr := serveFirstBoot(t, &codes, func() *tls.Certificate { return &unnamed })
+	_, err = NewFirstBoot().Fingerprint(ctx, addr)
+	wantReason(t, err, ReasonNodeNotFresh)
+	_, err = NewFirstBoot().Open(ctx, addr, "C", setup.Fingerprint(unnamed.Certificate[0]))
+	wantReason(t, err, ReasonNodeNotFresh)
+	if codes.Load() != 0 {
+		t.Fatal("the setup code went to a service whose certificate names no address")
+	}
+}
+
+// serveFirstBoot serves a service that counts setup codes over TLS with the certificate cert returns per handshake.
+func serveFirstBoot(t *testing.T, codes *atomic.Int32, cert func() *tls.Certificate) string {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(codeRecorder(codes)(http.NotFoundHandler()))
+	srv.Listener = tls.NewListener(srv.Listener, &tls.Config{
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return cert(), nil },
+	})
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().String()
 }
 
 func TestSameFingerprint(t *testing.T) {

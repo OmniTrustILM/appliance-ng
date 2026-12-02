@@ -108,7 +108,7 @@ func TestCheckFailsAServedCertificateWithoutNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.served.Store(&unnamed)
-	if err := c.Check(context.Background(), serveHealth(t, c, http.StatusOK)); !errors.Is(err, errNoName) {
-		t.Errorf("check behind a certificate without names: %v, want %v", err, errNoName)
+	if err := c.Check(context.Background(), serveHealth(t, c, http.StatusOK)); !errors.Is(err, certs.ErrNoName) {
+		t.Errorf("check behind a certificate without names: %v, want %v", err, certs.ErrNoName)
 	}
 }

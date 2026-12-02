@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,16 +13,20 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/api/setupapi"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
+	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/setup"
 )
 
-// firstBootTimeout bounds each request to a first-boot service.
-const firstBootTimeout = 30 * time.Second
+const (
+	// firstBootTimeout bounds each request to a first-boot service.
+	firstBootTimeout = 30 * time.Second
+	// handshakeTimeout bounds each TLS handshake with a first-boot service.
+	handshakeTimeout = 10 * time.Second
+)
 
 // FirstBoot reaches the first-boot service of a fresh appliance.
 type FirstBoot interface {
@@ -46,35 +51,56 @@ func NewFirstBoot() FirstBoot { return httpFirstBoot{} }
 
 type httpFirstBoot struct{}
 
-var (
-	errFingerprint  = errors.New("the certificate's fingerprint is not the confirmed one")
-	errSessionEnded = errors.New("the setup session ended")
-)
+var errSessionEnded = errors.New("the setup session ended")
 
 // sameFingerprint reports whether two fingerprints are the same, whatever their case.
 func sameFingerprint(a, b string) bool {
 	return a != "" && strings.EqualFold(a, b)
 }
 
-// newSetupSession returns a session with the first-boot service at address pinned to pin; with an empty pin, the
-// first certificate's fingerprint is pinned.
-func newSetupSession(address, pin string) (*setupSession, error) {
-	s := &setupSession{base: "https://" + withSetupPort(address) + auth.APIBase + "/setup", pin: pin}
+// peerCertificate returns the certificate the first-boot service at address presents, without trusting it: the
+// handshake fails its verification, which reports the certificate.
+func peerCertificate(ctx context.Context, address string) (*x509.Certificate, error) {
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12}}
+	conn, err := dialer.DialContext(ctx, "tcp", withSetupPort(address))
+	var unverified *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &unverified) && len(unverified.UnverifiedCertificates) > 0:
+		return unverified.UnverifiedCertificates[0], nil
+	case err != nil:
+		return nil, &Error{Reason: ReasonNodeUnreachable, err: err}
+	}
+	defer func() { _ = conn.Close() }()
+	return conn.(*tls.Conn).ConnectionState().PeerCertificates[0], nil
+}
+
+// newSetupSession returns a session with the first-boot service at address that trusts its certificate leaf alone,
+// whose fingerprint the caller checked.
+func newSetupSession(address string, leaf *x509.Certificate) (*setupSession, error) {
+	tlsConfig, err := certs.PinnedTLSConfig(leaf.Raw)
+	if err != nil {
+		// The first-boot service's certificate names its addresses.
+		return nil, &Error{Reason: ReasonNodeNotFresh, err: err}
+	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, err
 	}
-	transport := &http.Transport{
-		// The certificate is self-signed: it is trusted by the fingerprint the administrator confirmed.
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, VerifyConnection: s.verify}, //nolint:gosec // pinned by fingerprint
-		TLSHandshakeTimeout: 10 * time.Second,
-	}
-	s.client = &http.Client{Transport: transport, Jar: jar, Timeout: firstBootTimeout}
-	return s, nil
+	transport := &http.Transport{TLSClientConfig: tlsConfig, TLSHandshakeTimeout: handshakeTimeout}
+	return &setupSession{
+		base:   "https://" + withSetupPort(address) + auth.APIBase + "/setup",
+		client: &http.Client{Transport: transport, Jar: jar, Timeout: firstBootTimeout},
+	}, nil
 }
 
 func (httpFirstBoot) Fingerprint(ctx context.Context, address string) (string, error) {
-	s, err := newSetupSession(address, "")
+	leaf, err := peerCertificate(ctx, address)
+	if err != nil {
+		return "", err
+	}
+	s, err := newSetupSession(address, leaf)
 	if err != nil {
 		return "", err
 	}
@@ -87,14 +113,21 @@ func (httpFirstBoot) Fingerprint(ctx context.Context, address string) (string, e
 		// A node that answers otherwise is not waiting in wizard part 1, such as a cluster's console.
 		return "", &Error{Reason: ReasonNodeNotFresh, err: fmt.Errorf("the setup state answered %d %s", status, state.Step)}
 	}
-	return s.pinned(), nil
+	return setup.Fingerprint(leaf.Raw), nil
 }
 
 func (httpFirstBoot) Open(ctx context.Context, address, code, pin string) (SetupSession, error) {
 	if pin == "" {
 		return nil, &Error{Reason: ReasonFingerprintUnconfirmed}
 	}
-	s, err := newSetupSession(address, pin)
+	leaf, err := peerCertificate(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	if !sameFingerprint(setup.Fingerprint(leaf.Raw), pin) {
+		return nil, &Error{Reason: ReasonFingerprintChanged}
+	}
+	s, err := newSetupSession(address, leaf)
 	if err != nil {
 		return nil, err
 	}
@@ -123,36 +156,12 @@ func withSetupPort(address string) string {
 	return net.JoinHostPort(address, setup.Port)
 }
 
-// setupSession is a sign-in at a first-boot service: its session cookie and CSRF token, and the pinned fingerprint.
+// setupSession is a sign-in at a first-boot service: its session cookie and CSRF token, over connections that
+// trust the certificate its fingerprint was checked of alone.
 type setupSession struct {
 	base   string
 	client *http.Client
 	csrf   string
-	mu     sync.Mutex
-	pin    string
-}
-
-// verify pins the fingerprint of the first certificate when none is pinned yet and refuses any other.
-func (s *setupSession) verify(cs tls.ConnectionState) error {
-	if len(cs.PeerCertificates) == 0 {
-		return errFingerprint
-	}
-	seen := setup.Fingerprint(cs.PeerCertificates[0].Raw)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.pin == "" {
-		s.pin = seen
-	}
-	if !sameFingerprint(seen, s.pin) {
-		return errFingerprint
-	}
-	return nil
-}
-
-func (s *setupSession) pinned() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.pin
 }
 
 // conflict tells a node whose setup is open in another session from one that took a configuration already.
@@ -203,7 +212,7 @@ func (s *setupSession) Join(ctx context.Context, code string, config []byte) err
 }
 
 // do sends a request with body as JSON and decodes a successful answer into out. It returns the status and the
-// body of any other answer; a failure to connect, the fingerprint included, is an *Error.
+// body of any other answer; a failure to connect, another certificate included, is an *Error.
 func (s *setupSession) do(ctx context.Context, method, path string, body, out any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
@@ -222,8 +231,9 @@ func (s *setupSession) do(ctx context.Context, method, path string, body, out an
 		req.Header.Set(auth.CSRFHeader, s.csrf)
 	}
 	resp, err := s.client.Do(req)
+	var unverified *tls.CertificateVerificationError
 	switch {
-	case errors.Is(err, errFingerprint):
+	case errors.As(err, &unverified):
 		return 0, nil, &Error{Reason: ReasonFingerprintChanged}
 	case err != nil:
 		return 0, nil, &Error{Reason: ReasonNodeUnreachable, err: err}
