@@ -20,7 +20,6 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/api/setupapi"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
-	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
@@ -381,12 +380,7 @@ func checkNewNodes(a *v1alpha1.Appliance, live []corev1.Node, nodes []NewNode) e
 	for _, n := range a.Spec.Cluster.Nodes {
 		names[firstLabel(n.HostName)] = true
 	}
-	taken := nodeAddresses(a)
-	for i := range live {
-		if addr, ok := certs.InternalAddress(&live[i]); ok {
-			taken = append(taken, addr)
-		}
-	}
+	taken := takenAddresses(a, live)
 	for _, shared := range []string{a.Spec.Cluster.Address.Virtual, a.Spec.Cluster.Address.Console} {
 		if addr, err := netip.ParseAddr(shared); err == nil {
 			taken = append(taken, addr)

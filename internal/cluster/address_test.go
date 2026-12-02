@@ -1079,3 +1079,32 @@ func TestAnnouncedLinkIsLiteral(t *testing.T) {
 		t.Errorf("interfaces %v, want the link name quoted", links)
 	}
 }
+
+// TestAddressRefusesALiveNodeAddress: a worker on DHCP has no static address in the spec; the address its node
+// reports is taken all the same.
+func TestAddressRefusesALiveNodeAddress(t *testing.T) {
+	const workerIP = "10.0.1.20"
+	for _, tc := range []struct {
+		name      string
+		address   v1alpha1.ClusterAddress
+		onConsole bool
+	}{
+		{name: "virtual", address: v1alpha1.ClusterAddress{Virtual: workerIP, Console: console}},
+		{name: "console", address: v1alpha1.ClusterAddress{Virtual: virtual, Console: workerIP}, onConsole: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAppliance(v1alpha1.SetupComplete)
+			a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes, v1alpha1.ClusterNode{HostName: "worker.example.com", Role: v1alpha1.NodeRoleWorker})
+			worker := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+				Status:     corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: workerIP}}},
+			}
+			h := newHarness(t, a, newFakeNode(t, nodeIP), worker)
+			err := h.jobs.Start(context.Background(), tc.address, "admin")
+			var e *Error
+			if Reason(err) != ReasonAddressTaken || !errors.As(err, &e) || e.Console != tc.onConsole {
+				t.Fatalf("Start = %v, want %s on the console address: %v", err, ReasonAddressTaken, tc.onConsole)
+			}
+		})
+	}
+}

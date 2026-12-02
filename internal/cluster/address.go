@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
@@ -573,6 +574,18 @@ func appliance(ctx context.Context, c client.Reader) (*v1alpha1.Appliance, error
 		return nil, fmt.Errorf("read the Appliance: %w", err)
 	}
 	return a, nil
+}
+
+// takenAddresses returns the static addresses of a's cluster nodes and the internal addresses of the live Kubernetes
+// nodes, which include those of nodes on DHCP.
+func takenAddresses(a *v1alpha1.Appliance, live []corev1.Node) []netip.Addr {
+	taken := nodeAddresses(a)
+	for i := range live {
+		if addr, ok := certs.InternalAddress(&live[i]); ok {
+			taken = append(taken, addr)
+		}
+	}
+	return taken
 }
 
 // nodeAddresses returns the addresses of the entries of a's cluster nodes that have a static one.

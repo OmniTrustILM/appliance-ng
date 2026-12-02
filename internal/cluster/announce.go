@@ -304,14 +304,18 @@ func (j *Addresses) checkAddresses(ctx context.Context, a *v1alpha1.Appliance, a
 	return err
 }
 
-// checkSegment refuses a virtual address that is a node's own address, or not a host address of every voting
-// node's segment.
+// checkSegment refuses a virtual address that is a node's own address, static or that of a live Kubernetes node, or
+// not a host address of every voting node's segment.
 func (j *Addresses) checkSegment(ctx context.Context, a *v1alpha1.Appliance, virtual string) error {
 	addr, err := netip.ParseAddr(virtual)
 	if err != nil {
 		return &Error{Reason: ReasonNotInSegment, err: err}
 	}
-	if slices.Contains(nodeAddresses(a), addr) {
+	live := &corev1.NodeList{}
+	if err := j.deps.Client.List(ctx, live); err != nil {
+		return fmt.Errorf("list the nodes: %w", err)
+	}
+	if slices.Contains(takenAddresses(a, live.Items), addr) {
 		return &Error{Reason: ReasonAddressTaken}
 	}
 	segments, err := j.segments(ctx, a)
