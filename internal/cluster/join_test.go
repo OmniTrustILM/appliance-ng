@@ -25,9 +25,12 @@ import (
 	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/cri"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/meta"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/security"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1368,5 +1371,56 @@ func TestJoinInputDataDisk(t *testing.T) {
 		if err != nil || in.DataDisk != tt.want {
 			t.Errorf("%s: data disk %q, %v, want %q", name, in.DataDisk, err, tt.want)
 		}
+	}
+}
+
+// releaseSession is a sign-in at a node of the cluster's release with a DHCP address that records the configuration.
+type releaseSession struct{ config []byte }
+
+func (*releaseSession) Info(context.Context) (setupapi.JoinInfo, error) {
+	address := "10.0.1.12/24"
+	return setupapi.JoinInfo{Release: clusterRelease, Network: setupapi.DhcpSettings{Address: &address}}, nil
+}
+func (s *releaseSession) Join(_ context.Context, _ string, config []byte) error {
+	s.config = config
+	return nil
+}
+
+// TestJoinConfigCarriesTheNodeEnvironment: a joining node gets the Appliance's proxy, with its DHCP address in the
+// no-proxy list, and the trusted CA certificates and registry credentials the running nodes get.
+func TestJoinConfigCarriesTheNodeEnvironment(t *testing.T) {
+	a := joinedAppliance()
+	a.Spec.Proxy = &v1alpha1.ProxySpec{HTTPS: "http://proxy.example.com:3128"}
+	w := newJoinWorld(t, a)
+	creds := nodeconfig.Secrets{TrustedRoots: string(joinCA), Registries: []nodeconfig.RegistryAuth{{Host: "registry.example.com", Username: "pull", Password: "secret"}}}
+	w.jobs.deps.Secrets = func(context.Context, *v1alpha1.Appliance) (nodeconfig.Secrets, error) { return creds, nil }
+	n := &v1alpha1.JoiningNode{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleWorker}
+	out, err := w.jobs.joinConfig(context.Background(), n, &signIn{session: &releaseSession{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := configloader.NewFromBytes(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env map[string]string
+	var roots, auths int
+	for _, doc := range cfg.Documents() {
+		switch d := doc.(type) {
+		case *runtime.EnvironmentV1Alpha1:
+			env = d.EnvironmentVariables
+		case *security.TrustedRootsConfigV1Alpha1:
+			roots++
+		case *cri.RegistryAuthConfigV1Alpha1:
+			if d.MetaName == "registry.example.com" && d.RegistryPassword == "secret" {
+				auths++
+			}
+		}
+	}
+	if env["HTTPS_PROXY"] != "http://proxy.example.com:3128" || env["NO_PROXY"] != nodeconfig.NoProxy("10.0.1.12", "") {
+		t.Errorf("environment %v, want the proxy with the node's DHCP address in the no-proxy list", env)
+	}
+	if roots != 1 || auths != 1 {
+		t.Errorf("%d trusted roots and %d registry credentials, want one each", roots, auths)
 	}
 }

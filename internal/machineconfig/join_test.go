@@ -18,6 +18,7 @@ import (
 	coreconfig "github.com/siderolabs/talos/pkg/machinery/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
+	"github.com/siderolabs/talos/pkg/machinery/config/encoder"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
 	"github.com/siderolabs/talos/pkg/machinery/config/machine"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/cri"
@@ -25,8 +26,10 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime/extensions"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/security"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 )
 
 const (
@@ -322,4 +325,49 @@ func TestJoinTakesTheVersionAsANodeReportsIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestJoinConfigCarriesTheNodeEnvironment: a joining node starts with the proxy environment, the trusted CA
+// certificates and the registry credentials the running nodes get, as the node settings render them.
+func TestJoinConfigCarriesTheNodeEnvironment(t *testing.T) {
+	_, bundle := firstNode(t)
+	proxy := &Proxy{HTTP: "http://proxy.example.com:3128", HTTPS: "http://proxy.example.com:3128", NoProxy: ".example.com"}
+	creds := nodeconfig.Secrets{TrustedRoots: string(testCA), Registries: []nodeconfig.RegistryAuth{
+		{Host: "registry.example.com", Username: "pull", Password: "secret"},
+		{Host: "registry.example.com", Username: "other", Password: "other"},
+	}}
+	for name, in := range map[string]JoinInput{
+		"static": joinInput(v1alpha1.NodeRoleWorker),
+		"DHCP":   func() JoinInput { in := joinInput(v1alpha1.NodeRoleVoting); in.Address = netip.Prefix{}; return in }(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			in.Proxy, in.Secrets, in.NodeIP = proxy, creds, netip.MustParseAddr("10.0.2.16")
+			cfg := mustJoin(t, bundle, in)
+			want := append([]config.Document{nodeconfig.EnvironmentConfig(proxy, "10.0.2.16")}, nodeconfig.SecretDocuments(creds)...)
+			var got []config.Document
+			for _, doc := range cfg.Documents() {
+				switch doc.(type) {
+				case *runtime.EnvironmentV1Alpha1, *security.TrustedRootsConfigV1Alpha1, *cri.RegistryAuthConfigV1Alpha1:
+					got = append(got, doc)
+				}
+			}
+			if !slices.Equal(encodeAll(t, got), encodeAll(t, want)) {
+				t.Errorf("documents\n%s\nwant\n%s", encodeAll(t, got), encodeAll(t, want))
+			}
+		})
+	}
+}
+
+func encodeAll(t *testing.T, docs []config.Document) []string {
+	t.Helper()
+	out := make([]string, len(docs))
+	for i, doc := range docs {
+		data, err := encoder.NewEncoder(doc, encoder.WithComments(encoder.CommentsDisabled)).Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[i] = string(data)
+	}
+	slices.Sort(out)
+	return out
 }

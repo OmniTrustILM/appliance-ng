@@ -51,8 +51,8 @@ func registryCredentials(ctx context.Context, c client.Reader, a *v1alpha1.Appli
 	return out, nil
 }
 
-// nodeSecrets returns what the Secrets the Appliance references add to the node's documents.
-func nodeSecrets(ctx context.Context, c client.Reader, a *v1alpha1.Appliance) (nodeconfig.Secrets, error) {
+// NodeSecrets returns what the Secrets the Appliance references add to the node's documents.
+func NodeSecrets(ctx context.Context, c client.Reader, a *v1alpha1.Appliance) (nodeconfig.Secrets, error) {
 	bundle, err := trustBundle(ctx, c, a)
 	if err != nil {
 		return nodeconfig.Secrets{}, err

@@ -90,6 +90,17 @@ func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Documen
 	docs = append(docs, ResolverConfig(dns), TimeSyncConfig(spec.NTP.Servers))
 
 	docs = append(docs, EnvironmentConfig(ProxyOf(spec.Proxy), node.IP))
+	docs = append(docs, SecretDocuments(secrets)...)
+	if node.Registry != nil {
+		docs = append(docs, RegistryMirrors(node.Registry.CA, node.Registry.Upstreams, node.Registry.Voting)...)
+	}
+	return docs, nil
+}
+
+// SecretDocuments returns the documents of secrets: the trusted CA certificates and the registry credentials, those
+// of the first entry of a host.
+func SecretDocuments(secrets Secrets) []config.Document {
+	var docs []config.Document
 	if secrets.TrustedRoots != "" {
 		docs = append(docs, TrustedRootsConfig(secrets.TrustedRoots))
 	}
@@ -101,10 +112,7 @@ func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Documen
 			docs = append(docs, RegistryAuthConfig(r))
 		}
 	}
-	if node.Registry != nil {
-		docs = append(docs, RegistryMirrors(node.Registry.CA, node.Registry.Upstreams, node.Registry.Voting)...)
-	}
-	return docs, nil
+	return docs
 }
 
 // gatewayLink returns the static link with the default route through gateway, or nil with DHCP, where a gateway

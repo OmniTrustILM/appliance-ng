@@ -29,7 +29,7 @@ import (
 )
 
 // JoinInput describes a node that joins a running cluster. The endpoint, issuer, certificate names, installer and CA
-// are read from the running configuration. A JoinInput carries no secret; the secrets bundle does.
+// are read from the running configuration. Secrets holds the registry credentials: a JoinInput is never logged.
 type JoinInput struct {
 	Role        v1alpha1.NodeRole
 	ClusterName string
@@ -39,9 +39,15 @@ type JoinInput struct {
 	Link string
 	// Address is the static node address; the zero Prefix keeps the address DHCP delivers.
 	Address netip.Prefix
+	// NodeIP is the address DHCP delivers, which the no-proxy list holds when Address is unset.
+	NodeIP  netip.Addr
 	Gateway netip.Addr
 	DNS     []netip.Addr
 	NTP     []string
+	// Proxy is the outbound HTTP proxy, if any.
+	Proxy *Proxy
+	// Secrets are the trusted CA certificates and the registry credentials of the running nodes.
+	Secrets nodeconfig.Secrets
 	// Endpoint is the cluster endpoint, at the cluster address.
 	Endpoint string
 	// StaticHosts are the hosts entries the voting nodes resolve the endpoint's external name with, none when DNS does.
@@ -153,8 +159,9 @@ func Join(bundle *secrets.Bundle, in JoinInput) ([]byte, error) {
 // controlPlaneTemplates are the embedded patches only a voting node takes.
 var controlPlaneTemplates = []string{"cluster.yaml", "talos-api-access.yaml"}
 
-// joinPatches returns the patches of a joining node: the embedded ones its role takes, its node settings, the
-// registry mirrors, the hosts entries of the endpoint and the node-loss detection timings of base.
+// joinPatches returns the patches of a joining node: the embedded ones its role takes, its node settings with the
+// proxy, the trusted CA certificates and the registry credentials, the registry mirrors, the hosts entries of the
+// endpoint and the node-loss detection timings of base.
 func joinPatches(base coreconfig.Provider, in JoinInput) ([]configpatcher.Patch, error) {
 	voting := in.Role == v1alpha1.NodeRoleVoting
 	embedded, err := loadPatches(Input{InstallerImage: in.InstallerImage, DataDisk: in.DataDisk}, func(name string) bool {
@@ -163,17 +170,19 @@ func joinPatches(base coreconfig.Provider, in JoinInput) ([]configpatcher.Patch,
 	if err != nil {
 		return nil, err
 	}
-	nodeIP := ""
+	nodeIP := in.NodeIP
 	if in.Address.IsValid() {
-		nodeIP = in.Address.Addr().String()
+		nodeIP = in.Address.Addr()
 	}
 	settings, err := nodePatches(Input{
-		HostName: in.HostName, Link: in.Link, Address: in.Address, Gateway: in.Gateway, DNS: in.DNS, NTP: in.NTP, NodeIP: nodeIP,
+		HostName: in.HostName, Link: in.Link, Address: in.Address, Gateway: in.Gateway, DNS: in.DNS, NTP: in.NTP,
+		NodeIP: addrString(nodeIP), Proxy: in.Proxy,
 	})
 	if err != nil {
 		return nil, err
 	}
-	mirrors, err := documentPatches(nodeconfig.RegistryMirrors(in.TrustedCA, in.Mirrors.Upstreams, in.Mirrors.Voting))
+	docs := append(nodeconfig.SecretDocuments(in.Secrets), nodeconfig.RegistryMirrors(in.TrustedCA, in.Mirrors.Upstreams, in.Mirrors.Voting)...)
+	mirrors, err := documentPatches(docs)
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +199,14 @@ func joinPatches(base coreconfig.Provider, in JoinInput) ([]configpatcher.Patch,
 		return nil, fmt.Errorf("load node detection patch: %w", err)
 	}
 	return slices.Concat(embedded, settings, mirrors, hostPatches, []configpatcher.Patch{timings}), nil
+}
+
+// addrString returns addr as a string, empty for the zero address.
+func addrString(addr netip.Addr) string {
+	if !addr.IsValid() {
+		return ""
+	}
+	return addr.String()
 }
 
 // withClusterIdentity returns cfg with the cluster's service-account issuer and API server certificate names, which

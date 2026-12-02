@@ -48,6 +48,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/manager"
+	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/registry"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
@@ -437,6 +438,9 @@ func newJoins(s services, backups *backup.Runner, addresses *cluster.Addresses) 
 				return false, err
 			}
 			return zot.HasImage(ctx, image)
+		},
+		Secrets: func(ctx context.Context, a *v1alpha1.Appliance) (nodeconfig.Secrets, error) {
+			return manager.NodeSecrets(ctx, s.direct, a)
 		},
 		Copies:    s.replicas.Sync,
 		Announce:  addresses.Reannounce,

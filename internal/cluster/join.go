@@ -22,6 +22,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
+	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/setup"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
@@ -99,6 +100,8 @@ type JoinDeps struct {
 	// Dial checks that address answers on the API server's port.
 	Dial  func(ctx context.Context, address string) error
 	Audit AuditWriter
+	// Secrets returns the trusted CA certificates and the registry credentials the running nodes get; none when unset.
+	Secrets func(ctx context.Context, a *v1alpha1.Appliance) (nodeconfig.Secrets, error)
 	// Upstreams are the registries zot mirrors.
 	Upstreams []string
 	// Release is the appliance release the cluster runs.
@@ -113,6 +116,11 @@ type JoinDeps struct {
 }
 
 func (d *JoinDeps) defaults() {
+	if d.Secrets == nil {
+		d.Secrets = func(context.Context, *v1alpha1.Appliance) (nodeconfig.Secrets, error) {
+			return nodeconfig.Secrets{}, nil
+		}
+	}
 	if d.FirstBoot == nil {
 		d.FirstBoot = NewFirstBoot()
 	}

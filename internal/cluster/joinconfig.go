@@ -110,6 +110,10 @@ func (j *Joins) joinConfig(ctx context.Context, n *v1alpha1.JoiningNode, s *sign
 	if err != nil {
 		return nil, err
 	}
+	// The credentials live only for this call and reach the node only over its pinned sign-in.
+	if in.Secrets, err = j.deps.Secrets(ctx, a); err != nil {
+		return nil, err
+	}
 	in.Mirrors.Upstreams = j.deps.Upstreams
 	for _, v := range voters {
 		in.Mirrors.Voting = append(in.Mirrors.Voting, v.Address)
@@ -131,15 +135,21 @@ func (j *Joins) joinConfig(ctx context.Context, n *v1alpha1.JoiningNode, s *sign
 }
 
 // joinInput returns the input of n's configuration from the cluster's facts, what the node reports and the
-// Appliance's name and time servers; the node's own servers when the Appliance names none.
+// Appliance's name and time servers and proxy; the node's own servers when the Appliance names none.
 func joinInput(n *v1alpha1.JoiningNode, facts clusterFacts, info setupapi.JoinInfo, a *v1alpha1.Appliance) (machineconfig.JoinInput, error) {
 	in := machineconfig.JoinInput{
 		Role: n.Role, ClusterName: facts.name, HostName: n.HostName, Endpoint: facts.endpoint,
 		ServiceAccountIssuer: facts.issuer, CertSANs: facts.sans, InstallerImage: facts.installer,
 		KubernetesVersion: facts.kubernetes, TrustedCA: facts.ca, NTP: a.Spec.NTP.Servers, StaticHosts: facts.hosts,
+		Proxy: nodeconfig.ProxyOf(a.Spec.Proxy),
 	}
 	if info.Link != nil {
 		in.Link = *info.Link
+	}
+	if info.Network.Address != nil {
+		if prefix, err := netip.ParsePrefix(*info.Network.Address); err == nil {
+			in.NodeIP = prefix.Addr()
+		}
 	}
 	for _, d := range info.Disks {
 		if d.Data && !d.System && d.Id != nil {
