@@ -20,6 +20,7 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/machine"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/meta"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime/extensions"
 	"github.com/siderolabs/talos/pkg/machinery/config/validation"
 
@@ -43,6 +44,8 @@ type JoinInput struct {
 	NTP     []string
 	// Endpoint is the cluster endpoint, at the cluster address.
 	Endpoint string
+	// StaticHosts are the hosts entries the voting nodes resolve the endpoint's external name with, none when DNS does.
+	StaticHosts []*network.StaticHostConfigV1Alpha1
 	// ServiceAccountIssuer and CertSANs are the voting nodes' service-account issuer and API server certificate names.
 	ServiceAccountIssuer string
 	CertSANs             []string
@@ -151,7 +154,7 @@ func Join(bundle *secrets.Bundle, in JoinInput) ([]byte, error) {
 var controlPlaneTemplates = []string{"cluster.yaml", "talos-api-access.yaml"}
 
 // joinPatches returns the patches of a joining node: the embedded ones its role takes, its node settings, the
-// registry mirrors and the node-loss detection timings of base.
+// registry mirrors, the hosts entries of the endpoint and the node-loss detection timings of base.
 func joinPatches(base coreconfig.Provider, in JoinInput) ([]configpatcher.Patch, error) {
 	voting := in.Role == v1alpha1.NodeRoleVoting
 	embedded, err := loadPatches(Input{InstallerImage: in.InstallerImage, DataDisk: in.DataDisk}, func(name string) bool {
@@ -174,11 +177,19 @@ func joinPatches(base coreconfig.Provider, in JoinInput) ([]configpatcher.Patch,
 	if err != nil {
 		return nil, err
 	}
+	hosts := make([]config.Document, len(in.StaticHosts))
+	for i, h := range in.StaticHosts {
+		hosts[i] = h
+	}
+	hostPatches, err := documentPatches(hosts)
+	if err != nil {
+		return nil, err
+	}
 	timings, err := configpatcher.LoadPatch(nodeconfig.NodeDetectionPatch(base.Documents(), voting))
 	if err != nil {
 		return nil, fmt.Errorf("load node detection patch: %w", err)
 	}
-	return slices.Concat(embedded, settings, mirrors, []configpatcher.Patch{timings}), nil
+	return slices.Concat(embedded, settings, mirrors, hostPatches, []configpatcher.Patch{timings}), nil
 }
 
 // withClusterIdentity returns cfg with the cluster's service-account issuer and API server certificate names, which

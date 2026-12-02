@@ -208,6 +208,28 @@ func TestJoinConfigCarriesTheNodeSettings(t *testing.T) {
 	}
 }
 
+// TestJoinConfigResolvesTheExternalName: a joining node resolves an external name the cluster reaches through a hosts
+// entry as the running nodes do, and carries none without one.
+func TestJoinConfigResolvesTheExternalName(t *testing.T) {
+	_, bundle := firstNode(t)
+	for _, role := range []v1alpha1.NodeRole{v1alpha1.NodeRoleVoting, v1alpha1.NodeRoleWorker} {
+		t.Run(string(role), func(t *testing.T) {
+			in := joinInput(role)
+			in.Endpoint = Endpoint("cluster.example.com")
+			host := network.NewStaticHostConfigV1Alpha1("192.0.2.50")
+			host.Hostnames = []string{"cluster.example.com"}
+			in.StaticHosts = []*network.StaticHostConfigV1Alpha1{host}
+			hosts := documents[*network.StaticHostConfigV1Alpha1](mustJoin(t, bundle, in))
+			if len(hosts) != 1 || hosts[0].MetaName != "192.0.2.50" || !slices.Equal(hosts[0].Hostnames, []string{"cluster.example.com"}) {
+				t.Errorf("hosts entries %v, want cluster.example.com at 192.0.2.50", hosts)
+			}
+			if hosts := documents[*network.StaticHostConfigV1Alpha1](mustJoin(t, bundle, joinInput(role))); len(hosts) != 0 {
+				t.Errorf("hosts entries %v without one, want none", hosts)
+			}
+		})
+	}
+}
+
 func TestJoinRefusesIncompleteInput(t *testing.T) {
 	_, bundle := firstNode(t)
 	for name, edit := range map[string]func(*JoinInput){

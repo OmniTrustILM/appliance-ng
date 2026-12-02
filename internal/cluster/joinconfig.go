@@ -9,6 +9,7 @@ import (
 	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/cri"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
@@ -25,12 +26,14 @@ type clusterFacts struct {
 	sans                                          []string
 	// ca is the CA zot's certificates are issued by, which the node's own zot is trusted with.
 	ca []byte
+	// hosts are the hosts entries that resolve the endpoint's external name without DNS.
+	hosts []*network.StaticHostConfigV1Alpha1
 }
 
 // factKinds are the kinds of the documents clusterFacts are read from.
 var factKinds = []string{
 	k8s.KubeClusterConfig, k8s.KubeAPIServerConfig, k8s.KubeServiceAccountConfig, runtime.UnattendedInstallConfigKind,
-	cri.RegistryTLSConfig,
+	cri.RegistryTLSConfig, network.StaticHostKind,
 }
 
 // facts reads clusterFacts from the running configuration of the local node.
@@ -75,6 +78,8 @@ func readFact(f *clusterFacts, doc configdoc.Document) {
 		if d.MetaName == nodeconfig.MirrorHost || len(f.ca) == 0 {
 			f.ca = []byte(d.TLSCA)
 		}
+	case *network.StaticHostConfigV1Alpha1:
+		f.hosts = append(f.hosts, d)
 	}
 }
 
@@ -131,7 +136,7 @@ func joinInput(n *v1alpha1.JoiningNode, facts clusterFacts, info setupapi.JoinIn
 	in := machineconfig.JoinInput{
 		Role: n.Role, ClusterName: facts.name, HostName: n.HostName, Endpoint: facts.endpoint,
 		ServiceAccountIssuer: facts.issuer, CertSANs: facts.sans, InstallerImage: facts.installer,
-		KubernetesVersion: facts.kubernetes, TrustedCA: facts.ca, NTP: a.Spec.NTP.Servers,
+		KubernetesVersion: facts.kubernetes, TrustedCA: facts.ca, NTP: a.Spec.NTP.Servers, StaticHosts: facts.hosts,
 	}
 	if info.Link != nil {
 		in.Link = *info.Link

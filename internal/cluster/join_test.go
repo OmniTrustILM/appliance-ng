@@ -1329,3 +1329,22 @@ func TestRunningAdditionKeepsItsPins(t *testing.T) {
 		t.Error("the configuration went over a sign-in pinned to another fingerprint")
 	}
 }
+
+// TestJoinInputResolvesTheExternalName: a joining node takes the hosts entry the running nodes resolve the external
+// name of the endpoint with, so that it reaches the cluster where DNS does not know the name.
+func TestJoinInputResolvesTheExternalName(t *testing.T) {
+	w := newJoinWorld(t, joinedAppliance())
+	local := w.talos.local.fakeNode
+	local.docs = append(local.docs, staticHost(v1alpha1.ClusterAddress{External: "cluster.example.com", ExternalAddress: "192.0.2.50"}))
+	facts, err := w.jobs.facts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := joinInput(&v1alpha1.JoiningNode{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleVoting}, facts, setupapi.JoinInfo{}, w.appliance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := in.StaticHosts; len(h) != 1 || h[0].MetaName != "192.0.2.50" || !slices.Equal(h[0].Hostnames, []string{"cluster.example.com"}) {
+		t.Errorf("hosts entries %v, want cluster.example.com at 192.0.2.50", h)
+	}
+}
