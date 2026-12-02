@@ -1584,7 +1584,7 @@ type CertificateInfo struct {
 	// Source `builtin` for the certificate the built-in CA issues, `secret` for an uploaded one, `acme` for one an ACME server issues.
 	Source CertificateInfoSource `json:"source"`
 
-	// UncoveredClusterAddress The first of the cluster address, a virtual address or an external name, and the console address that the uploaded certificate in use does not cover; clients that reach the cluster or the console by it see a name mismatch. Absent when both are covered, when no cluster address is set and for the built-in and ACME certificates.
+	// UncoveredClusterAddress The first cluster address that the certificate served does not cover; clients that reach the cluster or the console by it see a name mismatch. An uploaded certificate is checked against the cluster address, a virtual address or an external name, and the console address; an issued ACME certificate against the external name only. Absent when all are covered, when no such address is set and for the built-in certificate.
 	UncoveredClusterAddress *string `json:"uncoveredClusterAddress,omitempty"`
 }
 

@@ -88,18 +88,29 @@ func (s *Server) GetCertificate(ctx context.Context, _ GetCertificateRequestObje
 	return GetCertificate200JSONResponse(out), nil
 }
 
-// uncoveredClusterAddress returns the first of the cluster address of a and its console address that the uploaded
-// certificate in use does not cover, nil when it covers both; the built-in and ACME certificates follow both.
+// uncoveredClusterAddress returns the first cluster address of a that the certificate served does not cover, nil
+// when it covers them all. An uploaded certificate is checked against the cluster address and the console address,
+// an issued ACME one against the external name only, as ACME certificates carry no IP addresses. The built-in
+// certificate follows all of them.
 func (s *Server) uncoveredClusterAddress(ctx context.Context, a *v1alpha1.Appliance) (*string, error) {
 	address := a.Spec.Cluster.Address
-	if a.Spec.TLS.Source != v1alpha1.TLSSourceSecret || address.Host() == "" {
+	var hosts []string
+	switch {
+	case a.Spec.TLS.Source == v1alpha1.TLSSourceSecret && address.Host() != "":
+		hosts = []string{address.Host()}
+		if address.Console != "" {
+			hosts = append(hosts, address.Console)
+		}
+	case a.Spec.TLS.Source == v1alpha1.TLSSourceACME && address.External != "":
+		hosts = []string{address.External}
+	default:
 		return nil, nil
 	}
-	hosts := []string{address.Host()}
-	if address.Console != "" {
-		hosts = append(hosts, address.Console)
+	name, err := certs.ServedSecretName(ctx, s.deps.Reader, a)
+	if err != nil || name == certs.SecretName {
+		return nil, err
 	}
-	inUse, err := s.systemSecret(ctx, a.Spec.TLS.SecretRef)
+	inUse, err := s.systemSecret(ctx, name)
 	if err != nil || inUse == nil {
 		return nil, err
 	}

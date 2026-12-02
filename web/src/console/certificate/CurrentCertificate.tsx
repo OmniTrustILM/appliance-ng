@@ -20,7 +20,14 @@ export function CurrentCertificate({ info }: Readonly<{ info: CertificateInfo }>
   return (
     <>
       {notice && <Alert tone="warning">{notice}</Alert>}
-      {info.uncoveredClusterAddress && (
+      {info.uncoveredClusterAddress && info.source === 'acme' && (
+        <Alert tone="warning">
+          The ACME certificate does not cover {info.uncoveredClusterAddress}, the cluster's external name: clients that reach the
+          appliance by it see a name mismatch. Reach the appliance by its host names, or upload a certificate that covers the
+          external name.
+        </Alert>
+      )}
+      {info.uncoveredClusterAddress && info.source !== 'acme' && (
         <Alert tone="warning">
           The certificate does not cover {info.uncoveredClusterAddress}, the cluster or console address: clients that reach the
           appliance by it see a name mismatch. Upload a certificate that covers the cluster and console addresses.

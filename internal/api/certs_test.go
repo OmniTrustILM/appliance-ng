@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
@@ -906,5 +907,67 @@ func TestUploadedCertificateWarnsWithoutClusterAddress(t *testing.T) {
 	setAddress(v1alpha1.ClusterAddress{Virtual: "192.0.2.101"})
 	if info := h.certificateInfo(s); info.UncoveredClusterAddress != nil {
 		t.Errorf("warning %q for the built-in certificate", *info.UncoveredClusterAddress)
+	}
+}
+
+func TestACMECertificateWarnsAboutExternalName(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createCertificateAppliance(t)
+	ca := newTestCA(t)
+	body := obj{"directoryUrl": acmeDirectory, "email": "ops@example.com", "eabKeyId": "kid", "eabHmac": "aG1hYw",
+		"caBundle": string(ca.pem), "solver": obj{"type": "http01"}}
+	wantStatus(t, h.request(http.MethodPut, pathACME, body, s), http.StatusAccepted)
+	setAddress := func(address v1alpha1.ClusterAddress) {
+		a := getAppliance(t)
+		a.Spec.Cluster.Address = address
+		if err := testClient.Update(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setAddress(v1alpha1.ClusterAddress{External: "cluster.example.com"})
+
+	// Until the ACME certificate is issued, the built-in one is served, and it follows the external name.
+	if info := h.certificateInfo(s); info.UncoveredClusterAddress != nil {
+		t.Errorf("warning %q before the ACME certificate is issued", *info.UncoveredClusterAddress)
+	}
+
+	issueACME := func(hosts ...string) {
+		key := newECKey(t)
+		template := &x509.Certificate{
+			SerialNumber: big.NewInt(time.Now().UnixNano()), DNSNames: hosts,
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, key.Public(), ca.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: certs.ACMESecretName}}
+		if _, err := controllerutil.CreateOrUpdate(context.Background(), testClient, secret, func() error {
+			secret.Type = corev1.SecretTypeTLS
+			secret.Data = map[string][]byte{
+				corev1.TLSCertKey:       pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+				corev1.TLSPrivateKeyKey: pkcs8PEM(t, key),
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	issueACME("appliance.example.com")
+	if info := h.certificateInfo(s); info.UncoveredClusterAddress == nil || *info.UncoveredClusterAddress != "cluster.example.com" {
+		t.Errorf("warning %v, want the uncovered external name", info.UncoveredClusterAddress)
+	}
+
+	// ACME certificates carry no IP addresses, so the virtual and console addresses are not warned about.
+	setAddress(v1alpha1.ClusterAddress{Virtual: "192.0.2.100", Console: "192.0.2.110"})
+	if info := h.certificateInfo(s); info.UncoveredClusterAddress != nil {
+		t.Errorf("warning %q for a virtual address", *info.UncoveredClusterAddress)
+	}
+
+	setAddress(v1alpha1.ClusterAddress{External: "cluster.example.com"})
+	issueACME("appliance.example.com", "cluster.example.com")
+	if info := h.certificateInfo(s); info.UncoveredClusterAddress != nil {
+		t.Errorf("warning %q for a covering ACME certificate", *info.UncoveredClusterAddress)
 	}
 }

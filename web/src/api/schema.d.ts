@@ -2241,7 +2241,7 @@ export interface components {
             csrPending: boolean;
             certificate?: components["schemas"]["CertificateDetails"];
             acme?: components["schemas"]["AcmeInfo"];
-            /** @description The first of the cluster address, a virtual address or an external name, and the console address that the uploaded certificate in use does not cover; clients that reach the cluster or the console by it see a name mismatch. Absent when both are covered, when no cluster address is set and for the built-in and ACME certificates. */
+            /** @description The first cluster address that the certificate served does not cover; clients that reach the cluster or the console by it see a name mismatch. An uploaded certificate is checked against the cluster address, a virtual address or an external name, and the console address; an issued ACME certificate against the external name only. Absent when all are covered, when no such address is set and for the built-in certificate. */
             uncoveredClusterAddress?: string;
         };
         /** @description The ACME settings, present when the source is `acme`. Never a secret value. */
