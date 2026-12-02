@@ -483,6 +483,41 @@ func TestReconcileACMEServesTheBuiltinCertificateUntilIssued(t *testing.T) {
 	}
 }
 
+// TestACMECertificateCoversTheExternalName: the console and ILM are reached by the cluster's external name, which the
+// ACME certificate and the ILM profile's pre-authorized identifiers cover, without the nodes' host names.
+func TestACMECertificateCoversTheExternalName(t *testing.T) {
+	cleanCertificates(t)
+	createAppliance(t, v1alpha1.ApplianceSpec{
+		Cluster: v1alpha1.ClusterSpec{
+			Address: v1alpha1.ClusterAddress{External: "ilm.example.com"},
+			Nodes: []v1alpha1.ClusterNode{
+				{HostName: "appliance.example.com", Address: "192.0.2.10/24"},
+				{HostName: "node2.example.com", Address: "192.0.2.11/24"},
+			},
+		},
+		Platform: &v1alpha1.PlatformSpec{HostName: "pki.example.com"},
+		TLS: v1alpha1.TLSSpec{Source: v1alpha1.TLSSourceACME, ACME: &v1alpha1.ACMESpec{
+			DirectoryURL: acmeDirectory, Solver: v1alpha1.ACMESolver{Type: v1alpha1.ACMESolverHTTP01},
+		}},
+	})
+	r, _ := newReconciler(testClient, &fakeCluster{})
+	runReconcile(t, r)
+	want := []string{"appliance.example.com", "pki.example.com", "ilm.example.com"}
+	if dns, _, _ := unstructured.NestedStringSlice(acmeCertificate(t).Object, "spec", "dnsNames"); !reflect.DeepEqual(dns, want) {
+		t.Errorf("ACME dnsNames %v, want %v", dns, want)
+	}
+	if got := acmeHosts(getAppliance(t)); !reflect.DeepEqual(got, want) {
+		t.Errorf("ACME hosts %v, want %v", got, want)
+	}
+	same := &v1alpha1.Appliance{Spec: v1alpha1.ApplianceSpec{
+		Cluster:  v1alpha1.ClusterSpec{Address: v1alpha1.ClusterAddress{External: "pki.example.com"}, Nodes: []v1alpha1.ClusterNode{{HostName: "appliance.example.com"}}},
+		Platform: &v1alpha1.PlatformSpec{HostName: "pki.example.com"},
+	}}
+	if got := acmeHosts(same); !reflect.DeepEqual(got, []string{"appliance.example.com", "pki.example.com"}) {
+		t.Errorf("ACME hosts %v, want the external name once", got)
+	}
+}
+
 func TestReconcileACMEIsNotReadyWhileTheBuiltinCertificateIsServed(t *testing.T) {
 	cleanCertificates(t)
 	createAppliance(t, v1alpha1.ApplianceSpec{
