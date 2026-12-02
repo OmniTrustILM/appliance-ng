@@ -19,7 +19,7 @@ test('add two nodes', async ({ page }, info) => {
   await expect(page.getByRole('heading', { name: 'Cluster', exact: true })).toBeVisible();
   await expect(page.getByRole('row')).toHaveCount(2);
   await expect(page.getByRole('region', { name: 'Cluster address' }))
-    .toContainText("Point the console's host name at 192.0.2.101 and ILM's host name at 192.0.2.100");
+    .toContainText("Point ILM's host name at 192.0.2.100 and the console's own host name at 192.0.2.101");
   await page.screenshot({ path: info.outputPath('cluster-one-node.png'), fullPage: true });
 
   await page.getByRole('button', { name: 'Add node' }).click();
