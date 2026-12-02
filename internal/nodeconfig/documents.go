@@ -91,8 +91,8 @@ func TimeSyncConfig(ntp []string) *network.TimeSyncConfigV1Alpha1 {
 
 // EnvironmentConfig returns the document with the environment of the node's services: client-go's HTTP/2 health
 // check, so that the kubelet drops a connection held to a lost node's API server, through KubePrism, before its node
-// misses the grace period, and the proxy environment of p for the node at nodeIP, which pulls through the zot of the
-// voting nodes at mirrors past the proxy.
+// misses the grace period, and the proxy environment of p for the node at nodeIP, which reaches the zot of the voting
+// nodes at mirrors past the proxy.
 func EnvironmentConfig(p *Proxy, nodeIP string, mirrors []netip.Addr) *runtime.EnvironmentV1Alpha1 {
 	doc := runtime.NewEnvironmentV1Alpha1()
 	doc.EnvironmentVariables = map[string]string{}
@@ -104,7 +104,9 @@ func EnvironmentConfig(p *Proxy, nodeIP string, mirrors []netip.Addr) *runtime.E
 	}
 	extra := make([]string, 0, len(mirrors)+1)
 	for _, addr := range mirrors {
-		extra = append(extra, addr.String())
+		if addr.String() != nodeIP {
+			extra = append(extra, addr.String())
+		}
 	}
 	if p.NoProxy != "" {
 		extra = append(extra, p.NoProxy)

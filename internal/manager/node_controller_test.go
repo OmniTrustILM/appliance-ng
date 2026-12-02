@@ -141,15 +141,16 @@ func (f *fakeNodeConfig) document(t *testing.T, id string) configdoc.Document {
 // firstBootDocuments are the node documents first boot generates for spec, with its static address on testLink.
 func firstBootDocuments(t *testing.T, spec v1alpha1.ApplianceSpec) []configdoc.Document {
 	t.Helper()
-	return nodeDocuments(t, spec, *spec.FirstNode())
+	return nodeDocuments(t, spec, *spec.FirstNode(), nil)
 }
 
-// nodeDocuments are the node documents of the node of entry of spec, with its static address on testLink.
-func nodeDocuments(t *testing.T, spec v1alpha1.ApplianceSpec, entry v1alpha1.ClusterNode) []configdoc.Document {
+// nodeDocuments are the node documents of the node of entry of spec, with its static address on testLink, in a
+// cluster whose voting nodes are at voting.
+func nodeDocuments(t *testing.T, spec v1alpha1.ApplianceSpec, entry v1alpha1.ClusterNode, voting []netip.Addr) []configdoc.Document {
 	t.Helper()
 	address := netip.MustParsePrefix(entry.Address)
 	link := nodeconfig.LinkConfig(testLink, address, netip.MustParseAddr(entry.Gateway))
-	docs, err := nodeconfig.Render(&v1alpha1.Appliance{Spec: spec}, nodeconfig.Node{Entry: &entry, IP: address.Addr().String(), Link: link}, nodeconfig.Secrets{})
+	docs, err := nodeconfig.Render(&v1alpha1.Appliance{Spec: spec}, nodeconfig.Node{Entry: &entry, IP: address.Addr().String(), Link: link, Voting: voting}, nodeconfig.Secrets{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,8 +693,14 @@ func startCluster(t *testing.T, spec v1alpha1.ApplianceSpec) (first, second *fak
 	createAppliance(t, spec)
 	createNode(t, testBootID)
 	createKubeNode(t, "node2", "192.0.2.20", "boot-2")
-	first = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[0])}
-	second = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[1])}
+	var voting []netip.Addr
+	for _, n := range spec.Cluster.Nodes[:2] {
+		if n.Voting() {
+			voting = append(voting, netip.MustParsePrefix(n.Address).Addr())
+		}
+	}
+	first = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[0], voting)}
+	second = &fakeNodeConfig{docs: nodeDocuments(t, spec, spec.Cluster.Nodes[1], voting)}
 	cluster = &fakeTalosCluster{nodes: map[string]talos.Node{"talos-node": first, "node2": second}}
 	return first, second, cluster, newClusterReconciler(cluster)
 }
@@ -887,16 +894,9 @@ func kubernetesDocuments(voting bool) []configdoc.Document {
 // TestReconcileConfiguresWorkers: a worker gets the kubelet's node-loss detection timing and pulls through the voting
 // nodes' zot; the voting node gets the controller manager's timing too and pulls through its own zot.
 func TestReconcileConfiguresWorkers(t *testing.T) {
-	spec := clusterSpec(v1alpha1.NodeRoleWorker)
-	voting, worker, _, r := startCluster(t, spec)
+	voting, worker, _, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleWorker))
 	voting.docs = append(voting.docs, kubernetesDocuments(true)...)
 	worker.docs = append(worker.docs, kubernetesDocuments(false)...)
-	// A worker joins with the voting node's zot left out of the proxy.
-	for i, doc := range worker.docs {
-		if doc.Kind() == runtime.EnvironmentConfigKind {
-			worker.docs[i] = nodeconfig.EnvironmentConfig(nodeconfig.ProxyOf(spec.Proxy), "192.0.2.20", []netip.Addr{netip.MustParseAddr("192.0.2.10")})
-		}
-	}
 	issueRootCA(t)
 	zot := mirrorReconciler(voting, &fakeCluster{})
 	r.Cluster, r.Upstreams, r.Steps = zot.Cluster, zot.Upstreams, zot.Steps

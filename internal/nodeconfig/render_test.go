@@ -219,26 +219,26 @@ func TestKubeletDropsDeadAPIConnections(t *testing.T) {
 	}
 }
 
-// TestWorkerReachesZotPastTheProxy: a worker pulls through the zot of the voting nodes, whose addresses its no-proxy
-// list holds before the administrator's entries; a voting node pulls through its own zot on the loopback.
-func TestWorkerReachesZotPastTheProxy(t *testing.T) {
-	voting := []netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr("10.0.1.12")}
+// TestNodeReachesZotPastTheProxy: every node's no-proxy list holds the addresses of the voting nodes, whose zot the
+// nodes pull through, before the administrator's entries; a voting node's own address is listed once.
+func TestNodeReachesZotPastTheProxy(t *testing.T) {
 	for name, tc := range map[string]struct {
-		registry *nodeconfig.Registry
-		want     string
+		voting []netip.Addr
+		want   string
 	}{
-		"worker":        {&nodeconfig.Registry{CA: []byte("ca"), Upstreams: []string{"ghcr.io"}, Voting: voting}, nodeconfig.NoProxy(nodeIP, "10.0.1.11,10.0.1.12,.example.com")},
-		"voting node":   {&nodeconfig.Registry{CA: []byte("ca"), Upstreams: []string{"ghcr.io"}}, nodeconfig.NoProxy(nodeIP, ".example.com")},
-		"zot not ready": {nil, nodeconfig.NoProxy(nodeIP, ".example.com")},
+		"worker":           {[]netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr("10.0.1.12")}, nodeconfig.NoProxy(nodeIP, "10.0.1.11,10.0.1.12,.example.com")},
+		"voting node":      {[]netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr(nodeIP)}, nodeconfig.NoProxy(nodeIP, "10.0.1.11,.example.com")},
+		"only voting node": {[]netip.Addr{netip.MustParseAddr(nodeIP)}, nodeconfig.NoProxy(nodeIP, ".example.com")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, doc := range render(t, appliance(), nodeconfig.Node{IP: nodeIP, Link: runningLink(), Registry: tc.registry}) {
+			for _, doc := range render(t, appliance(), nodeconfig.Node{IP: nodeIP, Link: runningLink(), Voting: tc.voting}) {
 				if env, ok := doc.(*runtime.EnvironmentV1Alpha1); ok && env.EnvironmentVariables["NO_PROXY"] != tc.want {
 					t.Errorf("NO_PROXY %q, want %q", env.EnvironmentVariables["NO_PROXY"], tc.want)
 				}
 			}
 		})
 	}
+	voting := []netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr("10.0.1.12")}
 	if got, want := nodeconfig.EnvironmentConfig(&nodeconfig.Proxy{HTTP: proxyURL}, nodeIP, voting).EnvironmentVariables["NO_PROXY"], nodeconfig.NoProxy(nodeIP, "10.0.1.11,10.0.1.12"); got != want {
 		t.Errorf("NO_PROXY without the administrator's entries %q, want %q", got, want)
 	}

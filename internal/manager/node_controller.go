@@ -290,7 +290,7 @@ func (r *NodeReconciler) configure(ctx context.Context, a *v1alpha1.Appliance, t
 		zot.Voting = in.voting
 	}
 	waiting := zot == nil && slices.ContainsFunc(r.Steps, isRegistryStep)
-	rendered, err := nodeconfig.Render(a, nodeconfig.Node{Entry: entry, IP: nodeIP(entry, kn), Link: nodeconfig.StaticLink(running), Registry: zot}, in.secrets)
+	rendered, err := nodeconfig.Render(a, nodeconfig.Node{Entry: entry, IP: nodeIP(entry, kn), Link: nodeconfig.StaticLink(running), Registry: zot, Voting: in.voting}, in.secrets)
 	if err != nil {
 		// Nothing changes until the Appliance does, which the watch reports.
 		logger.Error(err, "the node settings do not fit the node")

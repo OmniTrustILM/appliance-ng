@@ -55,7 +55,7 @@ type Input struct {
 	NTP []string
 	// Proxy is the outbound HTTP proxy, if any.
 	Proxy *Proxy
-	// Mirrors are the addresses of the voting nodes whose zot the node pulls through, which the proxy leaves out.
+	// Mirrors are the addresses of the voting nodes, whose zot the node reaches past the proxy.
 	Mirrors []netip.Addr
 	// DataDisk is the serial, else the WWID, of the empty disk that holds the data volume; empty puts the data volume
 	// on the system disk, behind the other volumes.

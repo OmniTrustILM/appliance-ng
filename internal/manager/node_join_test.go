@@ -28,8 +28,8 @@ func ofJoinedKinds(docs []configdoc.Document) []configdoc.Document {
 }
 
 // TestJoinedNodeNeedsNoReboot: the proxy environment, the trusted CA certificates and the registry credentials a worker
-// or a voting node joins with are those the node settings render for it once zot serves it, so that the first pass
-// over the joined node changes none of them and records no reboot.
+// or a voting node joins with are those the node settings render for it once it is recorded, a voting node among the
+// voting nodes, so that the first pass over the joined node changes none of them and records no reboot.
 func TestJoinedNodeNeedsNoReboot(t *testing.T) {
 	cert, _, err := firstboot.SelfSigned([]string{"ca"})
 	if err != nil {
@@ -42,7 +42,7 @@ func TestJoinedNodeNeedsNoReboot(t *testing.T) {
 	}
 	a := &v1alpha1.Appliance{Spec: v1alpha1.ApplianceSpec{Proxy: &v1alpha1.ProxySpec{HTTP: "http://proxy.example.com:3128", NoProxy: ".example.com"}}}
 	creds := nodeconfig.Secrets{TrustedRoots: string(ca), Registries: []nodeconfig.RegistryAuth{{Host: "registry.example.com", Username: "pull", Password: "secret"}}}
-	voting := []netip.Addr{netip.MustParseAddr("10.0.2.15")}
+	others := []netip.Addr{netip.MustParseAddr("10.0.2.15"), netip.MustParseAddr("10.0.2.17")}
 
 	for _, role := range []v1alpha1.NodeRole{v1alpha1.NodeRoleWorker, v1alpha1.NodeRoleVoting} {
 		t.Run(string(role), func(t *testing.T) {
@@ -52,7 +52,7 @@ func TestJoinedNodeNeedsNoReboot(t *testing.T) {
 				Address: netip.MustParsePrefix(entry.Address), Gateway: netip.MustParseAddr("10.0.2.1"), Endpoint: machineconfig.Endpoint("10.0.2.100"),
 				ServiceAccountIssuer: machineconfig.Endpoint("10.0.2.15"), CertSANs: []string{"10.0.2.15"},
 				InstallerImage: "ghcr.io/example/installer:1.0.0", TrustedCA: ca, Proxy: nodeconfig.ProxyOf(a.Spec.Proxy), Secrets: creds,
-				Mirrors: machineconfig.Mirrors{Upstreams: []string{"ghcr.io"}, Voting: voting},
+				Mirrors: machineconfig.Mirrors{Upstreams: []string{"ghcr.io"}, Voting: others},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -61,12 +61,12 @@ func TestJoinedNodeNeedsNoReboot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The node controller has a worker pull through the voting nodes' zot and a voting node through its own.
-			zot := &nodeconfig.Registry{CA: ca, Upstreams: []string{"ghcr.io"}}
-			if role == v1alpha1.NodeRoleWorker {
-				zot.Voting = voting
+			// Recorded, a voting node is the last of the voting nodes; a worker pulls through the others' zot.
+			voting, zot := others, &nodeconfig.Registry{CA: ca, Upstreams: []string{"ghcr.io"}, Voting: others}
+			if role == v1alpha1.NodeRoleVoting {
+				voting, zot.Voting = append(slices.Clone(others), netip.MustParseAddr("10.0.2.16")), nil
 			}
-			rendered, err := nodeconfig.Render(a, nodeconfig.Node{Entry: &entry, IP: "10.0.2.16", Registry: zot}, creds)
+			rendered, err := nodeconfig.Render(a, nodeconfig.Node{Entry: &entry, IP: "10.0.2.16", Registry: zot, Voting: voting}, creds)
 			if err != nil {
 				t.Fatal(err)
 			}
