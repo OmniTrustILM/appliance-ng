@@ -1493,3 +1493,24 @@ func TestJoinConfigCarriesTheNodeEnvironment(t *testing.T) {
 		t.Errorf("%d trusted roots and %d registry credentials, want one each", roots, auths)
 	}
 }
+
+// TestAdditionForgetsOnlyItsSignIns: the end of an addition forgets the sign-ins of its nodes and keeps that of a
+// node probed meanwhile, whose setup session stays open.
+func TestAdditionForgetsOnlyItsSignIns(t *testing.T) {
+	w := newJoinWorld(t, joinedAppliance())
+	probed := &signIn{session: &recordingSession{}, fingerprint: "CC:DD", code: "B"}
+	w.jobs.keep("192.0.2.50", &signIn{session: &recordingSession{}, fingerprint: "AA:BB", code: "A"})
+	w.jobs.keep("192.0.2.51", probed)
+	if !w.jobs.begin() {
+		t.Fatal("an addition runs")
+	}
+	join := &v1alpha1.NodeJoin{Nodes: []v1alpha1.JoiningNode{{HostName: "ilm2.example.com", SetupAddress: "192.0.2.50", Step: v1alpha1.JoinStepDone}}}
+	w.jobs.run(context.Background(), join, func() {})
+
+	if got := w.jobs.signedIn("192.0.2.50"); got != nil {
+		t.Errorf("sign-in %+v of the added node kept", got)
+	}
+	if got := w.jobs.signedIn("192.0.2.51"); got != probed {
+		t.Errorf("sign-in of the probed node %+v, want it kept", got)
+	}
+}

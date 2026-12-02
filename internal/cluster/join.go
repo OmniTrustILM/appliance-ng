@@ -203,11 +203,13 @@ func (j *Joins) end() {
 	j.running = false
 }
 
-// forget forgets the sign-ins with their codes once an addition ended.
-func (j *Joins) forget() {
+// forget forgets the sign-ins of the nodes of join with their codes once it ended, keeping those of other nodes.
+func (j *Joins) forget(join *v1alpha1.NodeJoin) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	clear(j.signIns)
+	for _, n := range join.Nodes {
+		delete(j.signIns, n.SetupAddress)
+	}
 }
 
 func (j *Joins) busy() bool {
@@ -548,7 +550,7 @@ func (j *Joins) KeepResuming(ctx context.Context) error {
 // addition; one cut off by the end of ctx is left for Resume.
 func (j *Joins) run(ctx context.Context, join *v1alpha1.NodeJoin, release func()) {
 	defer j.end()
-	defer j.forget()
+	defer j.forget(join)
 	defer release()
 	for i := range join.Nodes {
 		if err := j.runNode(ctx, join, &join.Nodes[i]); err != nil {
