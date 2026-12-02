@@ -221,6 +221,15 @@ func TestGetAppliance(t *testing.T) {
 	}
 }
 
+// TestGetApplianceExternalAddress: an external name with an address override reports the address, which the nodes
+// resolve the name to instead of DNS.
+func TestGetApplianceExternalAddress(t *testing.T) {
+	got := clusterSettings(v1alpha1.ClusterSpec{Address: v1alpha1.ClusterAddress{External: "cluster.example.com", ExternalAddress: "192.0.2.50"}})
+	if a := got.Address; a == nil || deref(a.External) != "cluster.example.com" || deref(a.ExternalAddress) != "192.0.2.50" || a.Virtual != nil {
+		t.Errorf("address = %+v, want the external name and its address", got.Address)
+	}
+}
+
 func TestGetApplianceWithoutOptionalSettings(t *testing.T) {
 	h := newHarness(t)
 	s := h.signIn()
