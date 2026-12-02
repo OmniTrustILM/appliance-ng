@@ -348,8 +348,18 @@ describe('ClusterPage', () => {
     const card = await screen.findByRole('region', { name: 'Cluster address' });
     expect(card).toHaveTextContent(/192\.0\.2\.100, a virtual address, held by ilm1\.example\.com/i);
     expect(card).toHaveTextContent(/console .*192\.0\.2\.101, held by ilm2\.example\.com/i);
-    expect(card).toHaveTextContent(/point the console's host name at 192\.0\.2\.101 and ilm's host name at 192\.0\.2\.100/i);
+    expect(card).toHaveTextContent(/point ilm's host name at 192\.0\.2\.100 and the console's own host name at 192\.0\.2\.101/i);
+    expect(card).toHaveTextContent(/cannot share one host name/i);
     expect(screen.getByRole('button', { name: 'Change the cluster address' })).toBeInTheDocument();
+  });
+
+  it('limits an external name to the voting nodes', async () => {
+    stubApi({ [CLUSTER]: [200, cluster({ address: { external: 'cluster.example.com' }, addressChange: { ...doneAddress, address: { external: 'cluster.example.com' } } })] });
+    renderPage();
+    const card = await screen.findByRole('region', { name: 'Cluster address' });
+    expect(card).toHaveTextContent(/point the ilm host name at cluster\.example\.com in DNS; the console is the same name on port 8443/i);
+    expect(card).toHaveTextContent(/must reach the voting nodes only/i);
+    expect(card).toHaveTextContent(/voting nodes only, on ports 443, 8443 and 6443/i);
   });
 
   it('shows a refused console address at its field', async () => {

@@ -44,7 +44,8 @@ function InUse({ cluster }: Readonly<{ cluster: Cluster }>) {
       <>
         <p className="mb-1 text-sm">The cluster is reached at <span className="font-mono">{address}</span>, an external name.</p>
         <p className="mb-5 text-sm text-content-muted">
-          Point the ILM host name (and the console&apos;s, if separate) at {address} in DNS. The nodes&apos; own addresses keep answering.
+          Point the ILM host name at {address} in DNS; the console is the same name on port 8443. {address} must reach the voting nodes only.
+          The nodes&apos; own addresses keep answering.
         </p>
       </>
     );
@@ -57,7 +58,7 @@ function InUse({ cluster }: Readonly<{ cluster: Cluster }>) {
       </p>
       <p className="mb-5 text-sm text-content-muted">
         {consoleAt
-          ? `Point the console's host name at ${consoleAt} and ILM's host name at ${address} in DNS.`
+          ? `Point ILM's host name at ${address} and the console's own host name at ${consoleAt} in DNS. ILM and the console cannot share one host name.`
           : `Point the ILM host name at ${address} in DNS.`}
         {' '}The nodes&apos; own addresses keep answering.
       </p>
@@ -114,7 +115,7 @@ export function AddressCard({ cluster, onChanged }: AddressCardProps) {
             <ChoiceField type="radio" name="kind" label="Virtual address" checked={kind === 'virtual'} onChange={() => setKind('virtual')}
               description="Two free IPv4 addresses in the voting nodes' network, one for ILM and one for the console, each announced by the node that holds it." />
             <ChoiceField type="radio" name="kind" label="External name" checked={kind === 'external'} onChange={() => setKind('external')}
-              description="A DNS name of your load balancer or round-robin DNS that points at every node on ports 443, 8443 and 6443." />
+              description="A DNS name of your load balancer or round-robin DNS that points at the voting nodes only, on ports 443, 8443 and 6443: the other nodes serve none of them." />
           </div>
           {kind === 'virtual' ? (
             <>
