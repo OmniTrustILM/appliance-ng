@@ -46,6 +46,10 @@ const (
 // The hard-loss bar: ILM back within 60 s, the console within 30 s.
 var probeBars = map[string]int64{probeILM: 60, probeWrite: 60, probeConsole: 30}
 
+// plannedBars is the planned-work bar, before the baseline: no run of failed ILM requests longer than 10 s. The
+// console's is not judged.
+var plannedBars = map[string]int64{probeILM: 10, probeWrite: 10}
+
 // probeCommand runs drive probe start|stop|report.
 func probeCommand(ctx context.Context, o options) error {
 	switch o.action {
@@ -178,8 +182,8 @@ func probeStop(o options) error {
 	return errors.New("the probe did not stop")
 }
 
-// probeReport reads the probe log in o.dir, reports each target's outage after the event at o.event and the
-// acknowledged writes ILM does not list, and fails when they are outside the hard-loss bar.
+// probeReport reads the probe log in o.dir, reports each target's planned work before o.baselineFrom, its outage after
+// the event at o.event and the acknowledged writes ILM does not list, and fails when they are outside the bars.
 func probeReport(ctx context.Context, o options) error {
 	f, err := os.Open(filepath.Join(o.dir, probeLogName))
 	if err != nil {
@@ -371,9 +375,9 @@ func lostWrites(samples []sample, listed []string) []string {
 	return lost
 }
 
-// probeVerdict prints every target's baseline and outage and the lost writes, and fails for a target that failed more
-// than baselineFailureLimit of its requests before the event, was not back for good within its bar, never answered
-// again, or a lost write.
+// probeVerdict prints every target's planned work, baseline and outage and the lost writes, and fails for a target
+// whose planned work failed longer in a row than its planned-work bar, that failed more than baselineFailureLimit of its
+// requests before the event, was not back for good within its bar, never answered again, or a lost write.
 func probeVerdict(out map[string]outage, lost []string) error {
 	var over []string
 	for _, target := range []string{probeILM, probeWrite, probeConsole} {
@@ -381,7 +385,14 @@ func probeVerdict(out map[string]outage, lost []string) error {
 		if !ok {
 			continue
 		}
-		fmt.Printf("drive: probe %s: planned work before the baseline, longest failing run %ds (not judged)\n", target, o.PlannedLongest)
+		if bar, judged := plannedBars[target]; judged {
+			fmt.Printf("drive: probe %s: planned work before the baseline, longest failing run %ds (bar %ds)\n", target, o.PlannedLongest, bar)
+			if o.PlannedLongest > bar {
+				over = append(over, fmt.Sprintf("%s failed %ds in a row during the planned work (bar %ds)", target, o.PlannedLongest, bar))
+			}
+		} else {
+			fmt.Printf("drive: probe %s: planned work before the baseline, longest failing run %ds (not judged)\n", target, o.PlannedLongest)
+		}
 		fmt.Printf("drive: probe %s: baseline %d of %d failing\n", target, o.BaselineFailing, o.BaselineTotal)
 		if o.BaselineTotal == 0 || float64(o.BaselineFailing) > baselineFailureLimit*float64(o.BaselineTotal) {
 			over = append(over, fmt.Sprintf("%s baseline %d of %d failing (limit %.0f%%)", target, o.BaselineFailing,

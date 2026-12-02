@@ -162,7 +162,7 @@ func TestProbeReportRefusesANoisyBaseline(t *testing.T) {
 }
 
 // TestProbeBaselineStartsAfterThePlannedWork: failures during the switchover before --baseline-from are planned work,
-// reported but not judged; the clean baseline after it passes.
+// judged by the planned-work bar instead of the baseline; the clean baseline after it passes.
 func TestProbeBaselineStartsAfterThePlannedWork(t *testing.T) {
 	var b strings.Builder
 	for at := 940; at <= 1010; at++ {
@@ -182,11 +182,53 @@ func TestProbeBaselineStartsAfterThePlannedWork(t *testing.T) {
 	}
 	var verdict error
 	out := captureStdout(t, func() { verdict = probeVerdict(map[string]outage{probeILM: got}, nil) })
-	if verdict != nil || !strings.Contains(out, "planned work before the baseline, longest failing run 8s (not judged)") {
+	if verdict != nil || !strings.Contains(out, "planned work before the baseline, longest failing run 8s (bar 10s)") {
 		t.Errorf("verdict = %v, want a pass that reports the planned work\n%s", verdict, out)
 	}
 	_ = captureStdout(t, func() { verdict = probeVerdict(outages(samples, 1000, 0), nil) })
 	if verdict == nil {
 		t.Error("the same log without --baseline-from passed, want its 8 failing seconds to fail the baseline")
+	}
+}
+
+// TestProbeJudgesThePlannedWork: before --baseline-from, while the cluster grows, ILM's health and writes may fail for
+// at most 10 s in a row; the console's failures there are reported only.
+func TestProbeJudgesThePlannedWork(t *testing.T) {
+	plannedLog := func(writeFailing int) string {
+		var b strings.Builder
+		for at := 900; at <= 1010; at++ {
+			ilm, write, console := 200, 201, 200
+			if at >= 920 && at < 930 {
+				ilm = 502
+			}
+			if at >= 940 && at < 940+writeFailing {
+				write = 401
+			}
+			if at >= 950 && at < 975 {
+				console = 0
+			}
+			fmt.Fprintf(&b, "%d ilm %d\n%d write %d probe-%d\n%d console %d\n", at, ilm, at, write, at, at, console)
+		}
+		return b.String()
+	}
+	for _, tc := range []struct {
+		writeFailing int
+		over         bool
+	}{{10, false}, {11, true}} {
+		samples, err := parseProbeLog(strings.NewReader(plannedLog(tc.writeFailing)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var verdict error
+		out := captureStdout(t, func() { verdict = probeVerdict(outages(samples, 1000, 980), nil) })
+		if over := verdict != nil && strings.Contains(verdict.Error(), fmt.Sprintf("write failed %ds in a row during the planned work (bar 10s)", tc.writeFailing)); over != tc.over {
+			t.Errorf("writes failing %ds: verdict = %v, want over the bar %v\n%s", tc.writeFailing, verdict, tc.over, out)
+		}
+		if verdict != nil && (strings.Contains(verdict.Error(), "ilm") || strings.Contains(verdict.Error(), "console")) {
+			t.Errorf("writes failing %ds: verdict = %v, want ILM's 10 s within the bar and the console not judged", tc.writeFailing, verdict)
+		}
+		if !strings.Contains(out, "console: planned work before the baseline, longest failing run 25s (not judged)") {
+			t.Errorf("writes failing %ds: report does not show the console's planned work as not judged:\n%s", tc.writeFailing, out)
+		}
 	}
 }

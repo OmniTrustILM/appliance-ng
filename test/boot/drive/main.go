@@ -111,11 +111,11 @@
 // roles it holds to --out. They print host names, steps, fingerprints and counts, never a setup code.
 // probe start probes once a second, until probe stop, ILM's health and a new ILM group through the ILM at --ui-url
 // reached at --ui-addr with the administrator credential, and the console's /healthz at --url, logging each answer to
-// probe.log in --dir. probe report prints the longest failing run before --baseline-from as planned work, not judged,
-// each target's failures from --baseline-from to --event and, after it, its longest failing run, failing seconds, time
-// to the first success and time until it is back for good, and the acknowledged writes ILM does not list. It fails
-// outside the hard-loss bar (probeBars in probe.go), when an acknowledged write is lost, and when more than
-// baselineFailureLimit of a target's baseline requests failed.
+// probe.log in --dir. probe report prints the longest failing run before --baseline-from as planned work, each
+// target's failures from --baseline-from to --event and, after it, its longest failing run, failing seconds, time to
+// the first success and time until it is back for good, and the acknowledged writes ILM does not list. It fails
+// outside the planned-work bar (plannedBars in probe.go) or the hard-loss bar (probeBars), when an acknowledged write
+// is lost, and when more than baselineFailureLimit of a target's baseline requests failed.
 //
 // Every connection is verified. part1 trusts the self-signed certificate of the first-boot service given with
 // --ca-file for --server-name, the node address it is issued for. part2 and restore trust that certificate too while

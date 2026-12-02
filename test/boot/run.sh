@@ -37,12 +37,12 @@
 # answer and the marker be there.
 # With CLUSTER=1 three VMs share one segment, vm.sh's segment: VM 1 boots the medium and is set up as above, without
 # the backup, and creates the ILM group restore-marker; VM 2 boots the qcow2 and VM 3 the ISO with a blank disk, each
-# with a setup code preset. drive sets the virtual cluster and console addresses, adds VM 2 and VM 3 in one call and
-# waits until the cluster is sized for three voting nodes. It then starts drive probe through the shared addresses,
-# switches the PostgreSQL primary to the VM that announces the console address, and after 30 s more powers that VM off
-# with SIGKILL for LOSS_SECONDS (default 150). The marker must be readable through the address meanwhile; the VM is
-# then powered on and the cluster must catch up. drive probe report judges the outage against the bars in
-# test/boot/drive/probe.go; the switchover's longest failing run is reported apart. Prints "PASS <seconds> address
+# with a setup code preset. drive sets the virtual cluster and console addresses and starts drive probe through them,
+# adds VM 2 and VM 3 in one call and waits until the cluster is sized for three voting nodes. It then switches the
+# PostgreSQL primary to the VM that announces the console address, and after 30 s more powers that VM off with SIGKILL
+# for LOSS_SECONDS (default 150). The marker must be readable through the address meanwhile; the VM is then powered on
+# and the cluster must catch up. drive probe report judges the growth and the switchover against the planned-work bar
+# and the outage against the hard-loss bar, both in test/boot/drive/probe.go. Prints "PASS <seconds> address
 # <seconds> added <seconds> sized <seconds> caught up <seconds>". The probe log is in
 # out/boot/<arch>-<media>-cluster/probe/.
 # Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
@@ -562,14 +562,6 @@ cluster_test() {
   drive_cluster address "$CONSOLE_URL" --virtual "$SHARED_ADDRESS" --console "$CONSOLE_ADDRESS"
   address_set=$((SECONDS - start))
   log "cluster address set in ${address_set}s"
-  start=$SECONDS
-  drive_cluster add "$CONSOLE_URL" "${add_args[@]}"
-  added=$((SECONDS - start))
-  log "VM 2 and VM 3 added in ${added}s"
-  start=$SECONDS
-  drive_cluster wait "$CONSOLE_URL" --nodes 3 "${kit_args[@]}"
-  sized=$((SECONDS - start))
-  log "cluster sized for three voting nodes in ${sized}s"
   mkdir -p "$probe_dir"
   probe start >"$probe_dir/probe-start.log" 2>&1 &
   probe_pid=$!
@@ -579,6 +571,14 @@ cluster_test() {
     sleep 1
   done
   [[ -s "$probe_dir/probe.log" ]] || fail "drive probe logs nothing"
+  start=$SECONDS
+  drive_cluster add "$CONSOLE_URL" "${add_args[@]}"
+  added=$((SECONDS - start))
+  log "VM 2 and VM 3 added in ${added}s"
+  start=$SECONDS
+  drive_cluster wait "$CONSOLE_URL" --nodes 3 "${kit_args[@]}"
+  sized=$((SECONDS - start))
+  log "cluster sized for three voting nodes in ${sized}s"
   drive_cluster primary "$CONSOLE_URL" --out "$holder_file" "${kit_args[@]}"
   mark=$(date +%s)
   for n in 1 2 3; do
@@ -601,7 +601,7 @@ cluster_test() {
   log "VM $lost caught up in ${caught_up}s"
   probe stop >&2 || fail "drive probe did not stop"
   probe_pid=""
-  probe report --event "$event" --baseline-from "$mark" >&2 || probe_verdict="drive probe report: outside the hard-loss bar"
+  probe report --event "$event" --baseline-from "$mark" >&2 || probe_verdict="drive probe report: outside the bars"
 }
 
 # stop_cluster stops the probe, VM 2, VM 3 and the segment.
