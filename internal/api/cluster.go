@@ -270,6 +270,12 @@ type NodeJoiner interface {
 	Start(ctx context.Context, nodes []cluster.NewNode, user string) error
 }
 
+// Messages for a node's setup address and certificate fingerprint, shared by the join endpoints and the node validation.
+const (
+	msgSetupAddressHint = "Enter the setup address the node's console shows."
+	msgFingerprintHint  = "Confirm the node's certificate fingerprint."
+)
+
 // joinRefusals are the answers to the refusals of a probe or an addition of nodes.
 var joinRefusals = map[string]struct {
 	conflict      bool
@@ -283,7 +289,7 @@ var joinRefusals = map[string]struct {
 	cluster.ReasonTooManyNodes:           {true, "too_many_nodes", "A cluster has at most 7 nodes."},
 	cluster.ReasonClusterUnhealthy:       {true, "cluster_unhealthy", "Nodes can be added while every voting node is ready and every etcd member is a healthy voting node of the cluster."},
 	cluster.ReasonInvalidCode:            {false, "invalid_code", "The setup code is not valid; take it from the node's console."},
-	cluster.ReasonFingerprintUnconfirmed: {false, "fingerprint_unconfirmed", "Confirm the node's certificate fingerprint."},
+	cluster.ReasonFingerprintUnconfirmed: {false, "fingerprint_unconfirmed", msgFingerprintHint},
 	cluster.ReasonFingerprintChanged:     {true, "fingerprint_changed", "The node presents another certificate than the confirmed one; check its console and probe it again."},
 	cluster.ReasonNodeTooOld:             {true, "node_too_old", "The appliance cannot join a cluster; boot it from an appliance image of the cluster's release."},
 	cluster.ReasonNodeNotFresh:           {true, "node_not_fresh", "The node is not waiting in setup; reset or reinstall it, then try again."},
@@ -321,7 +327,7 @@ func joinRefusal(err error, field string) (conflict bool, out Error, ok bool) {
 // PostClusterNodesFingerprint reaches a fresh appliance and returns the fingerprint of the certificate it presents.
 func (s *Server) PostClusterNodesFingerprint(ctx context.Context, req PostClusterNodesFingerprintRequestObject) (PostClusterNodesFingerprintResponseObject, error) {
 	if req.Body == nil || !setupAddress(req.Body.Address) {
-		return PostClusterNodesFingerprint400JSONResponse{BadRequestJSONResponse: badRequestField("address", "Enter the setup address the node's console shows.")}, nil
+		return PostClusterNodesFingerprint400JSONResponse{BadRequestJSONResponse: badRequestField("address", msgSetupAddressHint)}, nil
 	}
 	if s.deps.Joins == nil {
 		return PostClusterNodesFingerprint503JSONResponse{ServiceUnavailableJSONResponse: ServiceUnavailableJSONResponse{Code: codeUnavailable, Message: messageUnavailable}}, nil
@@ -342,7 +348,7 @@ func (s *Server) PostClusterNodesFingerprint(ctx context.Context, req PostCluste
 // PostClusterNodesProbe signs in at a fresh appliance pinned to its confirmed fingerprint and returns what it reports.
 func (s *Server) PostClusterNodesProbe(ctx context.Context, req PostClusterNodesProbeRequestObject) (PostClusterNodesProbeResponseObject, error) {
 	if req.Body == nil || !setupAddress(req.Body.Address) {
-		return PostClusterNodesProbe400JSONResponse{BadRequestJSONResponse: badRequestField("address", "Enter the setup address the node's console shows.")}, nil
+		return PostClusterNodesProbe400JSONResponse{BadRequestJSONResponse: badRequestField("address", msgSetupAddressHint)}, nil
 	}
 	code := strings.TrimSpace(deref(req.Body.Code))
 	if code == "" {
@@ -350,7 +356,7 @@ func (s *Server) PostClusterNodesProbe(ctx context.Context, req PostClusterNodes
 	}
 	fingerprint := strings.TrimSpace(req.Body.Fingerprint)
 	if fingerprint == "" {
-		return PostClusterNodesProbe400JSONResponse{BadRequestJSONResponse: badRequestField("fingerprint", "Confirm the node's certificate fingerprint.")}, nil
+		return PostClusterNodesProbe400JSONResponse{BadRequestJSONResponse: badRequestField("fingerprint", msgFingerprintHint)}, nil
 	}
 	if s.deps.Joins == nil {
 		return PostClusterNodesProbe503JSONResponse{ServiceUnavailableJSONResponse: ServiceUnavailableJSONResponse{Code: codeUnavailable, Message: messageUnavailable}}, nil
@@ -430,11 +436,11 @@ func parseNewNode(n NodeAdd) (cluster.NewNode, *fieldError) {
 	}
 	switch {
 	case !setupAddress(out.SetupAddress):
-		return out, &fieldError{"address", "Enter the setup address the node's console shows."}
+		return out, &fieldError{"address", msgSetupAddressHint}
 	case out.Code == "":
 		return out, &fieldError{"code", "Enter the setup code the node's console shows."}
 	case out.Fingerprint == "":
-		return out, &fieldError{"fingerprint", "Confirm the node's certificate fingerprint."}
+		return out, &fieldError{"fingerprint", msgFingerprintHint}
 	case len(out.HostName) > 253 || !externalName.MatchString(out.HostName):
 		return out, &fieldError{"hostName", "Enter a fully qualified host name such as ilm2.example.com."}
 	case len(out.Tags) > maxNodeTags || slices.ContainsFunc(out.Tags, func(t string) bool { return !nodeTag.MatchString(t) }):
