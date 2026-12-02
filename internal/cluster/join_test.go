@@ -1447,8 +1447,8 @@ func (s *releaseSession) Join(_ context.Context, _ string, config []byte) error 
 	return nil
 }
 
-// TestJoinConfigCarriesTheNodeEnvironment: a joining node gets the Appliance's proxy, with its DHCP address in the
-// no-proxy list, and the trusted CA certificates and registry credentials the running nodes get.
+// TestJoinConfigCarriesTheNodeEnvironment: a joining node gets the Appliance's proxy, with its DHCP address and the
+// voting node's in the no-proxy list, and the trusted CA certificates and registry credentials the running nodes get.
 func TestJoinConfigCarriesTheNodeEnvironment(t *testing.T) {
 	a := joinedAppliance()
 	a.Spec.Proxy = &v1alpha1.ProxySpec{HTTPS: "http://proxy.example.com:3128"}
@@ -1478,8 +1478,8 @@ func TestJoinConfigCarriesTheNodeEnvironment(t *testing.T) {
 			}
 		}
 	}
-	if env["HTTPS_PROXY"] != "http://proxy.example.com:3128" || env["NO_PROXY"] != nodeconfig.NoProxy("10.0.1.12", "") {
-		t.Errorf("environment %v, want the proxy with the node's DHCP address in the no-proxy list", env)
+	if env["HTTPS_PROXY"] != "http://proxy.example.com:3128" || env["NO_PROXY"] != nodeconfig.NoProxy("10.0.1.12", nodeIP) {
+		t.Errorf("environment %v, want the proxy with the node's DHCP address and the voting node's in the no-proxy list", env)
 	}
 	if roots != 1 || auths != 1 {
 		t.Errorf("%d trusted roots and %d registry credentials, want one each", roots, auths)

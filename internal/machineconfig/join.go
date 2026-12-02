@@ -174,9 +174,14 @@ func joinPatches(base coreconfig.Provider, in JoinInput) ([]configpatcher.Patch,
 	if in.Address.IsValid() {
 		nodeIP = in.Address.Addr()
 	}
+	// A voting node pulls through its own zot once it runs, as the node settings render it.
+	var pullThrough []netip.Addr
+	if !voting {
+		pullThrough = in.Mirrors.Voting
+	}
 	settings, err := nodePatches(Input{
 		HostName: in.HostName, Link: in.Link, Address: in.Address, Gateway: in.Gateway, DNS: in.DNS, NTP: in.NTP,
-		NodeIP: addrString(nodeIP), Proxy: in.Proxy,
+		NodeIP: addrString(nodeIP), Proxy: in.Proxy, Mirrors: pullThrough,
 	})
 	if err != nil {
 		return nil, err

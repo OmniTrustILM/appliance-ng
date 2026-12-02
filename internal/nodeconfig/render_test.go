@@ -207,7 +207,7 @@ func TestRenderMatchesFirstBoot(t *testing.T) {
 // with client-go's HTTP/2 health check of 5 s and 3 s, next to the proxy's variables.
 func TestKubeletDropsDeadAPIConnections(t *testing.T) {
 	for name, proxy := range map[string]*nodeconfig.Proxy{"no proxy": nil, "proxy": {HTTP: proxyURL}} {
-		env := nodeconfig.EnvironmentConfig(proxy, nodeIP).EnvironmentVariables
+		env := nodeconfig.EnvironmentConfig(proxy, nodeIP, nil).EnvironmentVariables
 		for k, v := range wantElectionEnv {
 			if env[k] != v {
 				t.Errorf("%s: %s = %q, want %q", name, k, env[k], v)
@@ -216,6 +216,31 @@ func TestKubeletDropsDeadAPIConnections(t *testing.T) {
 		if (proxy != nil) != (env["HTTP_PROXY"] == proxyURL) {
 			t.Errorf("%s: HTTP_PROXY %q", name, env["HTTP_PROXY"])
 		}
+	}
+}
+
+// TestWorkerReachesZotPastTheProxy: a worker pulls through the zot of the voting nodes, whose addresses its no-proxy
+// list holds before the administrator's entries; a voting node pulls through its own zot on the loopback.
+func TestWorkerReachesZotPastTheProxy(t *testing.T) {
+	voting := []netip.Addr{netip.MustParseAddr("10.0.1.11"), netip.MustParseAddr("10.0.1.12")}
+	for name, tc := range map[string]struct {
+		registry *nodeconfig.Registry
+		want     string
+	}{
+		"worker":        {&nodeconfig.Registry{CA: []byte("ca"), Upstreams: []string{"ghcr.io"}, Voting: voting}, nodeconfig.NoProxy(nodeIP, "10.0.1.11,10.0.1.12,.example.com")},
+		"voting node":   {&nodeconfig.Registry{CA: []byte("ca"), Upstreams: []string{"ghcr.io"}}, nodeconfig.NoProxy(nodeIP, ".example.com")},
+		"zot not ready": {nil, nodeconfig.NoProxy(nodeIP, ".example.com")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, doc := range render(t, appliance(), nodeconfig.Node{IP: nodeIP, Link: runningLink(), Registry: tc.registry}) {
+				if env, ok := doc.(*runtime.EnvironmentV1Alpha1); ok && env.EnvironmentVariables["NO_PROXY"] != tc.want {
+					t.Errorf("NO_PROXY %q, want %q", env.EnvironmentVariables["NO_PROXY"], tc.want)
+				}
+			}
+		})
+	}
+	if got, want := nodeconfig.EnvironmentConfig(&nodeconfig.Proxy{HTTP: proxyURL}, nodeIP, voting).EnvironmentVariables["NO_PROXY"], nodeconfig.NoProxy(nodeIP, "10.0.1.11,10.0.1.12"); got != want {
+		t.Errorf("NO_PROXY without the administrator's entries %q, want %q", got, want)
 	}
 }
 

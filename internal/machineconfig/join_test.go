@@ -343,7 +343,12 @@ func TestJoinConfigCarriesTheNodeEnvironment(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			in.Proxy, in.Secrets, in.NodeIP = proxy, creds, netip.MustParseAddr("10.0.2.16")
 			cfg := mustJoin(t, bundle, in)
-			want := append([]config.Document{nodeconfig.EnvironmentConfig(proxy, "10.0.2.16")}, nodeconfig.SecretDocuments(creds)...)
+			// A worker pulls through the voting nodes' zot past the proxy; a voting node through its own once joined.
+			var mirrors []netip.Addr
+			if in.Role == v1alpha1.NodeRoleWorker {
+				mirrors = in.Mirrors.Voting
+			}
+			want := append([]config.Document{nodeconfig.EnvironmentConfig(proxy, "10.0.2.16", mirrors)}, nodeconfig.SecretDocuments(creds)...)
 			var got []config.Document
 			for _, doc := range cfg.Documents() {
 				switch doc.(type) {

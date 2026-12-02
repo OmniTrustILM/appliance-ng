@@ -91,8 +91,9 @@ func TimeSyncConfig(ntp []string) *network.TimeSyncConfigV1Alpha1 {
 
 // EnvironmentConfig returns the document with the environment of the node's services: client-go's HTTP/2 health
 // check, so that the kubelet drops a connection held to a lost node's API server, through KubePrism, before its node
-// misses the grace period, and the proxy environment of p for the node at nodeIP.
-func EnvironmentConfig(p *Proxy, nodeIP string) *runtime.EnvironmentV1Alpha1 {
+// misses the grace period, and the proxy environment of p for the node at nodeIP, which pulls through the zot of the
+// voting nodes at mirrors past the proxy.
+func EnvironmentConfig(p *Proxy, nodeIP string, mirrors []netip.Addr) *runtime.EnvironmentV1Alpha1 {
 	doc := runtime.NewEnvironmentV1Alpha1()
 	doc.EnvironmentVariables = map[string]string{}
 	for _, e := range http2Env {
@@ -101,7 +102,14 @@ func EnvironmentConfig(p *Proxy, nodeIP string) *runtime.EnvironmentV1Alpha1 {
 	if p == nil {
 		return doc
 	}
-	doc.EnvironmentVariables["NO_PROXY"] = NoProxy(nodeIP, p.NoProxy)
+	extra := make([]string, 0, len(mirrors)+1)
+	for _, addr := range mirrors {
+		extra = append(extra, addr.String())
+	}
+	if p.NoProxy != "" {
+		extra = append(extra, p.NoProxy)
+	}
+	doc.EnvironmentVariables["NO_PROXY"] = NoProxy(nodeIP, strings.Join(extra, ","))
 	for name, value := range map[string]string{"HTTP_PROXY": p.HTTP, "HTTPS_PROXY": p.HTTPS} {
 		if value != "" {
 			doc.EnvironmentVariables[name] = value

@@ -93,7 +93,7 @@ func appendServerDocs(docs []config.Document, in Input) []config.Document {
 
 // appendProxyDoc appends the document for the services' environment, with the proxy when there is one.
 func appendProxyDoc(docs []config.Document, in Input) []config.Document {
-	return append(docs, nodeconfig.EnvironmentConfig(in.Proxy, in.NodeIP))
+	return append(docs, nodeconfig.EnvironmentConfig(in.Proxy, in.NodeIP, in.Mirrors))
 }
 
 // appendHandoverDoc appends the document for the hand-over file.

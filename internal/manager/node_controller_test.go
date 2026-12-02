@@ -887,9 +887,16 @@ func kubernetesDocuments(voting bool) []configdoc.Document {
 // TestReconcileConfiguresWorkers: a worker gets the kubelet's node-loss detection timing and pulls through the voting
 // nodes' zot; the voting node gets the controller manager's timing too and pulls through its own zot.
 func TestReconcileConfiguresWorkers(t *testing.T) {
-	voting, worker, _, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleWorker))
+	spec := clusterSpec(v1alpha1.NodeRoleWorker)
+	voting, worker, _, r := startCluster(t, spec)
 	voting.docs = append(voting.docs, kubernetesDocuments(true)...)
 	worker.docs = append(worker.docs, kubernetesDocuments(false)...)
+	// A worker joins with the voting node's zot left out of the proxy.
+	for i, doc := range worker.docs {
+		if doc.Kind() == runtime.EnvironmentConfigKind {
+			worker.docs[i] = nodeconfig.EnvironmentConfig(nodeconfig.ProxyOf(spec.Proxy), "192.0.2.20", []netip.Addr{netip.MustParseAddr("192.0.2.10")})
+		}
+	}
 	issueRootCA(t)
 	zot := mirrorReconciler(voting, &fakeCluster{})
 	r.Cluster, r.Upstreams, r.Steps = zot.Cluster, zot.Upstreams, zot.Steps

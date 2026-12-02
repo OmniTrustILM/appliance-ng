@@ -27,9 +27,9 @@ func ofJoinedKinds(docs []configdoc.Document) []configdoc.Document {
 	return slices.DeleteFunc(slices.Clone(docs), func(d configdoc.Document) bool { return !slices.Contains(joinedKinds, d.Kind()) })
 }
 
-// TestJoinedNodeNeedsNoReboot: the proxy environment, the trusted CA certificates and the registry credentials a node
-// joins with are those the node settings render for it, so that the first pass over the joined node changes none of
-// them and records no reboot.
+// TestJoinedNodeNeedsNoReboot: the proxy environment, the trusted CA certificates and the registry credentials a worker
+// or a voting node joins with are those the node settings render for it once zot serves it, so that the first pass
+// over the joined node changes none of them and records no reboot.
 func TestJoinedNodeNeedsNoReboot(t *testing.T) {
 	cert, _, err := firstboot.SelfSigned([]string{"ca"})
 	if err != nil {
@@ -42,30 +42,41 @@ func TestJoinedNodeNeedsNoReboot(t *testing.T) {
 	}
 	a := &v1alpha1.Appliance{Spec: v1alpha1.ApplianceSpec{Proxy: &v1alpha1.ProxySpec{HTTP: "http://proxy.example.com:3128", NoProxy: ".example.com"}}}
 	creds := nodeconfig.Secrets{TrustedRoots: string(ca), Registries: []nodeconfig.RegistryAuth{{Host: "registry.example.com", Username: "pull", Password: "secret"}}}
-	entry := v1alpha1.ClusterNode{HostName: "ilm2.example.com", Address: "10.0.2.16/24", Role: v1alpha1.NodeRoleWorker}
+	voting := []netip.Addr{netip.MustParseAddr("10.0.2.15")}
 
-	joined, err := machineconfig.Join(bundle, machineconfig.JoinInput{
-		Role: v1alpha1.NodeRoleWorker, ClusterName: "ilm", HostName: entry.HostName, Link: testLink,
-		Address: netip.MustParsePrefix(entry.Address), Gateway: netip.MustParseAddr("10.0.2.1"), Endpoint: machineconfig.Endpoint("10.0.2.100"),
-		InstallerImage: "ghcr.io/example/installer:1.0.0", TrustedCA: ca, Proxy: nodeconfig.ProxyOf(a.Spec.Proxy), Secrets: creds,
-		Mirrors: machineconfig.Mirrors{Upstreams: []string{"ghcr.io"}, Voting: []netip.Addr{netip.MustParseAddr("10.0.2.15")}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := configloader.NewFromBytes(joined)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rendered, err := nodeconfig.Render(a, nodeconfig.Node{Entry: &entry, IP: "10.0.2.16"}, creds)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replace, remove, err := changes(ofJoinedKinds(cfg.Documents()), ofJoinedKinds(rendered))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(replace) != 0 || len(remove) != 0 || needsReboot(replace, remove) {
-		t.Errorf("replace %v, remove %v, want the joined node's documents kept", documentIDs(replace), remove)
+	for _, role := range []v1alpha1.NodeRole{v1alpha1.NodeRoleWorker, v1alpha1.NodeRoleVoting} {
+		t.Run(string(role), func(t *testing.T) {
+			entry := v1alpha1.ClusterNode{HostName: "ilm2.example.com", Address: "10.0.2.16/24", Role: role}
+			joined, err := machineconfig.Join(bundle, machineconfig.JoinInput{
+				Role: role, ClusterName: "ilm", HostName: entry.HostName, Link: testLink,
+				Address: netip.MustParsePrefix(entry.Address), Gateway: netip.MustParseAddr("10.0.2.1"), Endpoint: machineconfig.Endpoint("10.0.2.100"),
+				ServiceAccountIssuer: machineconfig.Endpoint("10.0.2.15"), CertSANs: []string{"10.0.2.15"},
+				InstallerImage: "ghcr.io/example/installer:1.0.0", TrustedCA: ca, Proxy: nodeconfig.ProxyOf(a.Spec.Proxy), Secrets: creds,
+				Mirrors: machineconfig.Mirrors{Upstreams: []string{"ghcr.io"}, Voting: voting},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := configloader.NewFromBytes(joined)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The node controller has a worker pull through the voting nodes' zot and a voting node through its own.
+			zot := &nodeconfig.Registry{CA: ca, Upstreams: []string{"ghcr.io"}}
+			if role == v1alpha1.NodeRoleWorker {
+				zot.Voting = voting
+			}
+			rendered, err := nodeconfig.Render(a, nodeconfig.Node{Entry: &entry, IP: "10.0.2.16", Registry: zot}, creds)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replace, remove, err := changes(ofJoinedKinds(cfg.Documents()), ofJoinedKinds(rendered))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(replace) != 0 || len(remove) != 0 || needsReboot(replace, remove) {
+				t.Errorf("replace %v, remove %v, want the joined node's documents kept", documentIDs(replace), remove)
+			}
+		})
 	}
 }
