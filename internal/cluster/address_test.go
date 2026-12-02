@@ -1108,3 +1108,32 @@ func TestAddressRefusesALiveNodeAddress(t *testing.T) {
 		})
 	}
 }
+
+// TestResumedChangeSetsTheSpec: a restart between recording a change and setting the cluster address leaves the old
+// address in the spec; the resumed change sets the new one.
+func TestResumedChangeSetsTheSpec(t *testing.T) {
+	want := v1alpha1.ClusterAddress{Virtual: virtual, Console: console}
+	a := newAppliance(v1alpha1.SetupComplete)
+	a.Status.Cluster = &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: want, Step: v1alpha1.AddressStepAnnounce}}
+	node := newFakeNode(t, nodeIP, nodeIP)
+	h := newHarness(t, a, node, announcement("ilm", time.Now()), consoleAnnouncement("ilm", time.Now()))
+	h.rendersAPIServer(node, "ilm")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.reportReady(ctx)
+
+	if err := h.jobs.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for (h.appliance().Status.Cluster.AddressChange.Running() || h.jobs.busy()) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := h.appliance()
+	if ch := got.Status.Cluster.AddressChange; ch.Step != v1alpha1.AddressStepDone || ch.Failure != "" {
+		t.Errorf("change %+v, want done", ch)
+	}
+	if got.Spec.Cluster.Address != want {
+		t.Errorf("spec address %+v, want %+v", got.Spec.Cluster.Address, want)
+	}
+}

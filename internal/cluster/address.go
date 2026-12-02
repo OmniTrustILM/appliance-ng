@@ -230,7 +230,7 @@ func (j *Addresses) start(ctx context.Context, change *v1alpha1.AddressChange, r
 	}()
 }
 
-// admit refuses a change to address that may not start now, and records it in the spec and the status.
+// admit refuses a change to address that may not start now, and records it in the status; run sets the spec.
 func (j *Addresses) admit(ctx context.Context, address v1alpha1.ClusterAddress, user string) (*v1alpha1.AddressChange, error) {
 	a, err := j.appliance(ctx)
 	if err != nil {
@@ -248,17 +248,6 @@ func (j *Addresses) admit(ctx context.Context, address v1alpha1.ClusterAddress, 
 	}
 	if err := j.checkAddresses(ctx, a, address); err != nil {
 		return nil, err
-	}
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		a, err := j.appliance(ctx)
-		if err != nil {
-			return err
-		}
-		a.Spec.Cluster.Address = address
-		return j.deps.Client.Update(ctx, a, client.FieldOwner(kube.ManagerFieldManager))
-	})
-	if err != nil {
-		return nil, fmt.Errorf("set the cluster address: %w", err)
 	}
 	change := &v1alpha1.AddressChange{
 		Address: address, Step: v1alpha1.AddressStepAnnounce, StartedAt: metav1.NewTime(j.deps.Now()), StartedBy: user,
@@ -324,11 +313,17 @@ func (j *Addresses) steps() []step {
 	}
 }
 
-// run runs the steps of change from its recorded one, recording each before it starts, and releases the admission
-// at its end. A step cut off by the end of ctx is left for Resume; a failing step ends the change with its reason.
+// run sets the cluster address of the spec to that of change, then runs the steps of change from its recorded one,
+// recording each before it starts, and releases the admission at its end. Setting the spec here, after the change is
+// recorded, lets a change cut off before the spec was set resume. A step cut off by the end of ctx is left for Resume;
+// a failing step ends the change with its reason.
 func (j *Addresses) run(ctx context.Context, change *v1alpha1.AddressChange, release func()) {
 	defer j.end()
 	defer release()
+	if err := j.setAddress(ctx, change.Address); err != nil {
+		j.stop(ctx, change, err)
+		return
+	}
 	steps := j.steps()
 	start := slices.IndexFunc(steps, func(s step) bool { return s.name == change.Step })
 	for i := max(start, 0); start >= 0 && i < len(steps); i++ {
@@ -348,6 +343,22 @@ func (j *Addresses) run(ctx context.Context, change *v1alpha1.AddressChange, rel
 		return
 	}
 	j.deps.Log.Info("cluster address changed", "virtual", change.Address.Virtual, "console", change.Address.Console, "external", change.Address.External)
+}
+
+// setAddress sets the cluster address of the spec to address unless it is set already.
+func (j *Addresses) setAddress(ctx context.Context, address v1alpha1.ClusterAddress) error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		a, err := j.appliance(ctx)
+		if err != nil || a.Spec.Cluster.Address == address {
+			return err
+		}
+		a.Spec.Cluster.Address = address
+		return j.deps.Client.Update(ctx, a, client.FieldOwner(kube.ManagerFieldManager))
+	})
+	if err != nil {
+		return fmt.Errorf("set the cluster address: %w", err)
+	}
+	return nil
 }
 
 // runStep runs do on the latest Appliance.
