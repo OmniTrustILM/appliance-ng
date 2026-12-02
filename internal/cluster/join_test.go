@@ -40,6 +40,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/api/setupapi"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
+	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
@@ -1512,5 +1513,34 @@ func TestAdditionForgetsOnlyItsSignIns(t *testing.T) {
 	}
 	if got := w.jobs.signedIn("192.0.2.51"); got != probed {
 		t.Errorf("sign-in of the probed node %+v, want it kept", got)
+	}
+}
+
+// TestIdleSignInsAreForgotten: a sign-in left unused for longer than a setup session stays open is forgotten with its
+// code, once no addition runs.
+func TestIdleSignInsAreForgotten(t *testing.T) {
+	w := newJoinWorld(t, joinedAppliance())
+	now := time.Now()
+	w.jobs.deps.Now = func() time.Time { return now }
+	w.jobs.keep("192.0.2.50", &signIn{session: &recordingSession{}, fingerprint: "AA:BB", code: "A"})
+	w.jobs.keep("192.0.2.51", &signIn{session: &recordingSession{}, fingerprint: "CC:DD", code: "B"})
+	now = now.Add(auth.IdleTimeout)
+	w.jobs.signedIn("192.0.2.51")
+	now = now.Add(time.Minute)
+
+	if !w.jobs.begin() {
+		t.Fatal("an addition runs")
+	}
+	w.jobs.forgetIdle()
+	if w.jobs.signIns["192.0.2.50"] == nil {
+		t.Error("an idle sign-in was forgotten while an addition runs")
+	}
+	w.jobs.end()
+	w.jobs.forgetIdle()
+	if got := w.jobs.signIns["192.0.2.50"]; got != nil {
+		t.Errorf("idle sign-in %+v kept", got)
+	}
+	if w.jobs.signIns["192.0.2.51"] == nil {
+		t.Error("a sign-in used since was forgotten")
 	}
 }

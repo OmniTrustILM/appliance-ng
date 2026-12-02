@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/api/setupapi"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
+	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
@@ -168,6 +170,8 @@ type signIn struct {
 	session     SetupSession
 	fingerprint string
 	code        string
+	// used is when the sign-in was last kept or looked up.
+	used time.Time
 }
 
 // Joins adds nodes to the cluster, one addition at a time, each holding the shared admission of the long operations
@@ -218,6 +222,18 @@ func (j *Joins) busy() bool {
 	return j.running
 }
 
+// forgetIdle forgets, while no addition runs, the sign-ins with their codes left unused for longer than a setup
+// session stays open.
+func (j *Joins) forgetIdle() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.running {
+		return
+	}
+	now := j.deps.Now()
+	maps.DeleteFunc(j.signIns, func(_ string, s *signIn) bool { return now.Sub(s.used) > auth.IdleTimeout })
+}
+
 // keep keeps s as the sign-in at address; while an addition runs, the sign-in it holds there is never replaced.
 func (j *Joins) keep(address string, s *signIn) {
 	j.mu.Lock()
@@ -225,13 +241,18 @@ func (j *Joins) keep(address string, s *signIn) {
 	if j.running && j.signIns[address] != nil {
 		return
 	}
+	s.used = j.deps.Now()
 	j.signIns[address] = s
 }
 
 func (j *Joins) signedIn(address string) *signIn {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.signIns[address]
+	s := j.signIns[address]
+	if s != nil {
+		s.used = j.deps.Now()
+	}
+	return s
 }
 
 // Fingerprint returns the fingerprint of the certificate the first-boot service at address presents, for the
@@ -530,13 +551,14 @@ func (j *Joins) Resume(ctx context.Context) error {
 	return nil
 }
 
-// KeepResuming resumes an addition left unfinished every poll interval until ctx ends, the end of this manager's
-// leadership, which stops an addition at its recorded steps. It runs once.
+// KeepResuming resumes an addition left unfinished and forgets idle sign-ins every poll interval until ctx ends, the
+// end of this manager's leadership, which stops an addition at its recorded steps. It runs once.
 func (j *Joins) KeepResuming(ctx context.Context) error {
 	for {
 		if err := j.Resume(ctx); err != nil {
 			j.deps.Log.Warn("could not resume the nodes joining", "reason", Reason(err), "error", err)
 		}
+		j.forgetIdle()
 		select {
 		case <-ctx.Done():
 			close(j.stopped)
@@ -714,7 +736,7 @@ func (j *Joins) liveSignIn(ctx context.Context, n *v1alpha1.JoiningNode, s *sign
 	if err != nil {
 		return nil, err
 	}
-	renewed := &signIn{session: session, fingerprint: n.Fingerprint, code: s.code}
+	renewed := &signIn{session: session, fingerprint: n.Fingerprint, code: s.code, used: j.deps.Now()}
 	j.mu.Lock()
 	j.signIns[n.SetupAddress] = renewed
 	j.mu.Unlock()
