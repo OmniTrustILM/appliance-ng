@@ -373,11 +373,11 @@ func TestProxyChangeRequiresReboot(t *testing.T) {
 		t.Error("the boot ID annotation is kept after the reboot")
 	}
 
-	// Removing the proxy removes the environment, which needs a reboot too.
+	// Removing the proxy changes the environment, which needs a reboot too.
 	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.Proxy = nil })
 	mustReconcileNode(t, r)
-	if _, removed := node.lastCall(); !slices.Equal(removed, []string{runtime.EnvironmentConfigKind}) {
-		t.Fatalf("removed %v, want the environment", removed)
+	if replaced, _ := node.lastCall(); !slices.Equal(replaced, []string{runtime.EnvironmentConfigKind}) {
+		t.Fatalf("replaced %v, want the environment", replaced)
 	}
 	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, true)
 }

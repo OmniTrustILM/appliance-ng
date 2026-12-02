@@ -203,11 +203,27 @@ func TestRenderMatchesFirstBoot(t *testing.T) {
 	}
 }
 
+// TestKubeletDropsDeadAPIConnections: with or without a proxy, every node's services, the kubelet among them, run
+// with client-go's HTTP/2 health check of 5 s and 3 s, next to the proxy's variables.
+func TestKubeletDropsDeadAPIConnections(t *testing.T) {
+	for name, proxy := range map[string]*nodeconfig.Proxy{"no proxy": nil, "proxy": {HTTP: proxyURL}} {
+		env := nodeconfig.EnvironmentConfig(proxy, nodeIP).EnvironmentVariables
+		for k, v := range wantElectionEnv {
+			if env[k] != v {
+				t.Errorf("%s: %s = %q, want %q", name, k, env[k], v)
+			}
+		}
+		if (proxy != nil) != (env["HTTP_PROXY"] == proxyURL) {
+			t.Errorf("%s: HTTP_PROXY %q", name, env["HTTP_PROXY"])
+		}
+	}
+}
+
 func TestRenderWithDHCPAndNoProxy(t *testing.T) {
 	a := appliance()
 	a.Spec.FirstNode().Address, a.Spec.FirstNode().Gateway, a.Spec.Proxy, a.Spec.NTP.Servers = "", "", &v1alpha1.ProxySpec{}, nil
 	docs := render(t, a, nodeconfig.Node{IP: nodeIP})
-	if got, want := kinds(docs), []string{network.HostnameKind, network.ResolverKind, network.TimeSyncKind}; !slices.Equal(got, want) {
+	if got, want := kinds(docs), []string{network.HostnameKind, network.ResolverKind, network.TimeSyncKind, runtime.EnvironmentConfigKind}; !slices.Equal(got, want) {
 		t.Fatalf("kinds %v, want %v", got, want)
 	}
 	if ts := docs[2].(*network.TimeSyncConfigV1Alpha1); ts.TimeNTP != nil || ts.TimeBootTimeout == 0 {

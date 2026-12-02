@@ -89,9 +89,7 @@ func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Documen
 	}
 	docs = append(docs, ResolverConfig(dns), TimeSyncConfig(spec.NTP.Servers))
 
-	if env := EnvironmentConfig(ProxyOf(spec.Proxy), node.IP); env != nil {
-		docs = append(docs, env)
-	}
+	docs = append(docs, EnvironmentConfig(ProxyOf(spec.Proxy), node.IP))
 	if secrets.TrustedRoots != "" {
 		docs = append(docs, TrustedRootsConfig(secrets.TrustedRoots))
 	}
