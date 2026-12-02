@@ -385,30 +385,9 @@ func probeVerdict(out map[string]outage, lost []string) error {
 		if !ok {
 			continue
 		}
-		if bar, judged := plannedBars[target]; judged {
-			fmt.Printf("drive: probe %s: planned work before the baseline, longest failing run %ds (bar %ds)\n", target, o.PlannedLongest, bar)
-			if o.PlannedLongest > bar {
-				over = append(over, fmt.Sprintf("%s failed %ds in a row during the planned work (bar %ds)", target, o.PlannedLongest, bar))
-			}
-		} else {
-			fmt.Printf("drive: probe %s: planned work before the baseline, longest failing run %ds (not judged)\n", target, o.PlannedLongest)
-		}
-		fmt.Printf("drive: probe %s: baseline %d of %d failing\n", target, o.BaselineFailing, o.BaselineTotal)
-		if o.BaselineTotal == 0 || float64(o.BaselineFailing) > baselineFailureLimit*float64(o.BaselineTotal) {
-			over = append(over, fmt.Sprintf("%s baseline %d of %d failing (limit %.0f%%)", target, o.BaselineFailing,
-				o.BaselineTotal, baselineFailureLimit*100))
-		}
-		switch {
-		case !o.Failed:
-			fmt.Printf("drive: probe %s: no failure after the event\n", target)
-		case !o.Recovered:
-			fmt.Printf("drive: probe %s: longest failing run %ds, failing %ds, not back at the end\n", target, o.Longest, o.Failing)
-			over = append(over, target+" not back")
-		default:
-			fmt.Printf("drive: probe %s: longest failing run %ds, failing %ds, first success %ds, back for good %ds after the event\n",
-				target, o.Longest, o.Failing, o.FirstBack, o.Back)
-			if o.Back > probeBars[target] {
-				over = append(over, fmt.Sprintf("%s back after %ds (bar %ds)", target, o.Back, probeBars[target]))
+		for _, judge := range []func(string, outage) string{plannedVerdict, baselineVerdict, eventVerdict} {
+			if reason := judge(target, o); reason != "" {
+				over = append(over, reason)
 			}
 		}
 	}
@@ -420,4 +399,47 @@ func probeVerdict(out map[string]outage, lost []string) error {
 		return errors.New(strings.Join(over, "; "))
 	}
 	return nil
+}
+
+// plannedVerdict prints target's longest failing run of planned work and returns why it is over its planned-work bar,
+// or "" within it or without one.
+func plannedVerdict(target string, o outage) string {
+	bar, judged := plannedBars[target]
+	if !judged {
+		fmt.Printf("drive: probe %s: planned work before the baseline, longest failing run %ds (not judged)\n", target, o.PlannedLongest)
+		return ""
+	}
+	fmt.Printf("drive: probe %s: planned work before the baseline, longest failing run %ds (bar %ds)\n", target, o.PlannedLongest, bar)
+	if o.PlannedLongest > bar {
+		return fmt.Sprintf("%s failed %ds in a row during the planned work (bar %ds)", target, o.PlannedLongest, bar)
+	}
+	return ""
+}
+
+// baselineVerdict prints target's baseline and returns why it measured nothing, or "" for a clean baseline.
+func baselineVerdict(target string, o outage) string {
+	fmt.Printf("drive: probe %s: baseline %d of %d failing\n", target, o.BaselineFailing, o.BaselineTotal)
+	if o.BaselineTotal == 0 || float64(o.BaselineFailing) > baselineFailureLimit*float64(o.BaselineTotal) {
+		return fmt.Sprintf("%s baseline %d of %d failing (limit %.0f%%)", target, o.BaselineFailing,
+			o.BaselineTotal, baselineFailureLimit*100)
+	}
+	return ""
+}
+
+// eventVerdict prints target's outage after the event and returns why it is over the hard-loss bar, or "" within it.
+func eventVerdict(target string, o outage) string {
+	switch {
+	case !o.Failed:
+		fmt.Printf("drive: probe %s: no failure after the event\n", target)
+	case !o.Recovered:
+		fmt.Printf("drive: probe %s: longest failing run %ds, failing %ds, not back at the end\n", target, o.Longest, o.Failing)
+		return target + " not back"
+	default:
+		fmt.Printf("drive: probe %s: longest failing run %ds, failing %ds, first success %ds, back for good %ds after the event\n",
+			target, o.Longest, o.Failing, o.FirstBack, o.Back)
+		if o.Back > probeBars[target] {
+			return fmt.Sprintf("%s back after %ds (bar %ds)", target, o.Back, probeBars[target])
+		}
+	}
+	return ""
 }
