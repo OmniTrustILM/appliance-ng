@@ -107,7 +107,7 @@ export function AddNodeDialog({ cluster, onStarted, onSetAddress, onClose }: Add
         <p className="mb-4 text-sm">Nodes to add: {entries.map((e) => e.hostName).join(', ')}</p>
       )}
       {failure && <Alert tone="error">{failure}</Alert>}
-      {step === 'reach' && <ReachStep onCancel={onClose} onReached={(node) => { setReached(node); setStep('confirm'); }} />}
+      {step === 'reach' && <ReachStep release={cluster.release} onCancel={onClose} onReached={(node) => { setReached(node); setStep('confirm'); }} />}
       {step === 'confirm' && reached && (
         <ConfirmStep reached={reached} onConfirmed={(entry) => { setDraft(entry); setStep('details'); }} onBack={() => setStep('reach')} />
       )}

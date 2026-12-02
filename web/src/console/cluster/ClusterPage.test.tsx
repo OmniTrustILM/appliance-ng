@@ -237,6 +237,20 @@ describe('ClusterPage', () => {
     expect(dialog).toHaveTextContent('8 CPUs, 32.0 GB memory, 200.0 GB data volume');
   });
 
+  it('tells which release to boot a new node from before asking for its setup address', async () => {
+    stubApi({ [CLUSTER]: [200, cluster({ release: '1.4.0' })] });
+    renderPage();
+    const dialog = await openDialog();
+    expect(dialog).toHaveTextContent(/boot a fresh appliance on the same network from release 1\.4\.0 \(iso or disk image\)/i);
+  });
+
+  it('asks for the setup address without a release when the cluster reports none', async () => {
+    stubApi({ [CLUSTER]: [200, cluster()] });
+    renderPage();
+    const dialog = await openDialog();
+    expect(dialog).toHaveTextContent(/boot a fresh appliance on the same network\. its console shows/i);
+  });
+
   it('names the release to boot when a node of another release failed to join', async () => {
     stubApi({
       [CLUSTER]: [200, cluster({

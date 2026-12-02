@@ -28,10 +28,10 @@ export type Entry = {
 
 const BUTTONS = 'flex flex-col-reverse gap-2 sm:flex-row sm:justify-end';
 
-type ReachProps = Readonly<{ onReached: (reached: Reached) => void; onCancel: () => void }>;
+type ReachProps = Readonly<{ release?: string; onReached: (reached: Reached) => void; onCancel: () => void }>;
 
 /** Reaches a fresh appliance at the setup address on its console and reads its certificate fingerprint. */
-export function ReachStep({ onReached, onCancel }: ReachProps) {
+export function ReachStep({ release, onReached, onCancel }: ReachProps) {
   const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -50,7 +50,9 @@ export function ReachStep({ onReached, onCancel }: ReachProps) {
 
   return (
     <form onSubmit={(event) => void submit(event)} noValidate>
-      <p className="mb-4 text-sm text-content-muted">Boot a fresh appliance on the same network. Its console shows its setup address.</p>
+      <p className="mb-4 text-sm text-content-muted">
+        Boot a fresh appliance on the same network{release && <> from release {release} (ISO or disk image)</>}. Its console shows its setup address.
+      </p>
       {error && <Alert tone="error">{error}</Alert>}
       <Field label="Setup address" name="setupAddress" value={address} placeholder="192.0.2.50" onChange={(e) => setAddress(e.target.value)} />
       <div className={BUTTONS}>
