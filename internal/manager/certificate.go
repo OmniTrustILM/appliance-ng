@@ -102,7 +102,7 @@ func (r *ApplianceReconciler) reconcileACME(ctx context.Context, a *v1alpha1.App
 		spec.EABKeyID, spec.EABSecretRef = keyID, &corev1.LocalObjectReference{Name: certs.ACMEILMEABSecretName}
 		directory, ips = ilmACMEDirectory(p), []netip.Addr{ip}
 	}
-	ready, problem, err := certs.EnsureACME(ctx, r.Client, spec, directory, acmeHosts(a), ips)
+	ready, problem, err := certs.EnsureACME(ctx, r.Client, spec, directory, certs.Hosts(a), ips)
 	switch {
 	case err != nil:
 		log.FromContext(ctx).Error(err, "request the ACME certificate")
@@ -128,16 +128,6 @@ func (r *ApplianceReconciler) ensureCertificate(ctx context.Context, a *v1alpha1
 		return false, err
 	}
 	return certs.Ready(ctx, r.Client)
-}
-
-// acmeHosts returns the host names the ACME certificate covers: those of certs.Hosts and the cluster's external name,
-// by which the console and ILM are reached too.
-func acmeHosts(a *v1alpha1.Appliance) []string {
-	hosts := certs.Hosts(a)
-	if name := a.Spec.Cluster.Address.External; name != "" && !slices.Contains(hosts, name) {
-		hosts = append(hosts, name)
-	}
-	return hosts
 }
 
 // builtinHosts returns the host names the built-in certificate covers: those of certs.Hosts, every node's host

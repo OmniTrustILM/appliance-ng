@@ -94,7 +94,7 @@ func (r *ApplianceReconciler) prepareILMACME(ctx context.Context, a *v1alpha1.Ap
 	}
 	profile := ilmclient.ACMEProfile{Name: profileName(p), RAProfileUUID: p.RAProfileUUID, EABSecretUUIDs: []string{keyID},
 		Identifiers: []ilmclient.PreauthorizedIdentifier{{Type: "ip", Value: ip.String(), MatchType: "exact"}}}
-	for _, host := range acmeHosts(a) {
+	for _, host := range certs.Hosts(a) {
 		profile.Identifiers = append(profile.Identifiers, ilmclient.PreauthorizedIdentifier{Type: "dns", Value: host, MatchType: "exact"})
 	}
 	if _, err := c.EnsureACMEProfile(ctx, profile); err != nil {
