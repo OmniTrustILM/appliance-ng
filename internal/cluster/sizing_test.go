@@ -70,13 +70,14 @@ func TestPlacementFromFirstNode(t *testing.T) {
 		t.Errorf("three nodes: high availability %+v, want enabled", three.Spec.HighAvailability)
 	}
 
-	// Growing changes the profile and the counts, nothing else.
+	// Growing changes the profile, the counts and the database's replication, nothing else.
 	one.Spec.HighAvailability = three.Spec.HighAvailability
+	one.Spec.Database.Managed.Overrides = three.Spec.Database.Managed.Overrides
 	one.Spec.Database.Managed.Instances = three.Spec.Database.Managed.Instances
 	one.Spec.Messaging.Managed.Replicas = three.Spec.Messaging.Managed.Replicas
 	one.Spec.Keycloak.Managed.Instances = three.Spec.Keycloak.Managed.Instances
 	one.Spec.Database.PgBouncer.Instances = three.Spec.Database.PgBouncer.Instances
 	if !reflect.DeepEqual(one.Spec, three.Spec) {
-		t.Errorf("growth changes more than counts\n one: %+v\nthree: %+v", one.Spec, three.Spec)
+		t.Errorf("growth changes more than counts and replication\n one: %+v\nthree: %+v", one.Spec, three.Spec)
 	}
 }
