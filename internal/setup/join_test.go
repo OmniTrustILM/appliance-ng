@@ -159,35 +159,38 @@ func TestSetupJoinRefusedOnceApplied(t *testing.T) {
 // TestWizardReportsTheNode: the wizard reports the node at its address with the release it runs.
 func TestWizardReportsTheNode(t *testing.T) {
 	code, _ := NewCode(rand.Reader)
-	w := &Wizard{
-		Code: code, Version: "0.2.0", Console: fstest.MapFS{}, Log: slog.New(slog.DiscardHandler),
-		Network:  func(context.Context, netip.Addr) (talos.Network, error) { return testNetwork(context.Background()) },
-		Hardware: func(context.Context) (talos.Hardware, error) { return talos.Hardware{CPUs: 2, Installed: true}, nil },
-		Disks: func(_ context.Context, selector string) ([]talos.Disk, error) {
-			if selector != machineconfig.InstallDiskSelector {
-				t.Errorf("disks listed with %q", selector)
-			}
-			return []talos.Disk{{DevPath: "/dev/vda"}}, nil
-		},
+	newWizard := func() *Wizard {
+		return &Wizard{
+			Code: code, Version: "0.2.0", Console: fstest.MapFS{}, Log: slog.New(slog.DiscardHandler),
+			Network:  func(context.Context, netip.Addr) (talos.Network, error) { return testNetwork(context.Background()) },
+			Hardware: func(context.Context) (talos.Hardware, error) { return talos.Hardware{CPUs: 2, Installed: true}, nil },
+			Disks: func(_ context.Context, selector string) ([]talos.Disk, error) {
+				if selector != machineconfig.InstallDiskSelector {
+					t.Errorf("disks listed with %q", selector)
+				}
+				return []talos.Disk{{DevPath: "/dev/vda"}}, nil
+			},
+		}
 	}
-	info, err := w.info(netip.MustParseAddr("10.0.2.15"))(context.Background())
+	info, err := newWizard().info(netip.MustParseAddr("10.0.2.15"))(context.Background())
 	if err != nil || info.Release != "0.2.0" || info.Hardware.CPUs != 2 || len(info.Disks) != 1 || info.Network.Link != "eth0" {
 		t.Errorf("info %+v, %v", info, err)
 	}
-	for name, fail := range map[string]func(){
-		"network": func() {
+	for name, fail := range map[string]func(*Wizard){
+		"network": func(w *Wizard) {
 			w.Network = func(context.Context, netip.Addr) (talos.Network, error) { return talos.Network{}, errors.New("down") }
 		},
-		"hardware": func() {
+		"hardware": func(w *Wizard) {
 			w.Hardware = func(context.Context) (talos.Hardware, error) { return talos.Hardware{}, errors.New("down") }
 		},
-		"disks": func() {
+		"disks": func(w *Wizard) {
 			w.Disks = func(context.Context, string) ([]talos.Disk, error) { return nil, errors.New("down") }
 		},
 	} {
-		fail()
-		if _, err := w.info(netip.MustParseAddr("10.0.2.15"))(context.Background()); err == nil {
-			t.Errorf("info without the %s", name)
+		w := newWizard()
+		fail(w)
+		if _, err := w.info(netip.MustParseAddr("10.0.2.15"))(context.Background()); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("info without the %s: %v", name, err)
 		}
 	}
 }
