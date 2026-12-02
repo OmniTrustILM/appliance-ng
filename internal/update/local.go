@@ -79,12 +79,15 @@ func (l *Loader) loadStored(ctx context.Context) {
 var storedKinds = []string{release.BundleSystem, release.BundlePlatform}
 
 // loadStoredBundle loads the stored bundle t of kind with LoadLocal. A failure is a warning once until the bundle
-// loads; the same failure each time after is logged at debug level.
+// loads; the same failure each time after, and one cut off as the manager stops, is logged at debug level.
 func (l *Loader) loadStoredBundle(ctx context.Context, kind, t string) {
 	err := l.LoadLocal(ctx, filepath.Join(l.deps.Dir, kind, t))
 	switch {
 	case err == nil:
 		delete(l.warned, kind+"/"+t)
+	case ctx.Err() != nil:
+		l.deps.Log.Debug("stopped loading a stored bundle as the manager stops", "kind", kind, "bundle", t,
+			"error", err)
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNoRegistry):
 		l.deps.Log.Debug("a stored bundle is not loaded into the node's registry yet", "kind", kind, "bundle", t,
 			"error", err)
