@@ -374,11 +374,15 @@ func admissible(a *v1alpha1.Appliance, count int) error {
 }
 
 // checkNewNodes refuses a node whose host name or address is taken by a node of a, a live Kubernetes node, the
-// cluster or console address or a node before it, and one whose fingerprint was not confirmed.
+// cluster or console address or a node before it, and one whose fingerprint was not confirmed. Host names are
+// compared by their first label, the name of their Kubernetes node.
 func checkNewNodes(a *v1alpha1.Appliance, live []corev1.Node, nodes []NewNode) error {
 	names := map[string]bool{}
 	for _, n := range a.Spec.Cluster.Nodes {
 		names[firstLabel(n.HostName)] = true
+	}
+	for i := range live {
+		names[firstLabel(live[i].Name)] = true
 	}
 	taken := takenAddresses(a, live)
 	for _, shared := range []string{a.Spec.Cluster.Address.Virtual, a.Spec.Cluster.Address.Console} {

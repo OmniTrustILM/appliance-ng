@@ -732,6 +732,14 @@ func TestJoinFailures(t *testing.T) {
 		wantReason(t, w.jobs.Start(ctx, []NewNode{w.probe(n, "ilm2.example.com", nodeIP+"/24")}, "admin"), ReasonAddressTaken)
 	})
 
+	t.Run("host name of a live node outside the spec taken", func(t *testing.T) {
+		w := newJoinWorld(t, joinedAppliance(), readyKubeNode("orphan", "10.0.1.30", false))
+		n := newJoinNode(t, clusterRelease, false, nil)
+		for _, host := range []string{"orphan", "orphan.example.com"} {
+			wantReason(t, w.jobs.Start(ctx, []NewNode{w.probe(n, host, "10.0.1.12/24")}, "admin"), ReasonHostNameTaken)
+		}
+	})
+
 	t.Run("no cluster address", func(t *testing.T) {
 		for name, edit := range map[string]func(*v1alpha1.Appliance) string{
 			"never set": func(a *v1alpha1.Appliance) string {
