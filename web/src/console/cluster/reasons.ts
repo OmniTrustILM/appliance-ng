@@ -20,6 +20,8 @@ const joinFailures: Record<string, string> = {
   nodeBusy: "The node's setup is open elsewhere. Close it there, then add the node again.",
   nodeUnreachable: 'The node did not answer at its setup address.',
   releaseMismatch: "The node runs another release. Boot it from the ISO of the cluster's release.",
+  configTooLarge:
+    'The configuration with the trusted CA certificates and registry credentials is larger than the node takes, so it was not sent. Remove trusted CAs that are not needed, then add the node again.',
   interrupted: "The manager changed before the node's turn and did not keep its setup code. Add the node again.",
   joinTimedOut: 'The node did not join in time and the join was undone. Reset the node (wipe its disk) before adding it again.',
   joinStalledAfterPromotion:

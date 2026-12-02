@@ -1544,3 +1544,82 @@ func TestIdleSignInsAreForgotten(t *testing.T) {
 		t.Error("a sign-in used since was forgotten")
 	}
 }
+
+// trustBundleOf returns a PEM bundle of copies of joinCA no larger than size.
+func trustBundleOf(size int) string {
+	var b strings.Builder
+	for b.Len()+len(joinCA) <= size {
+		b.Write(joinCA)
+	}
+	return b.String()
+}
+
+// TestLargestTrustBundleJoins: a configuration with the largest trust bundle the appliance keeps and registry
+// credentials is sent, and the node's first-boot service takes it.
+func TestLargestTrustBundleJoins(t *testing.T) {
+	ctx := context.Background()
+	w := newJoinWorld(t, joinedAppliance())
+	creds := nodeconfig.Secrets{TrustedRoots: trustBundleOf(certs.MaxTrustBundle)}
+	for i := range 8 {
+		creds.Registries = append(creds.Registries, nodeconfig.RegistryAuth{
+			Host: fmt.Sprintf("registry%d.example.com", i), Username: "pull", Password: strings.Repeat("p", 4<<10),
+		})
+	}
+	w.jobs.deps.Secrets = func(context.Context, *v1alpha1.Appliance) (nodeconfig.Secrets, error) { return creds, nil }
+	n := newJoinNode(t, clusterRelease, false, nil)
+	session, err := NewFirstBoot().Open(ctx, n.addr, n.display, n.fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joining := &v1alpha1.JoiningNode{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleVoting}
+	config, err := w.jobs.joinConfig(ctx, joining, &signIn{session: session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkJoinSize(n.display, config); err != nil {
+		t.Fatalf("the configuration with the largest trust bundle was refused: %v", err)
+	}
+	if err := session.Join(ctx, n.display, config); err != nil {
+		t.Fatalf("the node refused the configuration with the largest trust bundle: %v", err)
+	}
+	if len(n.applied) != 1 {
+		t.Error("the node did not apply the configuration")
+	}
+}
+
+// TestOversizedConfigNotSent: a configuration larger than a first-boot service takes fails the node at configure
+// before anything is sent: the code went only with the probe, and the node still waits in setup.
+func TestOversizedConfigNotSent(t *testing.T) {
+	ctx := context.Background()
+	w := newJoinWorld(t, joinedAppliance())
+	creds := nodeconfig.Secrets{TrustedRoots: trustBundleOf(setup.MaxJoinBody)}
+	w.jobs.deps.Secrets = func(context.Context, *v1alpha1.Appliance) (nodeconfig.Secrets, error) { return creds, nil }
+	var codes, joins atomic.Int32
+	n := newJoinNode(t, clusterRelease, false, func(next http.Handler) http.Handler {
+		return codeRecorder(&codes)(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/setup/join") {
+				joins.Add(1)
+			}
+			next.ServeHTTP(rw, r)
+		}))
+	})
+	if err := w.jobs.Start(ctx, []NewNode{w.probe(n, "ilm2.example.com", "10.0.1.12/24")}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	got := nodeOf(w.wait(), "ilm2.example.com")
+	if got.Failure != ReasonConfigTooLarge || got.Step != v1alpha1.JoinStepConfigure || got.SentAt != nil {
+		t.Errorf("node %+v, want it failed at configure with %s and nothing sent", got, ReasonConfigTooLarge)
+	}
+	if joins.Load() != 0 || len(n.applied) != 0 {
+		t.Error("the oversized configuration reached the node")
+	}
+	if codes.Load() != 1 {
+		t.Errorf("sent the setup code %d times, want once with the probe", codes.Load())
+	}
+	if len(w.appliance().Spec.Cluster.Nodes) != 1 {
+		t.Errorf("spec nodes %+v, want the node not added", w.appliance().Spec.Cluster.Nodes)
+	}
+	if _, err := NewFirstBoot().Fingerprint(ctx, n.addr); err != nil {
+		t.Errorf("the node no longer waits in setup: %v", err)
+	}
+}

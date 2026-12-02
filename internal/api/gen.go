@@ -1941,7 +1941,7 @@ type JoiningNode struct {
 	// Address The static node address in CIDR notation; absent keeps the address DHCP delivers.
 	Address *string `json:"address,omitempty"`
 
-	// Failure Why the node stopped at its step: `invalidCode`, `fingerprintChanged`, `nodeTooOld`, `nodeNotFresh`, `nodeBusy`, `nodeUnreachable`, `releaseMismatch`, `interrupted` when its turn came after the leader changed, `joinTimedOut` when it was undone, `joinStalledAfterPromotion` when its etcd member was promoted but did not get healthy, `notReady`, `copiesBehind`, `platformNotSized` when the platform was not sized for three voting nodes in time, or `failed`.
+	// Failure Why the node stopped at its step: `invalidCode`, `fingerprintChanged`, `nodeTooOld`, `nodeNotFresh`, `nodeBusy`, `nodeUnreachable`, `releaseMismatch`, `configTooLarge` when its configuration, with the trusted CAs and registry credentials, is larger than the node takes, `interrupted` when its turn came after the leader changed, `joinTimedOut` when it was undone, `joinStalledAfterPromotion` when its etcd member was promoted but did not get healthy, `notReady`, `copiesBehind`, `platformNotSized` when the platform was not sized for three voting nodes in time, or `failed`.
 	Failure  *string `json:"failure,omitempty"`
 	HostName string  `json:"hostName"`
 

@@ -2189,7 +2189,7 @@ export interface components {
              * @enum {string}
              */
             step?: "configure" | "install" | "etcd" | "ready" | "copies" | "sizing" | "done";
-            /** @description Why the node stopped at its step: `invalidCode`, `fingerprintChanged`, `nodeTooOld`, `nodeNotFresh`, `nodeBusy`, `nodeUnreachable`, `releaseMismatch`, `interrupted` when its turn came after the leader changed, `joinTimedOut` when it was undone, `joinStalledAfterPromotion` when its etcd member was promoted but did not get healthy, `notReady`, `copiesBehind`, `platformNotSized` when the platform was not sized for three voting nodes in time, or `failed`. */
+            /** @description Why the node stopped at its step: `invalidCode`, `fingerprintChanged`, `nodeTooOld`, `nodeNotFresh`, `nodeBusy`, `nodeUnreachable`, `releaseMismatch`, `configTooLarge` when its configuration, with the trusted CAs and registry credentials, is larger than the node takes, `interrupted` when its turn came after the leader changed, `joinTimedOut` when it was undone, `joinStalledAfterPromotion` when its etcd member was promoted but did not get healthy, `notReady`, `copiesBehind`, `platformNotSized` when the platform was not sized for three voting nodes in time, or `failed`. */
             failure?: string;
         };
         ClusterNode: {

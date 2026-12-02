@@ -190,9 +190,26 @@ func (s *setupSession) Info(ctx context.Context) (setupapi.JoinInfo, error) {
 	return info, nil
 }
 
-func (s *setupSession) Join(ctx context.Context, code string, config []byte) error {
+// joinRequest is the request that sends config with code.
+func joinRequest(code string, config []byte) setupapi.SetupJoin {
 	cfg := string(config)
-	status, body, err := s.do(ctx, http.MethodPost, "/join", setupapi.SetupJoin{Code: &code, Config: &cfg}, nil)
+	return setupapi.SetupJoin{Code: &code, Config: &cfg}
+}
+
+// checkJoinSize refuses config when its join request with code is larger than a first-boot service takes.
+func checkJoinSize(code string, config []byte) error {
+	body, err := json.Marshal(joinRequest(code, config))
+	if err != nil {
+		return err
+	}
+	if len(body) > setup.MaxJoinBody {
+		return &Error{Reason: ReasonConfigTooLarge, err: fmt.Errorf("the join request has %d bytes, the node takes %d", len(body), setup.MaxJoinBody)}
+	}
+	return nil
+}
+
+func (s *setupSession) Join(ctx context.Context, code string, config []byte) error {
+	status, body, err := s.do(ctx, http.MethodPost, "/join", joinRequest(code, config), nil)
 	switch {
 	case err != nil:
 		return err

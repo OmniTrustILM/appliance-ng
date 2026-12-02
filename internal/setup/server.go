@@ -11,6 +11,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/internal/api/setupapi"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
+	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/console"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
@@ -19,8 +20,10 @@ import (
 const (
 	// maxBody caps the size of a request body before it is decoded.
 	maxBody = 8 << 10
-	// maxJoinBody caps the body of a join request, which carries a machine configuration.
-	maxJoinBody = 256 << 10
+	// MaxJoinBody caps the body of a join request: a machine configuration with the cluster's secrets, the registry
+	// credentials and the trust bundle. YAML indentation and JSON escaping grow the bundle by about a tenth, so it
+	// counts twice; 1 MiB holds the rest, about 15 KiB and 16 KiB per registry credential.
+	MaxJoinBody = 2*certs.MaxTrustBundle + 1<<20
 	// maxPasswordHashes bounds the password hashes that run at once; each takes 64 MiB.
 	maxPasswordHashes = 1
 )
@@ -103,7 +106,7 @@ func (w *wizard) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(auth.APIBase+"/setup/code", apiHeaders(maxBody, w.withSession(api)))
 	mux.Handle(auth.APIBase+"/setup/state", apiHeaders(maxBody, w.withSession(api)))
-	mux.Handle(auth.APIBase+"/setup/join", apiHeaders(maxJoinBody, w.sessions.Middleware(api)))
+	mux.Handle(auth.APIBase+"/setup/join", apiHeaders(MaxJoinBody, w.sessions.Middleware(api)))
 	mux.Handle(auth.APIBase+"/setup/", apiHeaders(maxBody, w.sessions.Middleware(api)))
 	console.Mount(mux, w.deps.Console)
 	return mux

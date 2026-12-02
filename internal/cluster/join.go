@@ -50,6 +50,9 @@ const (
 	ReasonNodeUnreachable = "nodeUnreachable"
 	// ReasonReleaseMismatch is a node of another release that cannot install the cluster's.
 	ReasonReleaseMismatch = "releaseMismatch"
+	// ReasonConfigTooLarge is a configuration larger than the first-boot service takes, such as one with a large
+	// trust bundle; it was not sent.
+	ReasonConfigTooLarge = "configTooLarge"
 	// ReasonJoinTimedOut is a node that did not join in time; it was undone.
 	ReasonJoinTimedOut = "joinTimedOut"
 	// ReasonJoinStalled is a voting node whose etcd member was promoted but did not get healthy; it is kept, as the
@@ -708,6 +711,9 @@ func (j *Joins) configure(ctx context.Context, join *v1alpha1.NodeJoin, n *v1alp
 		return err
 	}
 	config, err := j.joinConfig(ctx, n, s)
+	if err == nil {
+		err = checkJoinSize(s.code, config)
+	}
 	if err != nil {
 		return withNode(err, n.HostName)
 	}
