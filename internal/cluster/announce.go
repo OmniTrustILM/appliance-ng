@@ -30,7 +30,7 @@ const AddressName = "appliance-cluster-address"
 const (
 	// addressLabel marks the Services the pool and the policy select.
 	addressLabel = "appliance.otilm.com/cluster-address"
-	// apiServerNamespace holds the API servers' Service and Cilium's announcement Leases.
+	// apiServerNamespace holds the API servers' Service, the Cilium agents and Cilium's announcement Leases.
 	apiServerNamespace = "kube-system"
 	apiServerPort      = "6443"
 	consolePort        = "8443"

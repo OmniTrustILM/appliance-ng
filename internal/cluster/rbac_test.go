@@ -163,7 +163,7 @@ func TestJoinRunsWithTheManagerRBAC(t *testing.T) {
 	if err != nil || kn == nil {
 		t.Fatalf("find the joining node as the manager: %v, %v", kn, err)
 	}
-	if j.apiServerReady(ctx, kn) || j.systemPodsReady(ctx, kn.Name) {
+	if j.apiServerReady(ctx, kn) || j.podsReady(ctx, kn.Name, votingPods) || j.podsReady(ctx, kn.Name, workerPods) {
 		t.Error("pods that do not exist are ready")
 	}
 	if err := j.record(ctx, &v1alpha1.NodeJoin{Nodes: []v1alpha1.JoiningNode{*n}, StartedAt: metav1.Now()}); err != nil {

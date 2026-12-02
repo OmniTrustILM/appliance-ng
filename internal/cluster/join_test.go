@@ -70,6 +70,8 @@ type behaviour struct {
 	neverRegisters, neverPromoted, stalled bool
 	// promote, when set, holds the promotion until it is closed.
 	promote chan struct{}
+	// networking, when set, keeps the node's Cilium agent unready until it is closed.
+	networking chan struct{}
 }
 
 // joinNode is a fresh appliance waiting in wizard part 1: its first-boot service on a TLS server whose certificate
@@ -436,6 +438,7 @@ func (w *joinWorld) boot(n *joinNode) {
 			w.talos.setMember(name, false, !n.do.stalled)
 		}
 		w.create(readyKubeNode(name, address, voting))
+		w.startCilium(n, name)
 		if voting {
 			w.create(readyPod("kube-system", "kube-apiserver-"+name, name, map[string]string{"component": "kube-apiserver"}))
 			for _, app := range []string{"appliance-manager", "zot"} {
@@ -443,6 +446,22 @@ func (w *joinWorld) boot(n *joinNode) {
 			}
 		}
 	}()
+}
+
+// startCilium runs the Cilium agent on the node named name, unready until n's networking is closed.
+func (w *joinWorld) startCilium(n *joinNode, name string) {
+	pod := readyPod("kube-system", "cilium-"+name, name, map[string]string{"app.kubernetes.io/name": "cilium-agent"})
+	if n.do.networking == nil {
+		w.create(pod)
+		return
+	}
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	w.create(pod)
+	<-n.do.networking
+	pod.Status.Conditions[0].Status = corev1.ConditionTrue
+	if err := w.c.Status().Update(context.Background(), pod); err != nil {
+		w.t.Errorf("make the Cilium agent on %s ready: %v", name, err)
+	}
 }
 
 func readyPod(namespace, name, node string, labels map[string]string) *corev1.Pod {
@@ -905,6 +924,48 @@ func TestJoinFailures(t *testing.T) {
 		wantReason(t, w.jobs.Start(ctx, []NewNode{w.probe(other, "ilm3.example.com", "10.0.1.13/24")}, "admin"), ReasonJoining)
 		close(n.do.promote)
 		w.wait()
+	})
+}
+
+func TestWorkerWaitsForItsNetworking(t *testing.T) {
+	ctx := context.Background()
+	start := func(t *testing.T, readyTimeout time.Duration) (*joinWorld, *joinNode) {
+		a := joinedAppliance()
+		for i := 2; i <= 3; i++ {
+			a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes, v1alpha1.ClusterNode{HostName: fmt.Sprintf("ilm%d.example.com", i), Address: fmt.Sprintf("10.0.1.1%d/24", i), Role: v1alpha1.NodeRoleVoting})
+		}
+		w := newJoinWorld(t, a, readyKubeNode("ilm2", "10.0.1.12", true), readyKubeNode("ilm3", "10.0.1.13", true))
+		w.talos.setMember("ilm2", false, true)
+		w.talos.setMember("ilm3", false, true)
+		w.jobs.deps.ReadyTimeout = readyTimeout
+		n := newJoinNode(t, clusterRelease, false, nil)
+		n.do.networking = make(chan struct{})
+		w.boot(n)
+		if err := w.jobs.Start(ctx, []NewNode{w.probe(n, "ilm4.example.com", "10.0.1.14/24")}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		w.waitStep("ilm4.example.com", v1alpha1.JoinStepReady)
+		return w, n
+	}
+
+	t.Run("done once Cilium is ready", func(t *testing.T) {
+		w, n := start(t, 5*time.Second)
+		time.Sleep(100 * time.Millisecond)
+		if got := nodeOf(w.appliance().Status.Cluster.Join, "ilm4.example.com"); got.Step != v1alpha1.JoinStepReady || got.Failure != "" {
+			t.Errorf("worker %+v, want it waiting for its Cilium agent", got)
+		}
+		close(n.do.networking)
+		if got := nodeOf(w.wait(), "ilm4.example.com"); got.Step != v1alpha1.JoinStepDone {
+			t.Errorf("worker %+v, want it done", got)
+		}
+	})
+
+	t.Run("Cilium never ready", func(t *testing.T) {
+		w, n := start(t, 300*time.Millisecond)
+		defer close(n.do.networking)
+		if got := nodeOf(w.wait(), "ilm4.example.com"); got.Failure != ReasonNotReady || got.Step != v1alpha1.JoinStepReady {
+			t.Errorf("worker %+v, want %s at ready", got, ReasonNotReady)
+		}
 	})
 }
 

@@ -852,7 +852,8 @@ func (j *Joins) kubeNode(ctx context.Context, n *v1alpha1.JoiningNode) (*corev1.
 }
 
 // ready waits until n is ready, and a voting node's API server answers, then records n among the cluster nodes. A
-// voting node's links join the announcement of the virtual address, and its manager and zot get ready.
+// voting node's links join the announcement of the virtual address, and its manager and zot get ready; a worker's
+// Cilium agent gets ready.
 func (j *Joins) ready(ctx context.Context, _ *v1alpha1.NodeJoin, n *v1alpha1.JoiningNode) error {
 	voting := n.Role == v1alpha1.NodeRoleVoting
 	err := poll(ctx, j.deps.Poll, j.deps.ReadyTimeout, func(ctx context.Context) bool {
@@ -865,15 +866,16 @@ func (j *Joins) ready(ctx context.Context, _ *v1alpha1.NodeJoin, n *v1alpha1.Joi
 	if err := j.addEntry(ctx, n); err != nil {
 		return err
 	}
-	if !voting {
-		return nil
-	}
-	if err := j.deps.Announce(ctx); err != nil {
-		return fmt.Errorf("refresh the announcement of the cluster address: %w", err)
+	pods := workerPods
+	if voting {
+		if err := j.deps.Announce(ctx); err != nil {
+			return fmt.Errorf("refresh the announcement of the cluster address: %w", err)
+		}
+		pods = votingPods
 	}
 	err = poll(ctx, j.deps.Poll, j.deps.ReadyTimeout, func(ctx context.Context) bool {
 		kn, err := j.kubeNode(ctx, n)
-		return err == nil && kn != nil && j.systemPodsReady(ctx, kn.Name)
+		return err == nil && kn != nil && j.podsReady(ctx, kn.Name, pods)
 	})
 	if err != nil {
 		return &Error{Reason: ReasonNotReady, Node: n.HostName, err: err}
@@ -892,14 +894,21 @@ func (j *Joins) apiServerReady(ctx context.Context, kn *corev1.Node) bool {
 	return ok && j.deps.Dial(ctx, addr) == nil
 }
 
-// systemPods are the apps every voting node runs in the system namespace.
-var systemPods = []string{"appliance-manager", "zot"}
+// nodePod is an app a node runs, by its namespace and name label.
+type nodePod struct{ namespace, app string }
 
-// systemPodsReady reports whether the manager and zot run ready on the node named node.
-func (j *Joins) systemPodsReady(ctx context.Context, node string) bool {
-	for _, app := range systemPods {
+var (
+	// votingPods are the manager and zot every voting node runs.
+	votingPods = []nodePod{{kube.SystemNamespace, "appliance-manager"}, {kube.SystemNamespace, "zot"}}
+	// workerPods are the Cilium agent that networks a worker's pods.
+	workerPods = []nodePod{{apiServerNamespace, "cilium-agent"}}
+)
+
+// podsReady reports whether each of apps runs ready on the node named node.
+func (j *Joins) podsReady(ctx context.Context, node string, apps []nodePod) bool {
+	for _, app := range apps {
 		pods := &corev1.PodList{}
-		if err := j.deps.Client.List(ctx, pods, client.InNamespace(kube.SystemNamespace), client.MatchingLabels{"app.kubernetes.io/name": app}); err != nil {
+		if err := j.deps.Client.List(ctx, pods, client.InNamespace(app.namespace), client.MatchingLabels{"app.kubernetes.io/name": app.app}); err != nil {
 			return false
 		}
 		if !slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool { return p.Spec.NodeName == node && podReady(&p) }) {
