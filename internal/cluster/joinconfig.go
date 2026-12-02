@@ -142,7 +142,7 @@ func joinInput(n *v1alpha1.JoiningNode, facts clusterFacts, info setupapi.JoinIn
 		in.Link = *info.Link
 	}
 	for _, d := range info.Disks {
-		if d.Data && d.Id != nil {
+		if d.Data && !d.System && d.Id != nil {
 			in.DataDisk = *d.Id
 		}
 	}

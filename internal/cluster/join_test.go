@@ -1348,3 +1348,25 @@ func TestJoinInputResolvesTheExternalName(t *testing.T) {
 		t.Errorf("hosts entries %v, want cluster.example.com at 192.0.2.50", h)
 	}
 }
+
+// TestJoinInputDataDisk: a node takes the disk it reports for the data volume, unless that is its system disk.
+func TestJoinInputDataDisk(t *testing.T) {
+	w := newJoinWorld(t, joinedAppliance())
+	facts, err := w.jobs.facts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys, data := "sys", "ilm-data"
+	for name, tt := range map[string]struct {
+		disks []setupapi.JoinDisk
+		want  string
+	}{
+		"dedicated":   {[]setupapi.JoinDisk{{Id: &sys, System: true}, {Id: &data, Data: true}}, data},
+		"system disk": {[]setupapi.JoinDisk{{Id: &sys, System: true, Data: true}}, ""},
+	} {
+		in, err := joinInput(&v1alpha1.JoiningNode{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleVoting}, facts, setupapi.JoinInfo{Disks: tt.disks}, w.appliance())
+		if err != nil || in.DataDisk != tt.want {
+			t.Errorf("%s: data disk %q, %v, want %q", name, in.DataDisk, err, tt.want)
+		}
+	}
+}

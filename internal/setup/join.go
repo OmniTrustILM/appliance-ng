@@ -26,7 +26,7 @@ func (w *wizard) GetSetupJoinInfo(ctx context.Context, _ setupapi.GetSetupJoinIn
 	if err != nil {
 		return nil, fmt.Errorf("read the node for a join: %w", err)
 	}
-	data, _ := talos.DataDisk(info.Disks)
+	data, dedicated := talos.DataDisk(info.Disks)
 	out := setupapi.JoinInfo{
 		Release: info.Release, Installed: info.Hardware.Installed, Cpus: info.Hardware.CPUs,
 		MemoryBytes: int64(info.Hardware.MemoryBytes), Disks: make([]setupapi.JoinDisk, 0, len(info.Disks)),
@@ -38,7 +38,7 @@ func (w *wizard) GetSetupJoinInfo(ctx context.Context, _ setupapi.GetSetupJoinIn
 	for _, d := range info.Disks {
 		disk := setupapi.JoinDisk{
 			DevPath: d.DevPath, SizeBytes: int64(d.SizeBytes), System: d.System, Empty: d.Empty,
-			Data: d.ID != "" && d.ID == data.ID,
+			Data: (dedicated && d.ID != "" && d.ID == data.ID) || (!dedicated && d.System),
 		}
 		if d.ID != "" {
 			disk.Id = &d.ID

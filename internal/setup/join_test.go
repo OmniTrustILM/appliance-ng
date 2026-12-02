@@ -66,6 +66,22 @@ func TestJoinInfoHasNoSecrets(t *testing.T) {
 	}
 }
 
+// TestJoinInfoSingleDisk: without a disk of its own for the data volume, the system disk takes it.
+func TestJoinInfoSingleDisk(t *testing.T) {
+	s := newTestServer(t)
+	s.wizard.deps.Info = func(ctx context.Context) (NodeInfo, error) {
+		info, err := testInfo(ctx)
+		info.Disks = info.Disks[:1]
+		return info, err
+	}
+	b := s.browser(t)
+	b.enterCode(s.display)
+	rec := b.do(http.MethodGet, "/appliance/api/v1/setup/join/info", nil)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `{"data":true,"devPath":"/dev/vda"`) {
+		t.Errorf("GET join info = %d %s, want the system disk to take the data volume", rec.Code, body)
+	}
+}
+
 func TestJoinInfoUnavailable(t *testing.T) {
 	s := newTestServer(t)
 	s.wizard.deps.Info = func(context.Context) (NodeInfo, error) { return NodeInfo{}, errors.New("machined unavailable") }
