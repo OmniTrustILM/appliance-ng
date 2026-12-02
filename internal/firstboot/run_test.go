@@ -1366,9 +1366,10 @@ func TestJoinedNodeNeverBootstraps(t *testing.T) {
 	cluster.appliance, cluster.manager = existingAppliance(), true
 	h := newHarness(node, cluster)
 	waitNeverBootstraps(t, h)
-	if st := h.store.Get(); st.Message != "waiting for etcd to join the cluster" {
-		t.Errorf("status %+v, want waiting for etcd to join", st)
-	}
+	// Every pass reports "checking etcd" before it settles on waiting, so the status is read until it settles.
+	eventually(t, "waiting for etcd to join", func() bool {
+		return h.store.Get().Message == "waiting for etcd to join the cluster"
+	})
 
 	node.mu.Lock()
 	node.bootstrapped = true
