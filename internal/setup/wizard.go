@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"time"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
@@ -83,7 +84,8 @@ func (w *Wizard) Run(ctx context.Context, ip netip.Addr, show func(lines []strin
 // info returns what the node at ip reports to a cluster it is to join.
 func (w *Wizard) info(ip netip.Addr) func(ctx context.Context) (NodeInfo, error) {
 	return func(ctx context.Context) (NodeInfo, error) {
-		info := NodeInfo{Release: w.Version}
+		// The first-boot service is built for the architecture of the image it ships in, so it runs on that one.
+		info := NodeInfo{Release: w.Version, Arch: runtime.GOARCH}
 		var err error
 		if info.Network, err = w.Network(ctx, ip); err != nil {
 			return info, fmt.Errorf("read the network: %w", err)

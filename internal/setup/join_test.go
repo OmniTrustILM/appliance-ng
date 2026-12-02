@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -22,6 +23,7 @@ func testInfo(context.Context) (NodeInfo, error) {
 	nw, _ := testNetwork(context.Background())
 	return NodeInfo{
 		Release:  "0.2.0",
+		Arch:     "arm64",
 		Hardware: talos.Hardware{CPUs: 4, MemoryBytes: 8 << 30},
 		Disks: []talos.Disk{
 			{ID: "sys", DevPath: "/dev/vda", SizeBytes: 50 * gb, System: true},
@@ -53,7 +55,7 @@ func TestJoinInfoHasNoSecrets(t *testing.T) {
 		t.Fatalf("GET join info = %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{`"release":"0.2.0"`, `"installed":false`, `"cpus":4`, `"memoryBytes":8589934592`,
+	for _, want := range []string{`"release":"0.2.0"`, `"arch":"arm64"`, `"installed":false`, `"cpus":4`, `"memoryBytes":8589934592`,
 		`"link":"eth0"`, `"address":"10.0.2.15/24"`, `"id":"ilm-data"`, `"data":true`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("join info %s lacks %s", body, want)
@@ -173,7 +175,7 @@ func TestWizardReportsTheNode(t *testing.T) {
 		}
 	}
 	info, err := newWizard().info(netip.MustParseAddr("10.0.2.15"))(context.Background())
-	if err != nil || info.Release != "0.2.0" || info.Hardware.CPUs != 2 || len(info.Disks) != 1 || info.Network.Link != "eth0" {
+	if err != nil || info.Release != "0.2.0" || info.Arch != runtime.GOARCH || info.Hardware.CPUs != 2 || len(info.Disks) != 1 || info.Network.Link != "eth0" {
 		t.Errorf("info %+v, %v", info, err)
 	}
 	for name, fail := range map[string]func(*Wizard){

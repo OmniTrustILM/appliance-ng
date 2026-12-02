@@ -304,6 +304,7 @@ var joinRefusals = map[string]struct {
 	cluster.ReasonNodeBusy:               {true, "node_busy", "The node's setup is open elsewhere; close it there or wait until its session ends."},
 	cluster.ReasonNodeUnreachable:        {true, "unreachable", "The node does not answer at its setup address."},
 	cluster.ReasonReleaseMismatch:        {true, "release_mismatch", "The node runs another release; boot it from the ISO of the cluster's release."},
+	cluster.ReasonArchMismatch:           {true, "arch_mismatch", "The node runs on another CPU architecture than the cluster; add a node of the cluster's architecture."},
 	cluster.ReasonAddressTaken:           {false, "address_taken", "The address is in use; choose a free one."},
 	cluster.ReasonHostNameTaken:          {false, "host_name_taken", "A node of the cluster has this name; choose another one."},
 }
@@ -322,6 +323,9 @@ func joinRefusal(err error, field string) (conflict bool, out Error, ok bool) {
 	out = Error{Code: r.code, Message: r.message}
 	if refused.Release != "" {
 		out.Message = "The node runs another release; boot it from the ISO of release " + refused.Release + "."
+	}
+	if refused.Arch != "" {
+		out.Message = "The node runs on another CPU architecture than the cluster; add a node of architecture " + refused.Arch + "."
 	}
 	if refused.Node != "" {
 		out.Message = "Node " + refused.Node + ": " + out.Message
@@ -385,7 +389,7 @@ func (s *Server) PostClusterNodesProbe(ctx context.Context, req PostClusterNodes
 // joinInfo is info as the API shows it.
 func joinInfo(info setupapi.JoinInfo) JoinInfo {
 	out := JoinInfo{
-		Release: info.Release, Installed: info.Installed, Cpus: info.Cpus, MemoryBytes: info.MemoryBytes, Link: info.Link,
+		Release: info.Release, Arch: info.Arch, Installed: info.Installed, Cpus: info.Cpus, MemoryBytes: info.MemoryBytes, Link: info.Link,
 		Network: DhcpSettings(info.Network), Disks: make([]JoinDisk, 0, len(info.Disks)),
 	}
 	for _, d := range info.Disks {

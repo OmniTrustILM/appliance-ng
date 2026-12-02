@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -50,6 +51,8 @@ const (
 	ReasonNodeUnreachable = "nodeUnreachable"
 	// ReasonReleaseMismatch is a node of another release that cannot install the cluster's.
 	ReasonReleaseMismatch = "releaseMismatch"
+	// ReasonArchMismatch is a node of another CPU architecture, which the cluster's installer and images do not run on.
+	ReasonArchMismatch = "archMismatch"
 	// ReasonConfigTooLarge is a configuration larger than the first-boot service takes, such as one with a large
 	// trust bundle; it was not sent.
 	ReasonConfigTooLarge = "configTooLarge"
@@ -109,7 +112,9 @@ type JoinDeps struct {
 	// Upstreams are the registries zot mirrors.
 	Upstreams []string
 	// Release is the appliance release the cluster runs.
-	Release       string
+	Release string
+	// Arch is the CPU architecture the cluster runs; the manager's own when unset.
+	Arch          string
 	Log           *slog.Logger
 	Now           func() time.Time
 	Poll          time.Duration
@@ -133,6 +138,9 @@ func (d *JoinDeps) defaults() {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Arch == "" {
+		d.Arch = runtime.GOARCH
 	}
 	if d.Poll == 0 {
 		d.Poll = defaultPoll
@@ -270,7 +278,8 @@ func (j *Joins) Fingerprint(ctx context.Context, address string) (string, error)
 }
 
 // Probe signs in at the first-boot service at address with code, pinned to fingerprint, the one the administrator
-// confirmed, and returns what the node reports. The sign-in is kept for the addition of the node.
+// confirmed, and returns what the node reports. It refuses a node of another CPU architecture; the sign-in at any
+// other is kept for the addition of the node.
 func (j *Joins) Probe(ctx context.Context, address, code, fingerprint string) (Probe, error) {
 	if fingerprint == "" {
 		return Probe{}, &Error{Reason: ReasonFingerprintUnconfirmed, Node: address}
@@ -289,8 +298,11 @@ func (j *Joins) Probe(ctx context.Context, address, code, fingerprint string) (P
 	if err != nil {
 		return Probe{}, withNode(err, address)
 	}
+	if err := j.checkArch(info); err != nil {
+		return Probe{}, withNode(err, address)
+	}
 	j.keep(address, &signIn{session: session, fingerprint: fingerprint, code: code})
-	j.deps.Log.Info("node probed", "address", address, "release", info.Release, "installed", info.Installed)
+	j.deps.Log.Info("node probed", "address", address, "release", info.Release, "arch", info.Arch, "installed", info.Installed)
 	return Probe{Fingerprint: fingerprint, Info: info}, nil
 }
 
@@ -503,11 +515,22 @@ func (j *Joins) reach(ctx context.Context, n NewNode, installer string) error {
 	if err != nil {
 		return err
 	}
+	if err := j.checkArch(info); err != nil {
+		return err
+	}
 	if err := j.checkRelease(ctx, info, installer); err != nil {
 		return err
 	}
 	j.keep(n.SetupAddress, s)
 	return nil
+}
+
+// checkArch refuses a node of another CPU architecture than the cluster's.
+func (j *Joins) checkArch(info setupapi.JoinInfo) error {
+	if info.Arch == j.deps.Arch {
+		return nil
+	}
+	return &Error{Reason: ReasonArchMismatch, Arch: j.deps.Arch, err: fmt.Errorf("node architecture %q", info.Arch)}
 }
 
 // checkRelease refuses a node of another release unless it runs from the ISO, which installs the cluster's

@@ -146,7 +146,7 @@ function NodeFacts({ info, nodes }: FactsProps) {
     <>
       <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
         <dt className="text-content-subtle">Release</dt>
-        <dd className="m-0">{info.release}, {info.installed ? 'installed' : 'running from the ISO'}</dd>
+        <dd className="m-0">{info.release} for {info.arch}, {info.installed ? 'installed' : 'running from the ISO'}</dd>
         <dt className="text-content-subtle">Size</dt>
         <dd className="m-0">{info.cpus} CPUs, {formatBytes(info.memoryBytes)} memory{data && `, ${formatBytes(data.sizeBytes)} data disk`}</dd>
         {leastParts.length > 0 && <><dt className="text-content-subtle">Smallest voting node</dt><dd className="m-0">{leastParts.join(', ')}</dd></>}

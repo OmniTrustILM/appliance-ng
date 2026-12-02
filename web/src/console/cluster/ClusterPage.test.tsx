@@ -37,7 +37,7 @@ function cluster(over: object = {}) {
 const probe = {
   fingerprint: FINGERPRINT,
   info: {
-    release: '1.4.0', installed: false, cpus: 4, memoryBytes: 16 * GB, link: 'enp0s1',
+    release: '1.4.0', arch: 'arm64', installed: false, cpus: 4, memoryBytes: 16 * GB, link: 'enp0s1',
     disks: [{ devPath: '/dev/vda', sizeBytes: 100 * GB, system: true, empty: true, data: true }],
     network: { hostName: 'ilm2.example.com', address: '192.0.2.12/24', gateway: '192.0.2.1' },
   },
@@ -150,6 +150,7 @@ describe('ClusterPage', () => {
     expect(sent[PROBE]).toBeUndefined();
     await confirmFingerprint(dialog);
     expect(sent[PROBE]).toEqual([{ address: '192.0.2.50', code: 'ABCDE-FGHJK', fingerprint: FINGERPRINT }]);
+    expect(dialog).toHaveTextContent(/1\.4\.0 for arm64, running from the iso/i);
     expect(within(dialog).getByLabelText('Host name')).toHaveValue('ilm2.example.com');
     expect(within(dialog).getByLabelText('Static address')).toHaveValue('192.0.2.12/24');
     expect(within(dialog).getByLabelText('Gateway')).toHaveValue('192.0.2.1');
@@ -282,6 +283,20 @@ describe('ClusterPage', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add 1 node' }));
     expect(await within(dialog).findByText(/runs another release; boot it from the iso/i)).toBeInTheDocument();
+  });
+
+  it('shows the refusal of a node of another architecture on the confirm step', async () => {
+    stubApi({
+      [CLUSTER]: [200, cluster()],
+      [FINGERPRINT_READ]: [200, { fingerprint: FINGERPRINT }],
+      [PROBE]: [409, { code: 'arch_mismatch', message: 'The node runs on another CPU architecture than the cluster; add a node of architecture arm64.' }],
+    });
+    renderPage();
+    const dialog = await openDialog();
+    await reach(dialog);
+    await confirmFingerprint(dialog);
+    expect(await within(dialog).findByText(/another cpu architecture than the cluster; add a node of architecture arm64/i)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Host name')).not.toBeInTheDocument();
   });
 
   it('sends the administrator to the cluster address before a node can be added', async () => {

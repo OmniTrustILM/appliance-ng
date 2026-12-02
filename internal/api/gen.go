@@ -1921,6 +1921,8 @@ type JoinDisk struct {
 
 // JoinInfo defines model for JoinInfo.
 type JoinInfo struct {
+	// Arch The CPU architecture the node runs, such as `amd64` or `arm64`.
+	Arch  string     `json:"arch"`
 	Cpus  int        `json:"cpus"`
 	Disks []JoinDisk `json:"disks"`
 

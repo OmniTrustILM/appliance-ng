@@ -13,7 +13,9 @@ import (
 // NodeInfo is what the node reports to a cluster it is to join; nothing of it is secret.
 type NodeInfo struct {
 	// Release is the appliance release the node runs.
-	Release  string
+	Release string
+	// Arch is the CPU architecture the node runs, as Go names it.
+	Arch     string
 	Hardware talos.Hardware
 	Disks    []talos.Disk
 	// Network is the network setup DHCP gave the node.
@@ -28,7 +30,7 @@ func (w *wizard) GetSetupJoinInfo(ctx context.Context, _ setupapi.GetSetupJoinIn
 	}
 	data, dedicated := talos.DataDisk(info.Disks)
 	out := setupapi.JoinInfo{
-		Release: info.Release, Installed: info.Hardware.Installed, Cpus: info.Hardware.CPUs,
+		Release: info.Release, Arch: info.Arch, Installed: info.Hardware.Installed, Cpus: info.Hardware.CPUs,
 		MemoryBytes: int64(info.Hardware.MemoryBytes), Disks: make([]setupapi.JoinDisk, 0, len(info.Disks)),
 		Network: dhcpSettings(info.Network),
 	}

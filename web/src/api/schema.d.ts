@@ -664,7 +664,7 @@ export interface paths {
         put?: never;
         /**
          * Sign in at a fresh appliance that is to join the cluster
-         * @description Connects to the first-boot service at `address` over connections pinned to `fingerprint`, the one the administrator confirmed, signs in with its setup code and returns what the node reports of itself. Refused with 400 code `invalid_code` for a wrong setup code and `fingerprint_unconfirmed` without a fingerprint; with 409 `fingerprint_changed` when the node presents another certificate, `node_too_old` for an appliance that cannot join a cluster, `node_not_fresh` for one that is not waiting in wizard part 1 (a node whose join was undone is reset or reinstalled first), `node_busy` while its setup is open elsewhere and `unreachable` when it does not answer.
+         * @description Connects to the first-boot service at `address` over connections pinned to `fingerprint`, the one the administrator confirmed, signs in with its setup code and returns what the node reports of itself. Refused with 400 code `invalid_code` for a wrong setup code and `fingerprint_unconfirmed` without a fingerprint; with 409 `fingerprint_changed` when the node presents another certificate, `node_too_old` for an appliance that cannot join a cluster, `node_not_fresh` for one that is not waiting in wizard part 1 (a node whose join was undone is reset or reinstalled first), `node_busy` while its setup is open elsewhere, `unreachable` when it does not answer and `arch_mismatch`, naming the cluster's CPU architecture, for a node of another one.
          */
         post: operations["postClusterNodesProbe"];
         delete?: never;
@@ -693,8 +693,9 @@ export interface paths {
          *     `address_changing` while the cluster address changes, `no_cluster_address` before a cluster address is set,
          *     `joining` while nodes join, `too_many_nodes`, `cluster_unhealthy` while a voting node or an etcd member is
          *     not healthy, and, naming the node, `invalid_code`, `fingerprint_changed`, `node_too_old`, `node_not_fresh`,
-         *     `node_busy`, `unreachable` and `release_mismatch`, naming the release to boot, for a node of another release
-         *     that cannot install the cluster's.
+         *     `node_busy`, `unreachable`, `release_mismatch`, naming the release to boot, for a node of another release
+         *     that cannot install the cluster's, and `arch_mismatch`, naming the cluster's CPU architecture, for a node of
+         *     another one.
          */
         post: operations["postClusterNodes"];
         delete?: never;
@@ -1901,6 +1902,8 @@ export interface components {
         JoinInfo: {
             /** @description The appliance release the node runs. */
             release: string;
+            /** @description The CPU architecture the node runs, such as `amd64` or `arm64`. */
+            arch: string;
             /** @description False while the node runs from the ISO and installs once configured. */
             installed: boolean;
             cpus: number;

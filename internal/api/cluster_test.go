@@ -238,7 +238,7 @@ func (f *fakeJoins) Probe(_ context.Context, address, code, fingerprint string) 
 	f.probed = append(f.probed, address+" "+code+" "+fingerprint)
 	id := "ilm-data"
 	return cluster.Probe{Fingerprint: "AB:CD", Info: setupapi.JoinInfo{
-		Release: "0.2.0", Cpus: 4, MemoryBytes: 8 << 30,
+		Release: "0.2.0", Arch: "arm64", Cpus: 4, MemoryBytes: 8 << 30,
 		Disks: []setupapi.JoinDisk{{DevPath: "/dev/vdb", Id: &id, SizeBytes: 100, Empty: true, Data: true}},
 	}}, nil
 }
@@ -308,7 +308,7 @@ func TestPostClusterNodesProbe(t *testing.T) {
 	wantStatus(t, rec, http.StatusOK)
 	var out NodeProbeResult
 	decode(t, rec, &out)
-	if out.Fingerprint != "AB:CD" || out.Info.Release != "0.2.0" || len(out.Info.Disks) != 1 || !out.Info.Disks[0].Data {
+	if out.Fingerprint != "AB:CD" || out.Info.Release != "0.2.0" || out.Info.Arch != "arm64" || len(out.Info.Disks) != 1 || !out.Info.Disks[0].Data {
 		t.Errorf("probe %+v", out)
 	}
 	if !slices.Equal(f.probed, []string{"192.0.2.50 " + testSetupCode + " AB:CD"}) {
@@ -422,6 +422,7 @@ func TestPostClusterNodes(t *testing.T) {
 		cluster.ReasonFingerprintChanged:     {http.StatusConflict, "fingerprint_changed"},
 		cluster.ReasonFingerprintUnconfirmed: {http.StatusBadRequest, "fingerprint_unconfirmed"},
 		cluster.ReasonReleaseMismatch:        {http.StatusConflict, "release_mismatch"},
+		cluster.ReasonArchMismatch:           {http.StatusConflict, "arch_mismatch"},
 		cluster.ReasonAddressTaken:           {http.StatusBadRequest, "address_taken"},
 		cluster.ReasonHostNameTaken:          {http.StatusBadRequest, "host_name_taken"},
 	} {
@@ -439,6 +440,11 @@ func TestPostClusterNodes(t *testing.T) {
 	decode(t, h.request(http.MethodPost, pathClusterNodes, body, s), &e)
 	if !strings.Contains(e.Message, "boot it from the ISO of release 1.4.0") {
 		t.Errorf("message %q does not name the release to boot", e.Message)
+	}
+	f.err = &cluster.Error{Reason: cluster.ReasonArchMismatch, Node: "ilm2.example.com", Arch: "arm64"}
+	decode(t, h.request(http.MethodPost, pathClusterNodes, body, s), &e)
+	if !strings.Contains(e.Message, "arm64") {
+		t.Errorf("message %q does not name the cluster's architecture", e.Message)
 	}
 	f.err = &cluster.Error{Reason: cluster.ReasonJoinTimedOut}
 	wantStatus(t, h.request(http.MethodPost, pathClusterNodes, body, s), http.StatusInternalServerError)

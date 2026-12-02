@@ -54,6 +54,8 @@ type Error struct {
 	Node string
 	// Release is the release to boot the node from, for ReasonReleaseMismatch.
 	Release string
+	// Arch is the cluster's CPU architecture, for ReasonArchMismatch.
+	Arch string
 	// Console marks a reason that concerns the console address.
 	Console bool
 	err     error

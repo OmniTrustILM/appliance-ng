@@ -954,8 +954,8 @@ paths:
         with 400 code `invalid_code` for a wrong setup code and `fingerprint_unconfirmed` without a fingerprint; with
         409 `fingerprint_changed` when the node presents another certificate, `node_too_old` for an appliance that
         cannot join a cluster, `node_not_fresh` for one that is not waiting in wizard part 1 (a node whose join was
-        undone is reset or reinstalled first), `node_busy` while its setup is open elsewhere and `unreachable` when it
-        does not answer.
+        undone is reset or reinstalled first), `node_busy` while its setup is open elsewhere, `unreachable` when it
+        does not answer and `arch_mismatch`, naming the cluster's CPU architecture, for a node of another one.
       security:
         - session: []
       requestBody:
@@ -996,8 +996,9 @@ paths:
         `address_changing` while the cluster address changes, `no_cluster_address` before a cluster address is set,
         `joining` while nodes join, `too_many_nodes`, `cluster_unhealthy` while a voting node or an etcd member is
         not healthy, and, naming the node, `invalid_code`, `fingerprint_changed`, `node_too_old`, `node_not_fresh`,
-        `node_busy`, `unreachable` and `release_mismatch`, naming the release to boot, for a node of another release
-        that cannot install the cluster's.
+        `node_busy`, `unreachable`, `release_mismatch`, naming the release to boot, for a node of another release
+        that cannot install the cluster's, and `arch_mismatch`, naming the cluster's CPU architecture, for a node of
+        another one.
       security:
         - session: []
       requestBody:
@@ -2958,11 +2959,14 @@ components:
           description: The node's machine configuration as YAML; it carries the cluster's secrets.
     JoinInfo:
       type: object
-      required: [release, installed, cpus, memoryBytes, disks, network]
+      required: [release, arch, installed, cpus, memoryBytes, disks, network]
       properties:
         release:
           type: string
           description: The appliance release the node runs.
+        arch:
+          type: string
+          description: The CPU architecture the node runs, such as `amd64` or `arm64`.
         installed:
           type: boolean
           description: False while the node runs from the ISO and installs once configured.

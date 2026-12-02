@@ -59,7 +59,7 @@ function probe(address: string) {
   return {
     fingerprint: `AB:CD:${last}:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC`,
     info: {
-      release: '1.4.0', installed: false, cpus: 4, memoryBytes: 16 * GB, link: 'enp0s1',
+      release: '1.4.0', arch: 'amd64', installed: false, cpus: 4, memoryBytes: 16 * GB, link: 'enp0s1',
       disks: [{ devPath: '/dev/vda', sizeBytes: 100 * GB, system: true, empty: true, data: true }],
       network: { hostName: `ilm${last}.example.com`, address: `192.0.2.${last}/24`, gateway: '192.0.2.1' },
     },

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -102,6 +103,7 @@ func newJoinNode(t *testing.T, release string, installed bool, wrap func(http.Ha
 	n.cert.Store(&cert)
 	n.info = setup.NodeInfo{
 		Release:  release,
+		Arch:     goruntime.GOARCH,
 		Hardware: talos.Hardware{CPUs: 4, MemoryBytes: 8 << 30, Installed: installed},
 		Disks: []talos.Disk{
 			{ID: "sys", DevPath: "/dev/vda", SizeBytes: 50 * gb, System: true},
@@ -784,6 +786,14 @@ func TestJoinFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("other arch", func(t *testing.T) {
+		w := newJoinWorld(t, joinedAppliance())
+		n := newJoinNode(t, clusterRelease, false, nil)
+		req := w.probe(n, "ilm2.example.com", "10.0.1.12/24")
+		n.info.Arch = otherArch()
+		wantReason(t, w.jobs.Start(ctx, []NewNode{req}, "admin"), ReasonArchMismatch)
+	})
+
 	t.Run("qcow2 of another release", func(t *testing.T) {
 		w := newJoinWorld(t, joinedAppliance())
 		w.inZot = true
@@ -1140,6 +1150,30 @@ func TestProbeAnswersNothingSecret(t *testing.T) {
 	if strings.Contains(fmt.Sprintf("%+v", p), n.display) {
 		t.Error("the probe answers the setup code")
 	}
+}
+
+// TestProbeRefusesAnotherArch: a node of another CPU architecture is refused when probed, naming the cluster's.
+func TestProbeRefusesAnotherArch(t *testing.T) {
+	w := newJoinWorld(t, joinedAppliance())
+	n := newJoinNode(t, clusterRelease, false, nil)
+	n.info.Arch = otherArch()
+	_, err := w.jobs.Probe(context.Background(), n.addr, n.display, n.fp)
+	wantReason(t, err, ReasonArchMismatch)
+	var e *Error
+	if !errors.As(err, &e) || e.Arch != goruntime.GOARCH {
+		t.Errorf("error %v, want it to name the cluster's architecture %s", err, goruntime.GOARCH)
+	}
+	if w.jobs.signedIn(n.addr) != nil {
+		t.Error("the sign-in at a refused node is kept")
+	}
+}
+
+// otherArch is a CPU architecture the tests do not run on.
+func otherArch() string {
+	if goruntime.GOARCH == "amd64" {
+		return "arm64"
+	}
+	return "amd64"
 }
 
 // codeRecorder counts the setup codes a node was sent.
