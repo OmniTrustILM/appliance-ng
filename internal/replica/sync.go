@@ -338,8 +338,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// copy sends f to the follower at addr unless remote shows it holds it: from the end of its copy for an append-only
-// file whose copy is a prefix of f, else whole, keeping the follower's copy aside when it holds entries this leader
+// copy sends f to the follower at addr unless remote shows it holds it, or for an append-only file a longer start of
+// what this leader holds now: from the end of its copy for an append-only file whose copy is a prefix of f, else whole, keeping the follower's copy aside when it holds entries this leader
 // lacks. The file is opened once, compared and sent from that descriptor; errChanged leaves it when it is no longer
 // the file listed.
 func (c *Copier) copy(ctx context.Context, addr string, f peer.File, remote map[string]peer.File) error {
@@ -360,6 +360,9 @@ func (c *Copier) copy(ctx context.Context, addr string, f peer.File, remote map[
 			return err
 		}
 		return fmt.Errorf("%w: %s", errChanged, f.Path)
+	}
+	if held && ahead(ctx, file, f, r) {
+		return nil
 	}
 	offset, keep := c.mode(ctx, file, f, r, held)
 	if keep {
@@ -431,6 +434,16 @@ func (c *Copier) diverged(ctx context.Context, r peer.File) bool {
 // extends reports whether f, open as file, is append-only and r, the follower's copy, is a shorter prefix of it.
 func extends(ctx context.Context, file io.ReaderAt, f, r peer.File) bool {
 	if k, _ := kindOf(f.Path); k != appendOnly || r.Size >= f.Size {
+		return false
+	}
+	sum, err := hashPrefix(ctx, io.NewSectionReader(file, 0, r.Size), r.Size)
+	return err == nil && sum == r.SHA256
+}
+
+// ahead reports whether f, open as file, is append-only and r, the follower's copy, a longer prefix of file: a copy
+// listed after f reached the follower first, which holds every entry f lists.
+func ahead(ctx context.Context, file io.ReaderAt, f, r peer.File) bool {
+	if k, _ := kindOf(f.Path); k != appendOnly || r.Size <= f.Size {
 		return false
 	}
 	sum, err := hashPrefix(ctx, io.NewSectionReader(file, 0, r.Size), r.Size)

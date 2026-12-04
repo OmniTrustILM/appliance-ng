@@ -583,3 +583,28 @@ func TestBehindStopsListingOnceItsContextEnds(t *testing.T) {
 		t.Errorf("Behind sent %v after its context ended", c.net.calls)
 	}
 }
+
+// TestStaleListingKeepsALongerAuditCopy: a round that listed the files before Behind copied newer audit entries, and
+// takes the follower after it, leaves the follower's longer copy of the audit file as it is.
+func TestStaleListingKeepsALongerAuditCopy(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	stale, err := c.copier.Files.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, c.leader, "audit.log", "{\"n\":1}\n{\"n\":2}\n")
+	if behind, err := c.copier.Behind(context.Background()); err != nil || behind[firstHost] {
+		t.Fatalf("Behind = %v, %v; want the first follower caught up", behind, err)
+	}
+	behind, err := c.copier.sync(context.Background(), firstAddr, stale, nil)
+	if err != nil || behind {
+		t.Errorf("sync: behind %v, %v; want caught up", behind, err)
+	}
+	if got := contents(t, c.first); got["audit.log"] != "{\"n\":1}\n{\"n\":2}\n" {
+		t.Errorf("follower holds %v, want the newer audit entries kept", got)
+	}
+	if kept := keptFiles(t, c.first); len(kept) != 0 {
+		t.Errorf("follower kept %v aside, want nothing", kept)
+	}
+}
