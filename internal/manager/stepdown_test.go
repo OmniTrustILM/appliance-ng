@@ -162,6 +162,59 @@ func TestHandOverAnyway(t *testing.T) {
 	}
 }
 
+// TestHandsOverAfterAFreshCopy: a manager hands over only once a copy run at that moment left no other voting node in
+// service behind, so that what it wrote since the last round of copies is not lost with its node; the copy is bounded,
+// and is not run when it could not hand over or hands over anyway.
+func TestHandsOverAfterAFreshCopy(t *testing.T) {
+	ctx := context.Background()
+	a := &v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName}}
+	a.Spec.Cluster.Nodes = []v1alpha1.ClusterNode{
+		{HostName: "ilm.example.com", Role: v1alpha1.NodeRoleVoting, Maintenance: true},
+		{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleVoting},
+		{HostName: "ilm3.example.com", Role: v1alpha1.NodeRoleVoting, Maintenance: true},
+	}
+	c := fake.NewClientBuilder().WithScheme(testClient.Scheme()).WithObjects(a, readyManager("m2", "ilm2", true),
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ilm"}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ilm2"}}).Build()
+	h := NewHandOver(c, "ilm")
+	var (
+		behind  map[string]bool
+		failure error
+		copies  int
+		bounded bool
+	)
+	h.CopyWith(func(ctx context.Context) (map[string]bool, error) {
+		copies++
+		deadline, ok := ctx.Deadline()
+		bounded = ok && time.Until(deadline) <= handOverCopyTimeout
+		return behind, failure
+	})
+	for _, tc := range []struct {
+		name    string
+		behind  map[string]bool
+		failure error
+		want    bool
+	}{
+		{"the node in service behind", map[string]bool{"ilm2.example.com": true}, nil, false},
+		{"no voting nodes read", nil, errors.New("cache not synced"), false},
+		{"caught up", map[string]bool{"ilm2.example.com": false}, nil, true},
+		{"only a node in maintenance behind", map[string]bool{"ilm2.example.com": false, "ilm3.example.com": true}, nil, true},
+	} {
+		behind, failure = tc.behind, tc.failure
+		if got := h.HandsOver(ctx); got != tc.want || !bounded {
+			t.Errorf("%s: HandsOver = %v, bounded %v; want %v after a bounded copy", tc.name, got, bounded, tc.want)
+		}
+	}
+
+	copies, behind = 0, map[string]bool{"ilm2.example.com": true}
+	if !h.CouldHandOver(ctx) || copies != 0 {
+		t.Errorf("could hand over: copied %d times, want none", copies)
+	}
+	h.Anyway()
+	if !h.HandsOver(ctx) || copies != 0 {
+		t.Errorf("hands over anyway: copied %d times, want none", copies)
+	}
+}
+
 // deadlineReader records whether each read had a deadline of at most handOverReadTimeout, and fails it.
 type deadlineReader struct {
 	client.Reader

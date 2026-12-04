@@ -512,3 +512,28 @@ func TestCopiesAreFencedWrites(t *testing.T) {
 		t.Errorf("%d of %d writes reached a follower outside the fence", c.net.unfenced, len(c.net.calls))
 	}
 }
+
+// TestBehindCopiesNow: Behind copies what the leader wrote since the last round to every follower at once, without
+// reporting, and returns which followers are still behind; a follower that does not answer is.
+func TestBehindCopiesNow(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	c.copier.round(context.Background())
+	write(t, c.leader, "audit.log", "{\"n\":1}\n{\"n\":2}\n")
+	c.net.setDown(secondAddr, true)
+	behind, err := c.copier.Behind(context.Background())
+	if err != nil || !maps.Equal(behind, map[string]bool{firstHost: false, secondHost: true}) {
+		t.Fatalf("Behind = %v, %v; want the unreachable follower only", behind, err)
+	}
+	if got := contents(t, c.first); got["audit.log"] != "{\"n\":1}\n{\"n\":2}\n" {
+		t.Errorf("first follower holds %v, want the entry written since the last round", got)
+	}
+	if len(c.reportsSeen()) != 1 {
+		t.Errorf("reports %v, want none from Behind", c.reportsSeen())
+	}
+
+	c.copier.Nodes = func(context.Context) ([]peer.Node, error) { return nil, errors.New("cache not synced") }
+	if _, err := c.copier.Behind(context.Background()); err == nil {
+		t.Error("Behind without the voting nodes succeeded")
+	}
+}

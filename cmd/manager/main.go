@@ -225,6 +225,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if err != nil {
 		return err
 	}
+	handOver.CopyWith(copier.Behind)
 	s := services{
 		mgr: mgr, direct: direct, audit: auditLog, log: log, lease: lease, upstreams: upstreams, external: backup.ExternalDumpers(direct, cfg, postgres),
 		talos: talosAccess, nodes: nodesAccess, console: consoleCheck(direct, cert, listen), replicas: copier, peers: peers,

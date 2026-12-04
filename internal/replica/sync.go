@@ -121,7 +121,35 @@ func (c *Copier) syncAll(ctx context.Context, followers []peer.Node, behind map[
 		c.Log.Warn("could not list the files to copy", "error", err)
 		return false
 	}
-	removed := c.removedSince(local)
+	c.syncEach(ctx, followers, local, c.removedSince(local), behind, func(n peer.Node, err error) {
+		if !c.reported[n.HostName] {
+			c.Log.Warn("could not copy the files to a voting node; it is caught up once it answers", "node", n.HostName,
+				"error", err)
+		}
+	})
+	return true
+}
+
+// Behind syncs every follower at once now, as a round does without removing files or reporting, and returns by host
+// name whether each one is still behind, as one that does not answer is.
+func (c *Copier) Behind(ctx context.Context) (map[string]bool, error) {
+	followers, err := c.followers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	local, err := c.Files.List()
+	if err != nil {
+		return nil, fmt.Errorf("list the files: %w", err)
+	}
+	behind := map[string]bool{}
+	c.syncEach(ctx, followers, local, nil, behind, func(peer.Node, error) {})
+	return behind, nil
+}
+
+// syncEach syncs every follower at once to local, removing the paths in removed, records in behind whether each one
+// is, and passes each failure to failed, one at a time.
+func (c *Copier) syncEach(ctx context.Context, followers []peer.Node, local []peer.File, removed []string, behind map[string]bool,
+	failed func(n peer.Node, err error)) {
 	var (
 		mu sync.Mutex
 		wg sync.WaitGroup
@@ -132,14 +160,12 @@ func (c *Copier) syncAll(ctx context.Context, followers []peer.Node, behind map[
 			mu.Lock()
 			defer mu.Unlock()
 			behind[n.HostName] = late
-			if err != nil && !c.reported[n.HostName] {
-				c.Log.Warn("could not copy the files to a voting node; it is caught up once it answers", "node", n.HostName,
-					"error", err)
+			if err != nil {
+				failed(n, err)
 			}
 		})
 	}
 	wg.Wait()
-	return true
 }
 
 // every is how often Run compares.
