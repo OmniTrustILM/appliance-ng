@@ -231,7 +231,7 @@ func (s *Set) open(rel string) (*os.File, error) {
 // hashPrefix returns the SHA-256 in hex of the first n bytes of r, failing with ctx's error once it ends.
 func hashPrefix(ctx context.Context, r io.Reader, n int64) (string, error) {
 	h := sha256.New()
-	copied, err := io.Copy(h, io.LimitReader(ctxReader{ctx: ctx, r: r}, n))
+	copied, err := io.Copy(h, io.LimitReader(untilDone(ctx, r), n))
 	if err != nil {
 		return "", err
 	}
@@ -241,17 +241,19 @@ func hashPrefix(ctx context.Context, r io.Reader, n int64) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ctxReader reads r until ctx ends.
-type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
-}
+// readFunc is an io.Reader made of its Read function.
+type readFunc func(p []byte) (int, error)
 
-func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return c.r.Read(p)
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
+// untilDone reads r until ctx ends.
+func untilDone(ctx context.Context, r io.Reader) io.Reader {
+	return readFunc(func(p []byte) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return r.Read(p)
+	})
 }
 
 // Replace writes the file rel whole from body, through a hidden file renamed into place by commit once complete. With
