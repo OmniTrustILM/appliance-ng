@@ -537,3 +537,34 @@ func TestBehindCopiesNow(t *testing.T) {
 		t.Error("Behind without the voting nodes succeeded")
 	}
 }
+
+// TestBehindStopsWaitingForABusyFollower: Behind, which runs while the lead is renewed, stops waiting for a follower
+// another copy holds once its context ends, and returns that follower behind, while the other followers are synced.
+func TestBehindStopsWaitingForABusyFollower(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	release, err := c.copier.lock(context.Background(), firstAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	type result struct {
+		behind map[string]bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		behind, err := c.copier.Behind(ctx)
+		done <- result{behind, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil || !maps.Equal(r.behind, map[string]bool{firstHost: true, secondHost: false}) {
+			t.Errorf("Behind = %v, %v; want the busy follower only", r.behind, r.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Behind still waits for the busy follower after its context ended")
+	}
+}

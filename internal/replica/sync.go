@@ -62,8 +62,8 @@ type Copier struct {
 	AwaitRetry time.Duration
 
 	mu sync.Mutex
-	// locks keeps one copy at a time per follower address.
-	locks    map[string]*sync.Mutex
+	// locks keeps one copy at a time per follower address: each holds a token while a copy runs.
+	locks    map[string]chan struct{}
 	reported map[string]bool
 	// held is the paths this leader held at its last round; nil before its first.
 	held map[string]bool
@@ -142,7 +142,9 @@ func (c *Copier) Behind(ctx context.Context) (map[string]bool, error) {
 		return nil, fmt.Errorf("list the files: %w", err)
 	}
 	behind := map[string]bool{}
-	c.syncEach(ctx, followers, local, nil, behind, func(peer.Node, error) {})
+	c.syncEach(ctx, followers, local, nil, behind, func(peer.Node, error) {
+		// A failure only leaves the follower behind, which the caller is told; the rounds log it.
+	})
 	return behind, nil
 }
 
@@ -208,7 +210,11 @@ func (c *Copier) Sync(ctx context.Context, addr string) (behind bool, err error)
 
 // sync sends local to the follower at addr as Sync does, then removes the paths in removed that it holds.
 func (c *Copier) sync(ctx context.Context, addr string, local []peer.File, removed []string) (behind bool, err error) {
-	defer c.lock(addr)()
+	unlock, err := c.lock(ctx, addr)
+	if err != nil {
+		return true, err
+	}
+	defer unlock()
 	remote, err := c.remote(ctx, addr)
 	if err != nil {
 		return true, err
@@ -309,7 +315,11 @@ func (c *Copier) copyAll(ctx context.Context, n peer.Node, files []peer.File) er
 
 // copyOnce copies files to the follower at addr once.
 func (c *Copier) copyOnce(ctx context.Context, addr string, files []peer.File) error {
-	defer c.lock(addr)()
+	unlock, err := c.lock(ctx, addr)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	remote, err := c.remote(ctx, addr)
 	if err != nil {
 		return err
@@ -473,18 +483,29 @@ func (c *Copier) voters(ctx context.Context) (followers []peer.Node, self string
 	return followers, self, nil
 }
 
-// lock takes the lock of the follower at addr and returns its release.
-func (c *Copier) lock(addr string) func() {
+// lock takes the lock of the follower at addr and returns its release; it stops waiting once ctx ends, but takes a
+// free lock whatever ctx.
+func (c *Copier) lock(ctx context.Context, addr string) (func(), error) {
 	c.mu.Lock()
 	if c.locks == nil {
-		c.locks = map[string]*sync.Mutex{}
+		c.locks = map[string]chan struct{}{}
 	}
 	l, ok := c.locks[addr]
 	if !ok {
-		l = &sync.Mutex{}
+		l = make(chan struct{}, 1)
 		c.locks[addr] = l
 	}
 	c.mu.Unlock()
-	l.Lock()
-	return l.Unlock
+	release := func() { <-l }
+	select {
+	case l <- struct{}{}:
+		return release, nil
+	default:
+	}
+	select {
+	case l <- struct{}{}:
+		return release, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for the copy to the peer at %s: %w", addr, ctx.Err())
+	}
 }
