@@ -568,3 +568,18 @@ func TestBehindStopsWaitingForABusyFollower(t *testing.T) {
 		t.Fatal("Behind still waits for the busy follower after its context ended")
 	}
 }
+
+// TestBehindStopsListingOnceItsContextEnds: Behind, which runs while the lead is renewed, stops hashing the files it
+// lists, which takes long for a large backup not hashed yet, once its context ends, and sends nothing.
+func TestBehindStopsListingOnceItsContextEnds(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, backupFile, "backup")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.copier.Behind(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Behind = %v, want the context's end", err)
+	}
+	if len(c.net.calls) != 0 {
+		t.Errorf("Behind sent %v after its context ended", c.net.calls)
+	}
+}

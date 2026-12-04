@@ -3,6 +3,7 @@
 package replica
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -104,12 +105,18 @@ func (s *Set) Path(name string) (string, error) {
 // List returns the copied files, ordered by path but for the metadata of each bundle, which marks the bundle complete
 // and comes after the other files of its directory, so that it is copied last.
 func (s *Set) List() ([]peer.File, error) {
+	return s.ListContext(context.Background())
+}
+
+// ListContext returns the copied files as List does, failing with ctx's error once it ends: hashing a large file that
+// is not cached yet takes long.
+func (s *Set) ListContext(ctx context.Context) ([]peer.File, error) {
 	var files []peer.File
 	err := s.walk(func(rel string, _ fs.DirEntry) error {
 		if _, err := kindOf(rel); err != nil {
 			return nil
 		}
-		f, err := s.file(rel)
+		f, err := s.file(ctx, rel)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -180,7 +187,7 @@ func enter(rel string) error {
 }
 
 // file returns the file rel with its digest, from the cache while its size and modification time are unchanged.
-func (s *Set) file(rel string) (peer.File, error) {
+func (s *Set) file(ctx context.Context, rel string) (peer.File, error) {
 	f, err := os.Open(filepath.Join(s.dir, filepath.FromSlash(rel)))
 	if err != nil {
 		return peer.File{}, err
@@ -196,7 +203,7 @@ func (s *Set) file(rel string) (peer.File, error) {
 	if ok && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
 		return peer.File{Path: rel, Size: cached.size, SHA256: cached.sum}, nil
 	}
-	sum, err := hashPrefix(f, info.Size())
+	sum, err := hashPrefix(ctx, f, info.Size())
 	if err != nil {
 		return peer.File{}, err
 	}
@@ -207,13 +214,13 @@ func (s *Set) file(rel string) (peer.File, error) {
 }
 
 // prefixSum returns the digest of the first n bytes of the file rel.
-func (s *Set) prefixSum(rel string, n int64) (string, error) {
+func (s *Set) prefixSum(ctx context.Context, rel string, n int64) (string, error) {
 	f, err := s.open(rel)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
-	return hashPrefix(f, n)
+	return hashPrefix(ctx, f, n)
 }
 
 // open opens the file rel to send it.
@@ -221,10 +228,10 @@ func (s *Set) open(rel string) (*os.File, error) {
 	return os.Open(filepath.Join(s.dir, filepath.FromSlash(rel)))
 }
 
-// hashPrefix returns the SHA-256 in hex of the first n bytes of r.
-func hashPrefix(r io.Reader, n int64) (string, error) {
+// hashPrefix returns the SHA-256 in hex of the first n bytes of r, failing with ctx's error once it ends.
+func hashPrefix(ctx context.Context, r io.Reader, n int64) (string, error) {
 	h := sha256.New()
-	copied, err := io.Copy(h, io.LimitReader(r, n))
+	copied, err := io.Copy(h, io.LimitReader(ctxReader{ctx: ctx, r: r}, n))
 	if err != nil {
 		return "", err
 	}
@@ -232,6 +239,19 @@ func hashPrefix(r io.Reader, n int64) (string, error) {
 		return "", fmt.Errorf("the file is shorter than %d bytes", n)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ctxReader reads r until ctx ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // Replace writes the file rel whole from body, through a hidden file renamed into place by commit once complete. With

@@ -116,7 +116,7 @@ func (c *Copier) round(ctx context.Context) {
 // syncAll syncs every follower at once, removing from them the files this leader removed since its last round, and
 // records in behind whether each one is; false when the files cannot be listed.
 func (c *Copier) syncAll(ctx context.Context, followers []peer.Node, behind map[string]bool) bool {
-	local, err := c.Files.List()
+	local, err := c.Files.ListContext(ctx)
 	if err != nil {
 		c.Log.Warn("could not list the files to copy", "error", err)
 		return false
@@ -137,7 +137,7 @@ func (c *Copier) Behind(ctx context.Context) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	local, err := c.Files.List()
+	local, err := c.Files.ListContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list the files: %w", err)
 	}
@@ -201,7 +201,7 @@ func (c *Copier) removedSince(local []peer.File) []string {
 // shorter or different. It removes nothing, so a catch-up never deletes a file the leader lacks. behind reports
 // whether the follower still lacks a file.
 func (c *Copier) Sync(ctx context.Context, addr string) (behind bool, err error) {
-	local, err := c.Files.List()
+	local, err := c.Files.ListContext(ctx)
 	if err != nil {
 		return true, fmt.Errorf("list the files: %w", err)
 	}
@@ -269,7 +269,7 @@ func (c *Copier) Await(ctx context.Context, name string) error {
 	if err != nil || len(followers) == 0 {
 		return err
 	}
-	files, err := c.Files.List()
+	files, err := c.Files.ListContext(ctx)
 	if err != nil {
 		return fmt.Errorf("list the files: %w", err)
 	}
@@ -355,10 +355,13 @@ func (c *Copier) copy(ctx context.Context, addr string, f peer.File, remote map[
 		return fmt.Errorf("open %s: %w", f.Path, err)
 	}
 	defer func() { _ = file.Close() }()
-	if !unchanged(file, f) {
+	if !unchanged(ctx, file, f) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return fmt.Errorf("%w: %s", errChanged, f.Path)
 	}
-	offset, keep := c.mode(file, f, r, held)
+	offset, keep := c.mode(ctx, file, f, r, held)
 	if keep {
 		c.Log.Warn("a voting node's audit file holds entries the leader lacks; it is kept aside on that node", "peer", addr,
 			"path", f.Path)
@@ -378,7 +381,7 @@ func (c *Copier) copy(ctx context.Context, addr string, f peer.File, remote map[
 
 // unchanged reports whether file, opened as f.Path, is still the file f listed: as long, or for an append-only file at
 // least as long and starting with what was listed.
-func unchanged(file *os.File, f peer.File) bool {
+func unchanged(ctx context.Context, file *os.File, f peer.File) bool {
 	info, err := file.Stat()
 	if err != nil {
 		return false
@@ -389,28 +392,28 @@ func unchanged(file *os.File, f peer.File) bool {
 	if info.Size() < f.Size {
 		return false
 	}
-	sum, err := hashPrefix(io.NewSectionReader(file, 0, f.Size), f.Size)
+	sum, err := hashPrefix(ctx, io.NewSectionReader(file, 0, f.Size), f.Size)
 	return err == nil && sum == f.SHA256
 }
 
 // mode returns where to send f, open as file, from given r, the follower's copy if held: the end of r when f extends
 // it, else 0, and whether the follower must keep r aside, an append-only copy that diverged.
-func (c *Copier) mode(file io.ReaderAt, f, r peer.File, held bool) (offset int64, keep bool) {
+func (c *Copier) mode(ctx context.Context, file io.ReaderAt, f, r peer.File, held bool) (offset int64, keep bool) {
 	if !held {
 		return 0, false
 	}
-	if extends(file, f, r) {
+	if extends(ctx, file, f, r) {
 		return r.Size, false
 	}
 	k, _ := kindOf(f.Path)
-	return 0, k == appendOnly && c.diverged(r)
+	return 0, k == appendOnly && c.diverged(ctx, r)
 }
 
 // diverged reports whether r, a follower's copy of an append-only file, holds entries none of this leader's
 // append-only files starts with, as when it is longer than the leader's file or differs from it, but not when it is
 // the start of a file the leader has rotated since.
-func (c *Copier) diverged(r peer.File) bool {
-	local, err := c.Files.List()
+func (c *Copier) diverged(ctx context.Context, r peer.File) bool {
+	local, err := c.Files.ListContext(ctx)
 	if err != nil {
 		return true
 	}
@@ -418,7 +421,7 @@ func (c *Copier) diverged(r peer.File) bool {
 		if k, _ := kindOf(f.Path); k != appendOnly || f.Size < r.Size {
 			continue
 		}
-		if sum, err := c.Files.prefixSum(f.Path, r.Size); err == nil && sum == r.SHA256 {
+		if sum, err := c.Files.prefixSum(ctx, f.Path, r.Size); err == nil && sum == r.SHA256 {
 			return false
 		}
 	}
@@ -426,11 +429,11 @@ func (c *Copier) diverged(r peer.File) bool {
 }
 
 // extends reports whether f, open as file, is append-only and r, the follower's copy, is a shorter prefix of it.
-func extends(file io.ReaderAt, f, r peer.File) bool {
+func extends(ctx context.Context, file io.ReaderAt, f, r peer.File) bool {
 	if k, _ := kindOf(f.Path); k != appendOnly || r.Size >= f.Size {
 		return false
 	}
-	sum, err := hashPrefix(io.NewSectionReader(file, 0, r.Size), r.Size)
+	sum, err := hashPrefix(ctx, io.NewSectionReader(file, 0, r.Size), r.Size)
 	return err == nil && sum == r.SHA256
 }
 
