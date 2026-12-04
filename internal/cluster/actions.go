@@ -851,12 +851,10 @@ func internalAddr(kn *corev1.Node) (netip.Addr, bool) {
 }
 
 // entry removes the node from the cluster nodes of the spec; a voting node leaves the announcement of the virtual
-// address. A replaced voting node is recorded first as awaiting its replacement.
+// address. What the node leaves behind is recorded first.
 func (j *Actions) entry(ctx context.Context, act *v1alpha1.NodeAction) error {
-	if act.Action == v1alpha1.NodeActionReplace && act.Role == v1alpha1.NodeRoleVoting && !act.Stray {
-		if err := updateStatus(ctx, j.deps.Client, func(s *v1alpha1.ApplianceStatus) { clusterStatus(s).Replacing = act.Node }); err != nil {
-			return err
-		}
+	if err := j.leaving(ctx, act); err != nil {
+		return err
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		a, err := appliance(ctx, j.deps.Client)
@@ -876,6 +874,38 @@ func (j *Actions) entry(ctx context.Context, act *v1alpha1.NodeAction) error {
 		return fmt.Errorf("refresh the announcement of the cluster address: %w", err)
 	}
 	return nil
+}
+
+// leaving records, before the node leaves the spec, a replaced voting node as awaiting its replacement, and the first
+// node's host name among those the backups are named after, which pruning still matches once another node is first.
+func (j *Actions) leaving(ctx context.Context, act *v1alpha1.NodeAction) error {
+	a, err := appliance(ctx, j.deps.Client)
+	if err != nil {
+		return err
+	}
+	first := a.Spec.HostName() == act.Node
+	replacing := act.Action == v1alpha1.NodeActionReplace && act.Role == v1alpha1.NodeRoleVoting && !act.Stray
+	if !first && !replacing {
+		return nil
+	}
+	return updateStatus(ctx, j.deps.Client, func(s *v1alpha1.ApplianceStatus) {
+		if replacing {
+			clusterStatus(s).Replacing = act.Node
+		}
+		if first {
+			addBackupHostName(s, act.Node)
+		}
+	})
+}
+
+// addBackupHostName records host among the host names the backups are named after.
+func addBackupHostName(s *v1alpha1.ApplianceStatus, host string) {
+	if s.Backup == nil {
+		s.Backup = &v1alpha1.BackupStatus{}
+	}
+	if !slices.Contains(s.Backup.HostNames, host) {
+		s.Backup.HostNames = append(s.Backup.HostNames, host)
+	}
 }
 
 // workers shuts the workers of the spec down; one that is down already is left, and one that is ready and could not be

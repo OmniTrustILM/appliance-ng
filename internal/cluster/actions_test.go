@@ -507,6 +507,23 @@ func TestRemoveDeletesPeerCertificate(t *testing.T) {
 	}
 }
 
+// TestRemoveFirstNodeKeepsItsBackupName: the first node's host name, which the backups are named after, is recorded
+// among the backup host names before the node leaves the spec, also when no backup recorded it yet; removing another
+// node records nothing.
+func TestRemoveFirstNodeKeepsItsBackupName(t *testing.T) {
+	w := newActionWorld(t, actionAppliance())
+	wantDone(t, w.start(v1alpha1.NodeActionRemove, "ilm3.example.com"))
+	if b := w.appliance().Status.Backup; b != nil && len(b.HostNames) > 0 {
+		t.Errorf("backup host names %v after removing another node, want none", b.HostNames)
+	}
+	w.self = "ilm2"
+	w.jobs = w.newJobs()
+	wantDone(t, w.start(v1alpha1.NodeActionRemove, "ilm.example.com"))
+	if b := w.appliance().Status.Backup; b == nil || !slices.Equal(b.HostNames, []string{"ilm.example.com"}) {
+		t.Errorf("backup status %+v, want the removed first node's host name kept", b)
+	}
+}
+
 // TestRemoveFailsWhenTheNodeCannotBeReset: a node that refuses its reset is not deleted from Kubernetes, where its
 // kubelet would register it again; the failure names the step.
 func TestRemoveFailsWhenTheNodeCannotBeReset(t *testing.T) {
