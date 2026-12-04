@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -24,7 +26,7 @@ func TestLeaderStepsDownForMaintenance(t *testing.T) {
 	ctx := context.Background()
 	lease, lock, _, lost := heldLease(t)
 	var yield atomic.Bool
-	lease.YieldWhen(func(context.Context) bool { return yield.Load() })
+	lease.YieldWhen(func(context.Context, bool) bool { return yield.Load() })
 	renewal := resourcelock.LeaderElectionRecord{HolderIdentity: lock.identity, LeaderTransitions: 3}
 	if err := lease.Update(ctx, renewal); err != nil || lease.Check() != nil {
 		t.Fatalf("renew while in service: %v", err)
@@ -215,6 +217,63 @@ func TestHandsOverAfterAFreshCopy(t *testing.T) {
 	}
 }
 
+// TestYieldCopiesOnlyWhileLeading: only a manager that holds the lead runs the fresh copy of its files before it gives
+// it up; one that does not lead yet, whose copy every follower would refuse, yields on the last round of copies, so
+// that a manager on a node in maintenance does not take the lead from a ready manager in service.
+func TestYieldCopiesOnlyWhileLeading(t *testing.T) {
+	ctx := context.Background()
+	a := &v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName}}
+	a.Spec.Cluster.Nodes = []v1alpha1.ClusterNode{
+		{HostName: "ilm.example.com", Role: v1alpha1.NodeRoleVoting, Maintenance: true},
+		{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleVoting},
+	}
+	c := fake.NewClientBuilder().WithScheme(testClient.Scheme()).WithObjects(a, readyManager("m2", "ilm2", true),
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ilm"}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ilm2"}}).Build()
+	h := NewHandOver(c, "ilm")
+	copies := 0
+	h.CopyWith(func(context.Context) (map[string]bool, error) {
+		copies++
+		return nil, peer.ErrNotFollower
+	})
+	if !h.Yields(ctx, false) || copies != 0 {
+		t.Errorf("before it leads: yields %v after %d copies, want it to yield without a copy", h.Yields(ctx, false), copies)
+	}
+	if h.Yields(ctx, true) || copies != 1 {
+		t.Errorf("while it leads: yields after %d copies, want it to keep the lead after the failed copy", copies)
+	}
+
+	a.Status.Cluster = &v1alpha1.ClusterStatus{Nodes: []v1alpha1.NodeStatus{{HostName: "ilm2.example.com", CopyBehind: true}}}
+	if err := c.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if h.Yields(ctx, false) {
+		t.Error("before it leads: yields while the last round left the node in service behind")
+	}
+}
+
+// TestLeaseTellsYieldWhetherItLeads: the lease asks whether to yield with whether this manager holds the lead, false
+// when it would take it and true when it would renew it.
+func TestLeaseTellsYieldWhetherItLeads(t *testing.T) {
+	ctx := context.Background()
+	lock := &memoryLock{identity: peer.HolderIdentity("node-a")}
+	lease := newLease(lock, time.Now, nil)
+	var asked []bool
+	lease.YieldWhen(func(_ context.Context, leading bool) bool {
+		asked = append(asked, leading)
+		return false
+	})
+	record := resourcelock.LeaderElectionRecord{HolderIdentity: lock.identity}
+	if err := lease.Create(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Update(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(asked, []bool{false, true}) {
+		t.Errorf("asked with leading %v, want false to take the lead and true to renew it", asked)
+	}
+}
+
 // deadlineReader records whether each read had a deadline of at most handOverReadTimeout, and fails it.
 type deadlineReader struct {
 	client.Reader
@@ -261,7 +320,7 @@ func holder(lock *memoryLock) string {
 func TestStepDownWaitsForFencedWrites(t *testing.T) {
 	ctx := context.Background()
 	lease, lock, _, _ := heldLease(t)
-	lease.YieldWhen(func(context.Context) bool { return true })
+	lease.YieldWhen(func(context.Context, bool) bool { return true })
 	node := &blockingNode{started: make(chan struct{}), release: make(chan struct{})}
 	fenced := fencedNode{Node: node, lease: lease}
 	rebooted := make(chan error, 1)
@@ -286,7 +345,7 @@ func TestStepDownWaitsForFencedWrites(t *testing.T) {
 	}
 
 	lease, lock, _, _ = heldLease(t)
-	lease.YieldWhen(func(context.Context) bool { return true })
+	lease.YieldWhen(func(context.Context, bool) bool { return true })
 	lease.drainWait = 50 * time.Millisecond
 	stuck := &blockingNode{started: make(chan struct{}), release: make(chan struct{})}
 	defer close(stuck.release)

@@ -187,7 +187,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	}
 	// A manager whose node is drained for maintenance leaves the lead to another, which resumes a node action.
 	handOver := manager.NewHandOver(direct, os.Getenv(kube.NodeNameEnv))
-	lease.YieldWhen(handOver.HandsOver)
+	lease.YieldWhen(handOver.Yields)
 	users := auth.NewSecretUserStore(direct, manager.SystemNamespace)
 	// One Talos client for the controllers and the API.
 	localTalos := manager.TalosAccess(filepath.Join(constants.ServiceAccountMountPath, constants.TalosconfigFilename),

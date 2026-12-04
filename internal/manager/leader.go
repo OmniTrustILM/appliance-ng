@@ -55,8 +55,8 @@ type Lease struct {
 	lost bool
 	// commit is held while a copy received from the leader is committed, and while this manager takes the lead.
 	commit sync.Mutex
-	// yield reports whether this manager gives up the lead; nil never does.
-	yield func(context.Context) bool
+	// yield reports whether this manager, which holds the lead if leading, gives it up; nil never does.
+	yield func(ctx context.Context, leading bool) bool
 	// inFlight counts the fenced writes that passed Check and have not returned; a manager that steps down waits for
 	// them, for at most drainWait, before it releases the Lease.
 	inFlight  atomic.Int64
@@ -95,9 +95,9 @@ func (l *Lease) awaitWrites(ctx context.Context) {
 	}
 }
 
-// YieldWhen makes this manager neither take nor keep the lead while yield reports true. It is set before the
-// manager starts.
-func (l *Lease) YieldWhen(yield func(context.Context) bool) {
+// YieldWhen makes this manager neither take nor keep the lead while yield reports true, asked with whether it holds
+// the lead. It is set before the manager starts.
+func (l *Lease) YieldWhen(yield func(ctx context.Context, leading bool) bool) {
 	l.yield = yield
 }
 
@@ -179,7 +179,13 @@ func (l *Lease) Update(ctx context.Context, record resourcelock.LeaderElectionRe
 
 // yields reports whether record would take or renew the lead for this manager while it gives it up.
 func (l *Lease) yields(ctx context.Context, record resourcelock.LeaderElectionRecord) bool {
-	return l.yield != nil && record.HolderIdentity == l.Identity() && l.yield(ctx)
+	if l.yield == nil || record.HolderIdentity != l.Identity() {
+		return false
+	}
+	l.mu.Lock()
+	leading := l.led
+	l.mu.Unlock()
+	return l.yield(ctx, leading)
 }
 
 // stepDown refuses to take or renew the lead. A manager that leads stops writing at once, before it releases the

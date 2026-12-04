@@ -39,12 +39,18 @@ func NewHandOver(reader client.Reader, node string) *HandOver {
 // node in service runs ready, and no voting node in service lacks the leader's files unless Anyway was called. A failed
 // or slow read keeps the lead.
 func (h *HandOver) HandsOver(ctx context.Context) bool {
-	return h.check(ctx, !h.anyway.Load())
+	return h.check(ctx, !h.anyway.Load(), true)
 }
 
 // CouldHandOver returns whether the manager would give up the lead if no voting node lacked the leader's files.
 func (h *HandOver) CouldHandOver(ctx context.Context) bool {
-	return h.check(ctx, false)
+	return h.check(ctx, false, false)
+}
+
+// Yields returns whether the manager neither takes nor keeps the lead: HandsOver while it leads; before, the same on
+// the last round of copies, as only the leader can copy its files now.
+func (h *HandOver) Yields(ctx context.Context, leading bool) bool {
+	return h.check(ctx, !h.anyway.Load(), leading)
 }
 
 // CopyWith makes HandsOver copy the leader's files with copyNow, which returns by host name the voting nodes still
@@ -59,7 +65,9 @@ func (h *HandOver) Anyway() {
 	h.anyway.Store(true)
 }
 
-func (h *HandOver) check(ctx context.Context, copies bool) bool {
+// check returns whether the manager gives up the lead, minding the copies of the leader's files if copies, with a copy
+// run now if copyNow.
+func (h *HandOver) check(ctx context.Context, copies, copyNow bool) bool {
 	reads, cancel := context.WithTimeout(ctx, handOverReadTimeout)
 	defer cancel()
 	a := &v1alpha1.Appliance{}
@@ -83,7 +91,7 @@ func (h *HandOver) check(ctx context.Context, copies bool) bool {
 		entry := entryOf(a, nodes.Items, p.Spec.NodeName)
 		return p.Spec.NodeName != h.node && podIsReady(&p) && entry != nil && entry.Voting() && !entry.Maintenance
 	})
-	return ready && (!copies || h.copiedNow(ctx, a, entry.HostName))
+	return ready && (!copies || !copyNow || h.copiedNow(ctx, a, entry.HostName))
 }
 
 // copiedNow reports whether a copy of the leader's files run now, within handOverCopyTimeout, left no voting node in
