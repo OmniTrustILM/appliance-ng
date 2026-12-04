@@ -125,6 +125,21 @@ describe('node actions', () => {
     expect(Object.keys(sent)).toEqual([CLUSTER]);
   });
 
+  it('closes the confirmation once it posts, so that its answer leaves the next confirmation open', async () => {
+    let answer: (reply: readonly [number]) => void = () => undefined;
+    stubApi({
+      [CLUSTER]: [200, cluster(three)],
+      [ACTION('ilm2.example.com', 'reboot')]: () => new Promise((resolve) => { answer = resolve; }),
+    });
+    renderPage();
+    const dialog = await ask('ilm2.example.com', 'Reboot', 'Reboot ilm2.example.com?');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reboot' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await ask('ilm3.example.com', 'Drain', 'Drain ilm3.example.com?');
+    await act(async () => { answer([202]); });
+    expect(screen.getByRole('dialog', { name: 'Drain ilm3.example.com?' })).toBeInTheDocument();
+  });
+
   it('offers Replace only for a node that is not ready', async () => {
     stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2, { ready: false, etcdHealthy: false }), voting(3)])] });
     renderPage();

@@ -89,8 +89,9 @@ export function NodeActionDialog({ ask, cluster, onStarted, onFailed, onCancel }
   async function confirm() {
     if (busy) return;
     setBusy(true);
-    const result = await attempt(() => post(ask));
+    // Closes before the answer, which would otherwise close a confirmation opened meanwhile.
     onCancel();
+    const result = await attempt(() => post(ask));
     if (!result) return onFailed(unreachable);
     if (!result.response.ok) return onFailed(actionRefusalText(result.error?.code, result.error?.message));
     onStarted();
