@@ -55,7 +55,7 @@ func TestStatusVersions(t *testing.T) {
 	// Talos unreachable or failing: the last known versions stay and no error text reaches the status.
 	refused := errors.New("dial tcp: refused")
 	unreachable := &NodeReconciler{
-		Client: testClient, Recorder: events.NewFakeRecorder(10),
+		Client: testClient, Pods: testClient, Recorder: events.NewFakeRecorder(10),
 		Talos: func(context.Context) (talos.Node, error) { return nil, refused },
 		Nodes: func(context.Context) (talos.Cluster, error) { return nil, refused },
 	}

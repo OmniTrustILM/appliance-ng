@@ -29,6 +29,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle/bundletest"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 	"github.com/OmniTrustILM/appliance-ng/internal/storage"
 	"github.com/OmniTrustILM/appliance-ng/internal/update"
@@ -496,6 +497,9 @@ func TestPlatformUpdateRefusals(t *testing.T) {
 		{update.UpdateRunning, http.StatusConflict, "update_running"},
 		{update.BackupRunning, http.StatusConflict, "backup_running"},
 		{update.RestoreRunning, http.StatusConflict, "restore_running"},
+		{cluster.ReasonAddressChanging, http.StatusConflict, "address_changing"},
+		{cluster.ReasonJoining, http.StatusConflict, "joining"},
+		{cluster.ReasonActing, http.StatusConflict, "node_action"},
 		{update.BundleLoading, http.StatusConflict, codeBundleLoading},
 		{update.Busy, http.StatusConflict, codeUpdateBusy},
 		{update.PlatformUpgrading, http.StatusConflict, "upgrade_in_progress"},
@@ -587,6 +591,9 @@ func TestSystemUpdateRefusals(t *testing.T) {
 		{update.UpdateRunning, http.StatusConflict, "update_running"},
 		{update.BackupRunning, http.StatusConflict, "backup_running"},
 		{update.RestoreRunning, http.StatusConflict, "restore_running"},
+		{cluster.ReasonAddressChanging, http.StatusConflict, "address_changing"},
+		{cluster.ReasonJoining, http.StatusConflict, "joining"},
+		{cluster.ReasonActing, http.StatusConflict, "node_action"},
 		{update.BundleLoading, http.StatusConflict, codeBundleLoading},
 		{update.Busy, http.StatusConflict, codeUpdateBusy},
 		{update.PlatformUpgrading, http.StatusConflict, "upgrade_in_progress"},

@@ -123,6 +123,9 @@ type Deps struct {
 	Address AddressChanger
 	// Joins adds nodes; without it nodes cannot be added.
 	Joins NodeJoiner
+	// Actions drains, reboots, shuts down, removes and replaces nodes; without it, and on a cluster of several nodes,
+	// no node can be acted on.
+	Actions NodeActor
 }
 
 // Server serves the manager's API under auth.APIBase.
@@ -233,6 +236,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes/fingerprint"), withWriteDeadline(probeWriteTimeout, change(AuditEntryActionClusterNodeFingerprint)))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes/probe"), withWriteDeadline(probeWriteTimeout, change(AuditEntryActionClusterNodeProbe)))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes"), withWriteDeadline(joinWriteTimeout, change(AuditEntryActionClusterNodeAdd)))
+	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes/{name}/{action}"), change(AuditEntryActionClusterNodeAction))
+	mux.Handle(route(http.MethodPut, auth.APIBase+"/cluster/nodes/{name}/tags"), change(AuditEntryActionClusterNodeTags))
+	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/shutdown"), change(AuditEntryActionClusterShutdown))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/system/reboot"), change(AuditEntryActionReboot))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/system/shutdown"), change(AuditEntryActionShutdown))
 	mux.Handle(route(http.MethodPut, certificatePath), change(AuditEntryActionCertificateUpload))

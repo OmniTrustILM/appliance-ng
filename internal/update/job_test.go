@@ -34,6 +34,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
@@ -1130,6 +1131,27 @@ func (r runnerBackups) Run(ctx context.Context, reason string, targets []string,
 
 func (r runnerBackups) Unpin(kind, keep string) error { return r.fake.Unpin(kind, keep) }
 
+// clusterJob is a cluster job a restarted manager finds running in the status, and the reason it refuses others with.
+type clusterJob struct {
+	status *v1alpha1.ClusterStatus
+	reason string
+}
+
+// clusterJobs are an address change, an addition of nodes and a node action that run.
+func clusterJobs() []clusterJob {
+	return []clusterJob{
+		{&v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{
+			Address: v1alpha1.ClusterAddress{Virtual: "192.0.2.100"}, Step: v1alpha1.AddressStepEndpoint, StartedAt: metav1.Now(),
+		}}, cluster.ReasonAddressChanging},
+		{&v1alpha1.ClusterStatus{Join: &v1alpha1.NodeJoin{StartedAt: metav1.Now(), Nodes: []v1alpha1.JoiningNode{
+			{HostName: "n.example.com", SetupAddress: "192.0.2.40", Fingerprint: "f", Step: v1alpha1.JoinStepEtcd},
+		}}}, cluster.ReasonJoining},
+		{&v1alpha1.ClusterStatus{Action: &v1alpha1.NodeAction{
+			Action: "drain", Node: "n.example.com", Step: "cordon", StartedAt: metav1.Now(),
+		}}, cluster.ReasonActing},
+	}
+}
+
 // TestUpdateAdmission refuses an update while another long operation runs, and every other long operation while
 // an update runs; a scheduled backup waits for the update to end.
 func TestUpdateAdmission(t *testing.T) {
@@ -1156,6 +1178,11 @@ func TestUpdateAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("a bundle loads", update.BundleLoading)
+	for _, job := range clusterJobs() {
+		e.updateStatus(func(st *v1alpha1.ApplianceStatus) { st.Cluster = job.status })
+		refused("a cluster job holds the admission", job.reason)
+	}
+	e.updateStatus(func(st *v1alpha1.ApplianceStatus) { st.Cluster = nil })
 	release()
 	if err := e.newJobsWith(&busyBackups{}).StartPlatform(t.Context(), toBundle, "admin"); update.Reason(err) != update.BackupRunning {
 		t.Errorf("start while a backup runs: %v", err)
@@ -1163,6 +1190,11 @@ func TestUpdateAdmission(t *testing.T) {
 	if err := e.newJobsWith(&busyBackups{}).StartSystem(t.Context(), systemTo, "admin"); update.Reason(err) != update.BackupRunning {
 		t.Errorf("system update while a backup runs: %v", err)
 	}
+	for _, job := range clusterJobs() {
+		e.updateStatus(func(st *v1alpha1.ApplianceStatus) { st.Cluster = job.status })
+		refused("a cluster job runs", job.reason)
+	}
+	e.updateStatus(func(st *v1alpha1.ApplianceStatus) { st.Cluster = nil })
 	e.updateStatus(func(st *v1alpha1.ApplianceStatus) {
 		st.Restore = &v1alpha1.RestoreStatus{Backup: "b", Step: v1alpha1.RestoreStepDatabase, StartedAt: metav1.Now()}
 	})

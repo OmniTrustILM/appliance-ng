@@ -36,10 +36,11 @@
 //	            --kit <file> --passphrase-file <file> --ilm-version <x.y.z>
 //	drive reboot --url <console> --user <user> --password <password> --seed-file <file> --host-name <fqdn>
 //	            --kit <file> --passphrase-file <file> --manager-image <ref> [--kube-addr <host:port>] [--apid <host:port>]
-//	drive cluster address|add|wait|primary --url <console> --user <user> --password <password> --seed-file <file>
+//	drive cluster address|add|wait|primary|replace|remove|reboot|proxy --url <console> --user <user> --password <password> --seed-file <file>
 //	            --host-name <fqdn> [--virtual <ip> --console <ip>] [--node <setup address> --code-file <file> --join-host <fqdn>]...
 //	            [--nodes <count>] [--to <fqdn>] [--out <file>] [--kit <file> --passphrase-file <file>]
-//	            [--kube-addr <host:port>]
+//	            [--kube-addr <host:port>] [--kube-server-name <name>] [--name <fqdn>] [--via <host:port>]...
+//	drive kubeconfig --kit <file> --passphrase-file <file> --out <file>
 //	drive probe start|stop|report --dir <dir> [--url <console> --host-name <fqdn> --credential <p12>
 //	            --credential-password-file <file> --ui-url <url> --ui-addr <host:port>] [--event <unix seconds>]
 //	            [--baseline-from <unix seconds>]
@@ -74,7 +75,9 @@
 // restore signs in to an appliance set up to restore, uploads the backup in --backup, checks it with the kit in --kit
 // and starts a restore that sets the ILM host name --ilm-host, resuming it with the kit when it waits for it. Once it
 // is done it checks that the status records the restore test, issues the kit again from --kit with the same
-// passphrase into --out, mode 0600, confirms it and checks it like kit does.
+// passphrase into --out, mode 0600, confirms it and checks it like kit does. With --in-place it signs in to a set-up
+// appliance instead, checks the appliance's local copy of the backup named like --backup with the kit and restores it
+// in place, resuming it with the kit when it waits for it, until it is done.
 // ilm-marker reaches the ILM at --ui-url through --ui-addr with the administrator credential in --credential, which
 // the console's built-in CA must accept. --create creates the ILM group restore-marker. --check waits until the group
 // is there, reads the ILM client's secret with the kubeconfig of the kit in --kit, checks that the Keycloak token
@@ -106,9 +109,13 @@
 // until the change is done. add probes each --node with the setup code in its --code-file, adds them all in one call
 // under their --join-host names, each keeping its DHCP address as a static one, and waits until every one joined. wait
 // waits until the cluster has --nodes nodes, all ready, caught up and read, and is healthy; with --kit, until every
-// quorum queue has a member on each of three voting nodes. primary switches the PostgreSQL primary over to the node
-// --to, or else the one that holds the console address, with the kit's kubeconfig, and writes its host name and the
-// roles it holds to --out. They print host names, steps, fingerprints and counts, never a setup code.
+// quorum queue has a member on each of three voting nodes, or its one member below three; classic queues, which ILM
+// 2.20.0 and older declare, are skipped; with --out it writes the leader's host name there. primary switches the
+// PostgreSQL primary over to the node --to, or else the one that holds the console address, with the kit's
+// kubeconfig, and writes its host name and the roles it holds to --out. replace, remove and reboot run that action on
+// the node --name, retrying while the node still counts as up, and wait until it is done. proxy runs a web server pod on the node --name and fetches its page through the
+// API server at each --via with the kit's kubeconfig, then deletes it. They print host names, steps, fingerprints and
+// counts, never a setup code.
 // probe start probes once a second, until probe stop, ILM's health and a new ILM group through the ILM at --ui-url
 // reached at --ui-addr with the administrator credential, and the console's /healthz at --url, logging each answer to
 // probe.log in --dir. probe report prints the longest failing run before --baseline-from as planned work, each
@@ -116,6 +123,8 @@
 // the first success and time until it is back for good, and the acknowledged writes ILM does not list. It fails
 // outside the planned-work bar (plannedBars in probe.go) or the hard-loss bar (probeBars), when an acknowledged write
 // is lost, and when more than baselineFailureLimit of a target's baseline requests failed.
+// kubeconfig writes the kubeconfig of the kit in --kit to --out, mode 0600, for kubectl to gather the state of a
+// failed step; it does not sign in.
 //
 // Every connection is verified. part1 trusts the self-signed certificate of the first-boot service given with
 // --ca-file for --server-name, the node address it is issued for. part2 and restore trust that certificate too while
@@ -192,6 +201,7 @@ func main() {
 	fs.StringVar(&o.password, "password", "", "administrator password")
 	fs.StringVar(&o.seedFile, "seed-file", "", "file holding the TOTP seed")
 	fs.StringVar(&o.hostName, "host-name", "", "host name of the appliance (part1, part2)")
+	fs.StringVar(&o.firstNode, "first-node", "", "host name of the first node a backup names (backup; default --host-name)")
 	fs.StringVar(&o.gateway, "gateway", "", "default gateway of the static address (part1; default from DHCP)")
 	fs.StringVar(&o.dns, "dns", "", "comma-separated DNS servers (part1; default from DHCP)")
 	fs.StringVar(&o.component, "component", "", "component to install (part2)")
@@ -205,6 +215,7 @@ func main() {
 	fs.StringVar(&o.out, "out", "", "file the recovery kit is written to, or read from when it is issued (kit)")
 	fs.StringVar(&o.passphraseFile, "passphrase-file", "", "file holding the recovery kit passphrase (kit)")
 	fs.StringVar(&o.kubeAddr, "kube-addr", "127.0.0.1:16443", "address to reach the cluster's API server at (kit, access)")
+	fs.StringVar(&o.kubeServerName, "kube-server-name", "", "name the API server's certificate is verified for, instead of the kubeconfig's server")
 	fs.StringVar(&o.apid, "apid", "127.0.0.1:15000", "address to reach the node's Talos API at (kit, access)")
 	fs.StringVar(&o.kitFile, "kit", "", "file holding the recovery kit (backup)")
 	fs.StringVar(&o.dir, "dir", "", "directory the SFTP and S3 servers keep their files in (serve-targets, backup)")
@@ -225,6 +236,7 @@ func main() {
 	fs.BoolVar(&o.create, "create", false, "create the marker group (ilm-marker)")
 	fs.BoolVar(&o.check, "check", false, "check the marker group and Keycloak after a restore (ilm-marker)")
 	fs.BoolVar(&o.present, "present", false, "wait until the marker group is there (ilm-marker)")
+	fs.BoolVar(&o.inPlace, "in-place", false, "restore the appliance's local copy of --backup onto itself (restore)")
 	fs.BoolVar(&o.direct, "direct", false, "reach ILM Core through a port-forward with the kit's kubeconfig (ilm-marker)")
 	fs.StringVar(&o.ilmVersion, "ilm-version", "", "ILM version the platform runs once rolled back (rollback)")
 	fs.StringVar(&o.kind, "kind", kindPlatform, "kind of the bundle in --file, platform or system (update)")
@@ -238,6 +250,8 @@ func main() {
 	fs.Func("join-host", "host name of the --node at the same position (cluster add)", appendTo(&o.joinHosts))
 	fs.IntVar(&o.nodeCount, "nodes", 0, "number of nodes the cluster has (cluster wait)")
 	fs.StringVar(&o.to, "to", "", "host name of the node the database primary switches to (cluster primary)")
+	fs.StringVar(&o.name, "name", "", "host name of the node to act on or reach (cluster replace, remove, reboot, proxy)")
+	fs.Func("via", "address of a node's API server, repeated (cluster proxy)", appendTo(&o.vias))
 	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
 	fs.Int64Var(&o.baselineFrom, "baseline-from", 0, "unix second the baseline starts at; earlier requests are planned work (probe report)")
 	args := os.Args[2:]
@@ -260,6 +274,7 @@ func main() {
 		cmdBackup: backupNow, "serve-targets": serveTargets, cmdRestore: restoreBackup, "ilm-marker": ilmMarker,
 		cmdCBOM: cbomCommand, cmdBundleLoad: bundleLoad, cmdCredential: credentialCommand, cmdUpdate: platformUpdate,
 		cmdRollback: rollbackUpdate, cmdReboot: rebootNode, cmdCluster: clusterCommand, cmdProbe: probeCommand,
+		cmdKubeconfig: kubeconfigCommand,
 	}[cmd]
 	if !ok {
 		usage()
@@ -300,27 +315,30 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       drive cbom --create|--check --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive serve-targets --sftp <addr> --s3 <addr> --dir <dir> --guest-host <host> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive api METHOD PATH --url <console> [--body <json>] [flags]")
-	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary --url <console> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary|replace|remove|proxy --url <console> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive kubeconfig --kit <file> --passphrase-file <file> --out <file>")
 	fmt.Fprintln(os.Stderr, "       drive probe start|stop|report --dir <dir> [flags]")
 	os.Exit(2)
 }
 
 type options struct {
 	url, code, user, password, seedFile, hostName, gateway, dns string
-	component, connector, uiURL, uiAddr, caFile, serverName     string
-	method, path, body                                          string
-	out, passphraseFile, kubeAddr, apid                         string
-	kitFile, dir, sftpListen, s3Listen                          string
-	sftpPasswordFile, s3SecretFile, sftpFingerprint             string
-	guestHost, mode, backupFile, ilmHost                        string
-	credential, credentialPasswordFile, clientSecretOut         string
-	bundleFile, image, ilmVersion                               string
-	kind, talosVersion, kubernetesVersion, managerImage         string
-	action, virtual, console, to                                string
-	nodes, codeFiles, joinHosts                                 []string
-	nodeCount                                                   int
-	event, baselineFrom                                         int64
-	create, check, present, direct                              bool
+	// firstNode is the host name of the cluster's first node a backup names; hostName when empty.
+	firstNode                                               string
+	component, connector, uiURL, uiAddr, caFile, serverName string
+	method, path, body                                      string
+	out, passphraseFile, kubeAddr, apid, kubeServerName     string
+	kitFile, dir, sftpListen, s3Listen                      string
+	sftpPasswordFile, s3SecretFile, sftpFingerprint         string
+	guestHost, mode, backupFile, ilmHost                    string
+	credential, credentialPasswordFile, clientSecretOut     string
+	bundleFile, image, ilmVersion                           string
+	kind, talosVersion, kubernetesVersion, managerImage     string
+	action, virtual, console, to, name                      string
+	nodes, codeFiles, joinHosts, vias                       []string
+	nodeCount                                               int
+	event, baselineFrom                                     int64
+	create, check, present, direct, inPlace                 bool
 }
 
 // appendTo is a flag function that appends each value to list.
@@ -342,6 +360,11 @@ func (o options) validate(cmd string) error {
 		return o.validateMarker()
 	case cmdProbe:
 		return o.validateProbe()
+	case cmdKubeconfig:
+		if o.kitFile == "" || o.passphraseFile == "" || o.out == "" {
+			return errors.New("--kit, --passphrase-file and --out are required")
+		}
+		return nil
 	}
 	switch {
 	case o.user == "" || o.password == "" || o.seedFile == "":
@@ -370,7 +393,9 @@ func (o options) validateCommand(cmd string) error {
 	case cmd == cmdBackup && (o.kitFile == "" || o.passphraseFile == "" || o.dir == "" || o.guestHost == "" ||
 		o.sftpFingerprint == "" || o.sftpPasswordFile == "" || o.s3SecretFile == ""):
 		return errors.New("--kit, --passphrase-file, --dir, --guest-host, --sftp-fingerprint, --sftp-password-file and --s3-secret-file are required")
-	case cmd == cmdRestore && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == "" || o.ilmHost == "" || o.out == ""):
+	case cmd == cmdRestore && o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == ""):
+		return errors.New("--backup, --kit and --passphrase-file are required")
+	case cmd == cmdRestore && !o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == "" || o.ilmHost == "" || o.out == ""):
 		return errors.New("--backup, --kit, --passphrase-file, --ilm-host and --out are required")
 	case cmd == cmdCluster:
 		return o.validateCluster()
@@ -422,15 +447,19 @@ func (o options) validateMarker() error {
 // validateCluster checks the flags of drive cluster's action besides those of the sign-in.
 func (o options) validateCluster() error {
 	switch {
-	case !slices.Contains([]string{"address", "add", "wait", "primary"}, o.action):
-		return errors.New("the action is address, add, wait or primary")
+	case !slices.Contains([]string{"address", "add", "wait", "primary", actionReplace, actionRemove, actionReboot, actionProxy}, o.action):
+		return errors.New("the action is address, add, wait, primary, replace, remove, reboot or proxy")
+	case slices.Contains([]string{actionReplace, actionRemove, actionReboot, actionProxy}, o.action) && o.name == "":
+		return errors.New("--name is required")
+	case o.action == actionProxy && len(o.vias) == 0:
+		return errors.New("--via is required")
 	case o.action == "address" && (o.virtual == "" || o.console == ""):
 		return errors.New("--virtual and --console are required")
 	case o.action == "add" && (len(o.nodes) == 0 || len(o.codeFiles) != len(o.nodes) || len(o.joinHosts) != len(o.nodes)):
 		return errors.New("each --node needs a --code-file and a --join-host")
 	case o.action == "wait" && o.nodeCount < 1:
 		return errors.New("--nodes is required")
-	case (o.action == "primary" || o.kitFile != "") && (o.kitFile == "" || o.passphraseFile == ""):
+	case (o.action == "primary" || o.action == actionProxy || o.kitFile != "") && (o.kitFile == "" || o.passphraseFile == ""):
 		return errors.New("--kit and --passphrase-file are required")
 	}
 	return nil

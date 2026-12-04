@@ -1001,11 +1001,26 @@ func TestPruneDeletesOnlyThisAppliancesBackups(t *testing.T) {
 	for _, name := range slices.Concat(own, others) {
 		store.objects[name] = nil
 	}
-	if err := prune(context.Background(), store, 2, testHost, written); err != nil {
+	if err := prune(context.Background(), store, 2, []string{testHost}, written); err != nil {
 		t.Fatal(err)
 	}
 	want := slices.Sorted(slices.Values(slices.Concat([]string{written, own[2]}, others)))
 	if got := slices.Sorted(maps.Keys(store.objects)); !slices.Equal(got, want) {
+		t.Errorf("target holds %v, want %v", got, want)
+	}
+}
+
+// TestPruneCountsEveryHostNameOfTheAppliance: backups named after an earlier first node of the cluster, which left it,
+// are still the appliance's and pruned with the others.
+func TestPruneCountsEveryHostNameOfTheAppliance(t *testing.T) {
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 2, 0, 0, 0, time.UTC) }
+	earlier := []string{FileName("ilm.example.com", day(1), testVersion), FileName("ilm.example.com", day(2), testVersion)}
+	written := FileName("ilm2.example.com", day(3), testVersion)
+	store := &memTarget{objects: map[string][]byte{written: nil, earlier[0]: nil, earlier[1]: nil}}
+	if err := prune(context.Background(), store, 2, []string{"ilm.example.com", "ilm2.example.com"}, written); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := slices.Sorted(maps.Keys(store.objects)), []string{earlier[1], written}; !slices.Equal(got, want) {
 		t.Errorf("target holds %v, want %v", got, want)
 	}
 }
@@ -1038,6 +1053,9 @@ func TestRunWithTheLongestHostName(t *testing.T) {
 	}
 	if c := backupCondition(t); c.Status != metav1.ConditionTrue {
 		t.Errorf("condition %+v", c)
+	}
+	if got := getAppliance(t).Status.Backup.HostNames; !slices.Equal(got, []string{host}) {
+		t.Errorf("host names %v, want the host the backups were named after", got)
 	}
 }
 

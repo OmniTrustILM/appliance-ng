@@ -30,8 +30,8 @@ type Cluster interface {
 	EtcdMembers(ctx context.Context) ([]EtcdMember, error)
 	// RemoveEtcdMember removes the etcd member id through the local node.
 	RemoveEtcdMember(ctx context.Context, id uint64) error
-	// Reset wipes the STATE partition, which holds the machine configuration, and the EPHEMERAL partition of the
-	// node with the host name node and reboots it into maintenance mode. The reset is forced: the node does not leave
+	// Reset wipes the STATE partition, which holds the machine configuration, the EPHEMERAL partition and the data
+	// volume of the node with the host name node and reboots it into maintenance mode. The reset is forced: the node does not leave
 	// etcd itself.
 	Reset(ctx context.Context, node string) error
 	// SecretsBundle reads the cluster's secrets from the local node's machine configuration.
@@ -147,6 +147,7 @@ func (c *cluster) Reset(ctx context.Context, name string) error {
 		SystemPartitionsToWipe: []*machineapi.ResetPartitionSpec{
 			{Label: constants.StatePartitionLabel, Wipe: true},
 			{Label: constants.EphemeralPartitionLabel, Wipe: true},
+			{Label: dataVolumeID, Wipe: true},
 		},
 	})
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
@@ -212,7 +213,7 @@ func observeNode(n *v1alpha1.NodeStatus, entry v1alpha1.ClusterNode, obs cluster
 		n.Address = addr.String()
 	}
 	if obs.membersKnown {
-		m := memberOf(obs.members, entry.HostName)
+		m := cluster.MemberOf(obs.members, entry.HostName)
 		n.EtcdHealthy = entry.Voting() && m != nil && m.Healthy && !m.Learner
 	}
 	kn := peer.KubeNode(obs.kube, entry)
@@ -248,16 +249,6 @@ func nodeIsReady(n *corev1.Node) bool {
 	return slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
 		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
 	})
-}
-
-// memberOf returns the etcd member named host or its first label, as Talos names it.
-func memberOf(members []talos.EtcdMember, host string) *talos.EtcdMember {
-	label, _, _ := strings.Cut(host, ".")
-	i := slices.IndexFunc(members, func(m talos.EtcdMember) bool { return m.HostName == host || m.HostName == label })
-	if i < 0 {
-		return nil
-	}
-	return &members[i]
 }
 
 // healthCheck is one way a cluster is not healthy: the nodes for which fails is true.

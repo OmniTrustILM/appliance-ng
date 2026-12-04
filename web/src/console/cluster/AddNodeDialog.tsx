@@ -9,7 +9,7 @@ import { attempt, unreachable } from '../../setup/failure';
 import { splitList } from '../../setup/validate';
 import { JoinProgress } from './JoinProgress';
 import { ConfirmStep, DetailsStep, ReachStep, type Entry, type Reached } from './NodeSteps';
-import type { Cluster } from './useCluster';
+import type { Cluster, NodePrefill } from './useCluster';
 
 /** The most nodes a cluster has. */
 export const maxNodes = 7;
@@ -20,6 +20,7 @@ const stepIndex: Record<Step, number> = { reach: 0, confirm: 1, details: 2, prog
 
 type AddNodeDialogProps = Readonly<{
   cluster: Cluster;
+  prefill?: NodePrefill;
   onStarted: () => void;
   onSetAddress: () => void;
   onClose: () => void;
@@ -37,6 +38,14 @@ function nodesBody(entries: readonly Entry[]) {
       ...(e.gateway.trim() && { gateway: e.gateway.trim() }),
       tags: splitList(e.tags),
     })),
+  };
+}
+
+/** The first node entered takes the details of the node it replaces over what it reports itself. */
+function withPrefill(entry: Entry, prefill: NodePrefill): Entry {
+  return {
+    ...entry, hostName: prefill.hostName, staticAddress: prefill.staticAddress || entry.staticAddress,
+    gateway: prefill.gateway || entry.gateway, tags: prefill.tags,
   };
 }
 
@@ -58,9 +67,10 @@ function Progress({ cluster, hosts, onClose }: Readonly<{ cluster: Cluster; host
 
 /**
  * Adds nodes: each is reached, its fingerprint confirmed before its setup code is sent, and its details entered;
- * several can be entered before they are added, then the dialog follows their joining.
+ * several can be entered before they are added, then the dialog follows their joining. A node that replaces another
+ * starts with the details of the replaced one.
  */
-export function AddNodeDialog({ cluster, onStarted, onSetAddress, onClose }: AddNodeDialogProps) {
+export function AddNodeDialog({ cluster, prefill, onStarted, onSetAddress, onClose }: AddNodeDialogProps) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [reached, setReached] = useState<Reached>();
   const [draft, setDraft] = useState<Entry>();
@@ -109,7 +119,7 @@ export function AddNodeDialog({ cluster, onStarted, onSetAddress, onClose }: Add
       {failure && <Alert tone="error">{failure}</Alert>}
       {step === 'reach' && <ReachStep release={cluster.release} onCancel={onClose} onReached={(node) => { setReached(node); setStep('confirm'); }} />}
       {step === 'confirm' && reached && (
-        <ConfirmStep reached={reached} onConfirmed={(entry) => { setDraft(entry); setStep('details'); }} onBack={() => setStep('reach')} />
+        <ConfirmStep reached={reached} onConfirmed={(entry) => { setDraft(prefill && entries.length === 0 ? withPrefill(entry, prefill) : entry); setStep('details'); }} onBack={() => setStep('reach')} />
       )}
       {step === 'details' && draft && (
         <DetailsStep entry={draft} nodes={cluster.nodes} votingBefore={voting + entries.length} count={entries.length + 1} busy={busy}

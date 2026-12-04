@@ -27,6 +27,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup/target"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 	"github.com/OmniTrustILM/appliance-ng/internal/restore"
@@ -663,6 +664,9 @@ func TestRestoreStartRefusals(t *testing.T) {
 		restore.ErrUpgradeInProgress: "upgrade_in_progress",
 		restore.ErrBackupRunning:     "backup_running",
 		restore.ErrBundleLoading:     codeBundleLoading,
+		&cluster.Error{Reason: cluster.ReasonAddressChanging}: "address_changing",
+		&cluster.Error{Reason: cluster.ReasonJoining}:         "joining",
+		&cluster.Error{Reason: cluster.ReasonActing}:          "node_action",
 	} {
 		f.startErr = err
 		wantCode(t, h.request(http.MethodPost, pathRestoreStart, RestoreStart{Inspection: h.checked(), Confirm: true}, s), http.StatusConflict, code)

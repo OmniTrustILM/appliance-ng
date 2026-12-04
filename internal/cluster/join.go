@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -104,6 +103,9 @@ type JoinDeps struct {
 	Copies func(ctx context.Context, addr string) (behind bool, err error)
 	// Announce refreshes the announcement of the virtual address for the voting nodes' links.
 	Announce func(ctx context.Context) error
+	// Queues adds the broker member on the voting node with the host name to ILM's quorum queues once the cluster has
+	// three voting nodes; nil does nothing.
+	Queues func(ctx context.Context, node string) error
 	// Dial checks that address answers on the API server's port.
 	Dial  func(ctx context.Context, address string) error
 	Audit AuditWriter
@@ -188,34 +190,17 @@ type signIn struct {
 // Joins adds nodes to the cluster, one addition at a time, each holding the shared admission of the long operations
 // from its start to its end. Its progress is in status.cluster.join, from which a restarted manager resumes it.
 type Joins struct {
-	deps    JoinDeps
-	mu      sync.Mutex
-	running bool
+	// job's lock also guards signIns.
+	job
+	deps JoinDeps
 	// signIns are the sign-ins at the first-boot services, by setup address.
 	signIns map[string]*signIn
-	stopped chan struct{}
 }
 
 // NewJoins returns Joins on deps.
 func NewJoins(deps JoinDeps) *Joins {
 	deps.defaults()
-	return &Joins{deps: deps, signIns: map[string]*signIn{}, stopped: make(chan struct{})}
-}
-
-func (j *Joins) begin() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.running {
-		return false
-	}
-	j.running = true
-	return true
-}
-
-func (j *Joins) end() {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.running = false
+	return &Joins{job: newJob(), deps: deps, signIns: map[string]*signIn{}}
 }
 
 // forget forgets the sign-ins of the nodes of join with their codes once it ended, keeping those of other nodes.
@@ -225,12 +210,6 @@ func (j *Joins) forget(join *v1alpha1.NodeJoin) {
 	for _, n := range join.Nodes {
 		delete(j.signIns, n.SetupAddress)
 	}
-}
-
-func (j *Joins) busy() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.running
 }
 
 // forgetIdle forgets, while no addition runs, the sign-ins with their codes left unused for longer than a setup
@@ -339,20 +318,9 @@ func (j *Joins) Start(ctx context.Context, nodes []NewNode, user string) error {
 	return nil
 }
 
-// start runs join in the background in ctx without its end, until the manager stops leading.
+// start runs join in the background until the manager stops leading.
 func (j *Joins) start(ctx context.Context, join *v1alpha1.NodeJoin, release func()) {
-	jobCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	go func() {
-		select {
-		case <-j.stopped:
-			cancel()
-		case <-jobCtx.Done():
-		}
-	}()
-	go func() {
-		defer cancel()
-		j.run(jobCtx, join, release)
-	}()
+	j.background(ctx, func(ctx context.Context) { j.run(ctx, join, release) })
 }
 
 // admit refuses an addition of nodes that may not start now and records it in the status.
@@ -393,17 +361,11 @@ func (j *Joins) admit(ctx context.Context, nodes []NewNode, user string) (*v1alp
 
 // admissible refuses an addition of count nodes to a while it may not start.
 func admissible(a *v1alpha1.Appliance, count int) error {
-	st := a.Status.Cluster
+	if err := idle(a); err != nil {
+		return err
+	}
 	switch {
-	case a.Status.Setup != v1alpha1.SetupComplete:
-		return &Error{Reason: ReasonNotBootstrapped}
-	case a.Status.Restore.Unsettled() || a.Status.Update.Unfinished():
-		return &Error{Reason: ReasonBusy}
-	case st != nil && st.AddressChange.Running():
-		return &Error{Reason: ReasonAddressChanging}
-	case st != nil && st.Join.Running():
-		return &Error{Reason: ReasonJoining}
-	case st.AddressInUse() == "":
+	case a.Status.Cluster == nil || a.Status.Cluster.AddressChange == nil || a.Status.Cluster.AddressChange.Step != v1alpha1.AddressStepDone:
 		return &Error{Reason: ReasonNoClusterAddress}
 	case len(a.Spec.Cluster.Nodes)+count > maxNodes:
 		return &Error{Reason: ReasonTooManyNodes}
@@ -486,7 +448,7 @@ func (j *Joins) healthy(ctx context.Context, a *v1alpha1.Appliance) error {
 // votingMember reports whether the etcd member named host, as Talos names it, is a voting node of a.
 func votingMember(a *v1alpha1.Appliance, host string) bool {
 	return slices.ContainsFunc(a.Spec.Cluster.Nodes, func(n v1alpha1.ClusterNode) bool {
-		return n.Voting() && memberOf([]talos.EtcdMember{{HostName: host}}, n.HostName) != nil
+		return n.Voting() && MemberOf([]talos.EtcdMember{{HostName: host}}, n.HostName) != nil
 	})
 }
 
@@ -555,26 +517,17 @@ func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, instal
 // Resume resumes the addition a restart cut off at the steps its status records, taking the shared admission again.
 // Without such an addition, or while this manager runs one, it does nothing.
 func (j *Joins) Resume(ctx context.Context) error {
-	// Read first, so that the periodic check never refuses an addition that starts meanwhile.
-	a, err := appliance(ctx, j.deps.Client)
-	if err != nil || a.Status.Cluster == nil || !a.Status.Cluster.Join.Running() || j.busy() {
-		return client.IgnoreNotFound(err)
-	}
-	if !j.begin() {
-		return nil
-	}
-	if a, err = appliance(ctx, j.deps.Client); err != nil || a.Status.Cluster == nil || !a.Status.Cluster.Join.Running() {
-		j.end()
-		return err
-	}
-	release, err := j.deps.Admission.Hold()
-	if err != nil {
-		j.end()
-		return &Error{Reason: ReasonBusy, err: err}
-	}
-	j.deps.Log.Info("nodes joining resumed")
-	j.start(ctx, a.Status.Cluster.Join.DeepCopy(), release)
-	return nil
+	return j.resume(ctx, j.deps.Admission, func(ctx context.Context) (func(func()), error) {
+		a, err := appliance(ctx, j.deps.Client)
+		if err != nil || a.Status.Cluster == nil || !a.Status.Cluster.Join.Running() {
+			return nil, client.IgnoreNotFound(err)
+		}
+		join := a.Status.Cluster.Join.DeepCopy()
+		return func(release func()) {
+			j.deps.Log.Info("nodes joining resumed")
+			j.start(ctx, join, release)
+		}, nil
+	})
 }
 
 // KeepResuming resumes an addition left unfinished and forgets idle sign-ins every poll interval until ctx ends, the
@@ -855,7 +808,7 @@ func (j *Joins) removeLearner(ctx context.Context, nodes talos.Cluster, n *v1alp
 	if err != nil {
 		return &Error{Reason: ReasonJoinStalled, Node: n.HostName, err: err}
 	}
-	m := memberOf(members, n.HostName)
+	m := MemberOf(members, n.HostName)
 	switch {
 	case m == nil:
 		return nil
@@ -880,13 +833,13 @@ func (j *Joins) member(ctx context.Context, n *v1alpha1.JoiningNode) (*talos.Etc
 	if err != nil {
 		return nil, err
 	}
-	return memberOf(members, n.HostName), nil
+	return MemberOf(members, n.HostName), nil
 }
 
-// memberOf returns the member of members named host or its first label, as Talos names it.
-func memberOf(members []talos.EtcdMember, host string) *talos.EtcdMember {
+// MemberOf returns the member of members named host or its first label, as Talos names it.
+func MemberOf(members []talos.EtcdMember, host string) *talos.EtcdMember {
 	for i := range members {
-		if members[i].HostName == host || members[i].HostName == firstLabel(host) {
+		if sameHost(members[i].HostName, host) {
 			return &members[i]
 		}
 	}
@@ -895,11 +848,11 @@ func memberOf(members []talos.EtcdMember, host string) *talos.EtcdMember {
 
 // kubeNode returns the Kubernetes node of n, nil while it has none.
 func (j *Joins) kubeNode(ctx context.Context, n *v1alpha1.JoiningNode) (*corev1.Node, error) {
-	list := &corev1.NodeList{}
-	if err := j.deps.Client.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("list the nodes: %w", err)
+	live, err := kubeNodes(ctx, j.deps.Client)
+	if err != nil {
+		return nil, err
 	}
-	return peer.KubeNode(list.Items, v1alpha1.ClusterNode{HostName: n.HostName, Address: n.Address}), nil
+	return peer.KubeNode(live, v1alpha1.ClusterNode{HostName: n.HostName, Address: n.Address}), nil
 }
 
 // ready waits until n is ready, and a voting node's API server answers, then records n among the cluster nodes. A
@@ -978,7 +931,7 @@ func internalAddress(kn *corev1.Node) (string, bool) {
 	return "", false
 }
 
-// addEntry records n among the cluster nodes, unless it is there.
+// addEntry records n among the cluster nodes, unless it is there. A voting node takes the place of a replaced one.
 func (j *Joins) addEntry(ctx context.Context, n *v1alpha1.JoiningNode) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		a, err := appliance(ctx, j.deps.Client)
@@ -993,7 +946,14 @@ func (j *Joins) addEntry(ctx context.Context, n *v1alpha1.JoiningNode) error {
 	if err != nil {
 		return fmt.Errorf("record node %s: %w", n.HostName, err)
 	}
-	return nil
+	if n.Role == v1alpha1.NodeRoleWorker {
+		return nil
+	}
+	return updateStatus(ctx, j.deps.Client, func(s *v1alpha1.ApplianceStatus) {
+		if s.Cluster != nil {
+			s.Cluster.Replacing = ""
+		}
+	})
 }
 
 // copies waits until the leader's files are copied to the voting node n.

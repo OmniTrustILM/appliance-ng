@@ -494,3 +494,21 @@ func TestSyncStaysBehindWhenARemovalFails(t *testing.T) {
 		t.Errorf("sync: behind %v, %v; want behind and fenced", behind, err)
 	}
 }
+
+// TestCopiesAreFencedWrites: every copy and removal reaches a follower inside the leader's fence, which counts it in
+// flight, so that a leader stepping down waits for it before another manager could lead.
+func TestCopiesAreFencedWrites(t *testing.T) {
+	c := newCluster(t)
+	removed := "backups/ilm-20261127T020000Z-0.4.0.ilmbackup"
+	write(t, c.leader, removed, "old")
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	c.copier.round(context.Background())
+	write(t, c.leader, "audit.log", "{\"n\":1}\n{\"n\":2}\n")
+	if err := os.Remove(filepath.Join(c.leader, removed)); err != nil {
+		t.Fatal(err)
+	}
+	c.copier.round(context.Background())
+	if len(c.net.calls) == 0 || c.net.unfenced != 0 {
+		t.Errorf("%d of %d writes reached a follower outside the fence", c.net.unfenced, len(c.net.calls))
+	}
+}

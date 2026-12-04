@@ -7,6 +7,10 @@ export type Cluster = components['schemas']['ClusterState'];
 export type ClusterNode = components['schemas']['ClusterNodeState'];
 export type Join = components['schemas']['NodeJoin'];
 export type AddressChange = components['schemas']['ClusterAddressChange'];
+export type NodeAction = components['schemas']['NodeAction'];
+
+/** The details of a replaced node, to prefill the node that takes its place. */
+export type NodePrefill = { hostName: string; staticAddress: string; gateway: string; tags: string };
 
 /** How often the page reads the cluster again. */
 export const refreshMs = 5000;
@@ -22,6 +26,25 @@ export function joinRunning(join?: Join) {
 /** Whether a change of the cluster address runs. */
 export function addressChanging(change?: AddressChange) {
   return !!change && change.step !== 'done' && !change.failure;
+}
+
+/** Whether a node action runs: it has not finished and did not fail. */
+export function actionRunning(action?: NodeAction) {
+  return !!action && action.step !== 'done' && !action.failure;
+}
+
+/**
+ * The details to prefill Add node with once a replace of a cluster node finished and the node is not back in the
+ * cluster or joining; none for an etcd member or Kubernetes node that was no node of the cluster.
+ */
+export function replacedNode(cluster: Cluster): NodePrefill | undefined {
+  const { action } = cluster;
+  if (action?.action !== 'replace' || action.step !== 'done' || !action.node || action.stray) return undefined;
+  const host = action.node.toLowerCase();
+  const present = cluster.nodes.some((n) => n.hostName.toLowerCase() === host)
+    || cluster.join?.nodes.some((n) => n.hostName.toLowerCase() === host && n.step !== 'done');
+  if (present) return undefined;
+  return { hostName: action.node, staticAddress: action.address ?? '', gateway: action.gateway ?? '', tags: (action.tags ?? []).join(', ') };
 }
 
 /**

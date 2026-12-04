@@ -21,6 +21,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/keycloak"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
@@ -176,8 +177,8 @@ func New(deps Deps) *Engine {
 
 // Start checks that the restore may run and verifies the whole backup with the backup key id, records the restore,
 // then restores file in the background. The backup must have passed Inspect with id. It refuses with ErrBusy,
-// ErrSetup, ErrUpgradeInProgress, ErrBackupRunning and the refusals of a backup that does not verify; how the
-// restore ends goes to the status, the audit log and the log.
+// ErrSetup, ErrUpgradeInProgress, ErrBackupRunning, a *cluster.Error while a job runs on the cluster and the refusals
+// of a backup that does not verify; how the restore ends goes to the status, the audit log and the log.
 func (e *Engine) Start(ctx context.Context, file string, id age.Identity, opts Options) error {
 	if !e.begin() {
 		return ErrBusy
@@ -287,6 +288,10 @@ func (e *Engine) admit(ctx context.Context, file string, id age.Identity, opts O
 	// An update a restart cut off holds no admission until it resumes; its status keeps the restore out meanwhile.
 	if a.Status.Update.Unfinished() {
 		return ErrBundleLoading
+	}
+	// Likewise an address change, an addition of nodes or a node action, which refuses with a *cluster.Error.
+	if err := cluster.RunningJob(a); err != nil {
+		return err
 	}
 	want := v1alpha1.SetupRestore
 	if opts.InPlace {

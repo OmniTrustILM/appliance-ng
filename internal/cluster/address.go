@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"sync"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -156,40 +155,14 @@ func dial(ctx context.Context, hostPort string) error {
 // operations from its start to its end. Its progress is in status.cluster.addressChange, from which a restarted
 // manager resumes it.
 type Addresses struct {
-	deps    AddressDeps
-	mu      sync.Mutex
-	running bool
-	// stopped is closed once KeepResuming ends, at the end of this manager's leadership; a change stops at its
-	// recorded step then.
-	stopped chan struct{}
+	job
+	deps AddressDeps
 }
 
 // NewAddresses returns Addresses on deps.
 func NewAddresses(deps AddressDeps) *Addresses {
 	deps.defaults()
-	return &Addresses{deps: deps, stopped: make(chan struct{})}
-}
-
-func (j *Addresses) begin() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.running {
-		return false
-	}
-	j.running = true
-	return true
-}
-
-func (j *Addresses) end() {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.running = false
-}
-
-func (j *Addresses) busy() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.running
+	return &Addresses{job: newJob(), deps: deps}
 }
 
 // Start records a change to address, started by user, and runs it in the background, which sets the cluster address
@@ -216,21 +189,9 @@ func (j *Addresses) Start(ctx context.Context, address v1alpha1.ClusterAddress, 
 	return nil
 }
 
-// start runs change in the background in ctx without its end, which a request's end must not cut off, until the
-// manager stops leading.
+// start runs change in the background until the manager stops leading.
 func (j *Addresses) start(ctx context.Context, change *v1alpha1.AddressChange, release func()) {
-	jobCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	go func() {
-		select {
-		case <-j.stopped:
-			cancel()
-		case <-jobCtx.Done():
-		}
-	}()
-	go func() {
-		defer cancel()
-		j.run(jobCtx, change, release)
-	}()
+	j.background(ctx, func(ctx context.Context) { j.run(ctx, change, release) })
 }
 
 // admit refuses a change to address that may not start now, and records it in the status; run sets the spec.
@@ -239,24 +200,35 @@ func (j *Addresses) admit(ctx context.Context, address v1alpha1.ClusterAddress, 
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case a.Status.Setup != v1alpha1.SetupComplete:
-		return nil, &Error{Reason: ReasonNotBootstrapped}
-	case a.Status.Restore.Unsettled() || a.Status.Update.Unfinished():
-		return nil, &Error{Reason: ReasonBusy}
-	case a.Status.Cluster != nil && a.Status.Cluster.AddressChange.Running():
-		return nil, &Error{Reason: ReasonAddressChanging}
-	case a.Status.Cluster != nil && a.Status.Cluster.Join.Running():
-		return nil, &Error{Reason: ReasonJoining}
+	if err := idle(a); err != nil {
+		return nil, err
+	}
+	if err := votingHealthy(a); err != nil {
+		return nil, err
 	}
 	if err := j.checkAddresses(ctx, a, address); err != nil {
 		return nil, err
 	}
 	change := &v1alpha1.AddressChange{
-		Address: address, Previous: a.Spec.Cluster.Address, Step: v1alpha1.AddressStepAnnounce,
+		Address: address, Previous: a.Spec.Cluster.Address, InUse: a.Status.Cluster.AddressInUse(), Step: v1alpha1.AddressStepAnnounce,
 		StartedAt: metav1.NewTime(j.deps.Now()), StartedBy: user,
 	}
 	return change, j.record(ctx, change)
+}
+
+// votingHealthy refuses a cluster with a voting node that is down or whose etcd member is unhealthy, as the status last
+// observed them: the change restarts the API server of every voting node. A node not observed yet is not refused.
+func votingHealthy(a *v1alpha1.Appliance) error {
+	if a.Status.Cluster == nil {
+		return nil
+	}
+	for _, n := range a.Spec.Cluster.Nodes {
+		i := slices.IndexFunc(a.Status.Cluster.Nodes, func(s v1alpha1.NodeStatus) bool { return s.HostName == n.HostName })
+		if n.Voting() && i >= 0 && (!a.Status.Cluster.Nodes[i].Ready || !a.Status.Cluster.Nodes[i].EtcdHealthy) {
+			return &Error{Reason: ReasonClusterUnhealthy, Node: n.HostName}
+		}
+	}
+	return nil
 }
 
 // Resume resumes the change a restart cut off at the step its status records, taking the shared admission again.

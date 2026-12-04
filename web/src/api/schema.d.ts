@@ -622,8 +622,9 @@ export interface paths {
          *     with 400 for a request with both or neither of `virtual` and `external`, a `virtual` without `console`, a
          *     `console` with `external` or equal to `virtual`, or an invalid value, with field `virtual` or `console` code
          *     `address_taken` for a node's own address and `not_in_segment` for one outside a voting node's segment; with
-         *     409 `not_bootstrapped` before setup is complete, `busy` while another long operation runs and
-         *     `address_changing` while a change runs and `joining` while nodes join.
+         *     409 `not_bootstrapped` before setup is complete, `busy` while another long operation runs,
+         *     `address_changing` while a change runs, `joining` while nodes join, `node_action` while a node action runs and
+         *     `cluster_unhealthy` while a voting node is down or its etcd member unhealthy.
          */
         put: operations["putClusterAddress"];
         post?: never;
@@ -691,13 +692,99 @@ export interface paths {
          *     node, with field `nodes` code `address_taken` for an address in use and `host_name_taken` for a host name
          *     in use; with 409 `not_bootstrapped` before setup is complete, `busy` while another long operation runs,
          *     `address_changing` while the cluster address changes, `no_cluster_address` before a cluster address is set,
-         *     `joining` while nodes join, `too_many_nodes`, `cluster_unhealthy` while a voting node or an etcd member is
+         *     `joining` while nodes join, `node_action` while a node action runs, `too_many_nodes`, `cluster_unhealthy` while a voting node or an etcd member is
          *     not healthy, and, naming the node, `invalid_code`, `fingerprint_changed`, `node_too_old`, `node_not_fresh`,
          *     `node_busy`, `unreachable`, `release_mismatch`, naming the release to boot, for a node of another release
          *     that cannot install the cluster's, and `arch_mismatch`, naming the cluster's CPU architecture, for a node of
          *     another one.
          */
         post: operations["postClusterNodes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/nodes/{name}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Drain, undrain, reboot, shut down, remove or replace a node
+         * @description Runs `action` on the node with host name `name` in the background; `action` in GET /cluster shows its
+         *     progress. `drain` switches the database primary over to a replica on another node when the node holds it,
+         *     marks the node in maintenance, cordons it and evicts its pods, respecting their disruption budgets for up to
+         *     10 minutes; `undrain` takes it back into service. `reboot` and `shutdown` drain a voting node first; a rebooted
+         *     node is taken back into service once it booted again, a node shut down stays in maintenance. `remove` drains
+         *     the node, moves its platform copies away (shrinking the platform first when fewer than three voting nodes
+         *     stay), removes its etcd member, resets it to maintenance mode, deletes its Kubernetes node and peer
+         *     certificate and removes it from the cluster. `replace` removes a node that is down from etcd, Kubernetes and
+         *     the cluster without reaching it and deletes its platform copies; its address and tags stay in `action` for
+         *     adding its replacement. `remove` and `replace` also take an etcd member or Kubernetes node that is no node of
+         *     the cluster, such as one whose join stalled, and remove it without reaching it. Refused with 400 without
+         *     `confirm`; with 404 `unknown_node` for a node the cluster does not have; with 409 `not_bootstrapped` before
+         *     setup is complete, `busy` while another long operation runs, `address_changing`, `joining`, `node_action`
+         *     while another node action runs, `majority_at_risk` when the cluster would be left with fewer healthy voting
+         *     nodes than its etcd majority, `database_on_node` for the removal or replacement of the node that holds the
+         *     only database instance (fewer than three voting nodes; remove the other node instead, or restore a backup onto
+         *     a fresh appliance when the node is lost), `cbom_store_on_node` for the removal or replacement of the node
+         *     that holds the volume of the running on-appliance CBOM store (take a backup and switch the CBOM repository
+         *     to external storage first; the appliance cannot move the store),
+         *     `replacement_pending` once a voting node was replaced until its
+         *     replacement joined (the removal or replacement of an etcd member or Kubernetes node that is no node of the
+         *     cluster goes on) and `node_up` for the replacement of a
+         *     node that runs or the removal of a ready Kubernetes node that is no node of the cluster; with
+         *     503 `talos_unavailable` when the etcd members cannot be read (an undrain reads none). The only voting node of
+         *     a cluster with workers reboots and shuts down without a drain; it cannot be removed. `name` may be the host
+         *     name, its first label or the Kubernetes node name. An action that takes down the node whose manager leads drains it first; that manager then
+         *     leaves the lead to another voting node's manager, which resumes the action.
+         */
+        post: operations["postClusterNodeAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/nodes/{name}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the tags of a node
+         * @description Replaces the tags of the node with host name `name`. The manager labels the node with `appliance.otilm.com/tag-<tag>` for each tag and moves the connectors whose node tag the node no longer has to a node that has it. Refused with 400 for more than 8 tags or a tag that is not 1 to 31 lowercase letters, digits and dashes, starting and ending with a letter or digit; with 404 `unknown_node` for a node the cluster does not have; with 409 `not_set_up` before the appliance is set up.
+         */
+        put: operations["putClusterNodeTags"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/shutdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shut the whole cluster down
+         * @description Shuts the workers down, then the voting nodes, the node whose manager leads last. The action is recorded as requested before the voting nodes go, so that it does not run again when the cluster starts. Refused with 400 without `confirm`, and with 409 `not_bootstrapped`, `busy`, `address_changing`, `joining`, `node_action` and `replacement_pending` as a node action is.
+         */
+        post: operations["postClusterShutdown"];
         delete?: never;
         options?: never;
         head?: never;
@@ -715,7 +802,7 @@ export interface paths {
         put?: never;
         /**
          * Reboot the appliance
-         * @description The request must confirm the reboot with `confirm` set to true; otherwise it is answered with 400.
+         * @description The request must confirm the reboot with `confirm` set to true; otherwise it is answered with 400. On a cluster of several nodes it names the `node` to reboot and runs as the node action `reboot` (POST /cluster/nodes/{name}/reboot), answered as that is. Without `node` it reboots the only voting node of a cluster with workers the same way; with several voting nodes it is answered with 400 field `node`. A cluster of one node reboots at once.
          */
         post: operations["postSystemReboot"];
         delete?: never;
@@ -735,7 +822,7 @@ export interface paths {
         put?: never;
         /**
          * Shut the appliance down
-         * @description The request must confirm the shutdown with `confirm` set to true; otherwise it is answered with 400.
+         * @description The request must confirm the shutdown with `confirm` set to true; otherwise it is answered with 400. On a cluster of several nodes it names the `node` to shut down and runs as the node action `shutdown` (POST /cluster/nodes/{name}/shutdown), answered as that is. Without `node` it shuts down the only voting node of a cluster with workers the same way; with several voting nodes it is answered with 400 field `node`. A cluster of one node shuts down at once.
          */
         post: operations["postSystemShutdown"];
         delete?: never;
@@ -1422,8 +1509,8 @@ export interface paths {
          *     backup is verified again before anything changes. Refusals with 409: `not_inspected`, `superseded` for a
          *     check that another one replaced since, `not_local`, `version_unavailable`, `operator_downgrade` for a fresh
          *     restore that would replace the running ILM operator with the release's older one, `busy`, `setup`,
-         *     `upgrade_in_progress`, `backup_running`, `bundle_loading`, and `tampered` or `truncated` for a backup changed
-         *     since its check.
+         *     `upgrade_in_progress`, `backup_running`, `bundle_loading`, `address_changing`, `joining` or `node_action` while
+         *     that job runs on the cluster, and `tampered` or `truncated` for a backup changed since its check.
          */
         post: operations["postRestoreStart"];
         delete?: never;
@@ -1587,7 +1674,8 @@ export interface paths {
          *     `update` in GET /updates shows its progress. The way back is a reinstall and a restore of that backup, which
          *     loses the data changed since. Needs `confirm` set to true; otherwise it is answered with 400. Refused with 409:
          *     `update_running`, `backup_running`, `restore_running`, `bundle_loading`, `busy` while another operation is
-         *     being admitted, `upgrade_in_progress` while the ILM operator upgrades the platform, `not_installed` before the
+         *     being admitted, `address_changing`, `joining` or `node_action` while that job runs on the cluster,
+         *     `upgrade_in_progress` while the ILM operator upgrades the platform, `not_installed` before the
          *     platform is installed, `last_update_failed` while the last platform update failed past its point of no return
          *     and can be rolled back, `blocked` when the bundle cannot be installed on what runs,
          *     `operator_older_than_running` when the bundle's ILM operator is older than the one that runs, and `no_space`
@@ -1617,7 +1705,8 @@ export interface paths {
          *     manager restarts and the node reboots once, so the API and the console are gone for about 10 minutes.
          *     `update` in GET /updates shows its progress. Needs `confirm` set to true; otherwise it is answered with 400.
          *     Refused with 409: `update_running`, `backup_running`, `restore_running`, `bundle_loading`, `busy` while another
-         *     operation is being admitted, `upgrade_in_progress` while the ILM operator upgrades the platform,
+         *     operation is being admitted, `address_changing`, `joining` or `node_action` while that job runs on the cluster,
+         *     `upgrade_in_progress` while the ILM operator upgrades the platform,
          *     `last_update_failed` while the last platform update failed past its point of no return and can be rolled back,
          *     `not_installed` while the platform is not installed, `blocked` when the bundle cannot be installed on what
          *     runs, `bundle_unavailable` when the bundle's files are no longer on the appliance, `invalid_bundle` when the
@@ -1658,8 +1747,8 @@ export interface paths {
          *     at hand, `operator_changed` when the update installed a newer ILM operator, `not_needed` when the update
          *     failed before it asked for the new ILM version, `external_database` when the platform uses an external database,
          *     `foreign_kit` when the kit does not open the backup, `backup_broken` when the backup cannot be restored,
-         *     `upgrade_in_progress`, `update_running`, `backup_running`, `restore_running`, `bundle_loading`, `busy` and
-         *     `not_installed` as for POST /updates/platform. The request body is limited to 1 MiB.
+         *     `upgrade_in_progress`, `update_running`, `backup_running`, `restore_running`, `bundle_loading`, `busy`,
+         *     `address_changing`, `joining`, `node_action` and `not_installed` as for POST /updates/platform. The request body is limited to 1 MiB.
          */
         post: operations["postUpdatesRollback"];
         delete?: never;
@@ -1725,7 +1814,7 @@ export interface components {
         /** @description Whether the last platform update can be rolled back now; absent where updates cannot be installed. */
         RollbackOffer: {
             available: boolean;
-            /** @description Why it cannot, a fixed reason: `noPreUpdateBackup`, `noPreviousBundle`, `operatorChanged`, `notNeeded`, `externalDatabase`, `upgradeInProgress`, `updateRunning`, `restoreRunning` or `failed`; absent when it can. */
+            /** @description Why it cannot, a fixed reason: `noPreUpdateBackup`, `noPreviousBundle`, `operatorChanged`, `notNeeded`, `externalDatabase`, `upgradeInProgress`, `updateRunning`, `restoreRunning`, `addressChanging`, `joining`, `nodeAction` or `failed`; absent when it can. */
             reason?: string;
         };
         RollbackStart: {
@@ -2021,6 +2110,8 @@ export interface components {
             ready: number;
             /** @description With two voting nodes, losing either stops the cluster. */
             voting: number;
+            /** @description The chosen connectors whose node tag matches no node or only one node; absent when there are none. */
+            tagWarnings?: components["schemas"]["ComponentTagWarning"][];
         };
         /** @description The size and free space of the data volume; absent while the manager cannot read it. */
         DataVolume: {
@@ -2142,6 +2233,7 @@ export interface components {
             /** @description The nodes of the cluster, the first node first. */
             nodes: components["schemas"]["ClusterNodeState"][];
             join?: components["schemas"]["NodeJoin"];
+            action?: components["schemas"]["NodeAction"];
             health?: components["schemas"]["Condition"];
             /** @description The appliance release the cluster runs, the one to boot a new node from. */
             release?: string;
@@ -2169,6 +2261,33 @@ export interface components {
             copyBehind: boolean;
             /** @description The node does not run the cluster's configuration yet. */
             configPending: boolean;
+            /** @description The node is drained for maintenance; absent while it is in service. */
+            maintenance?: boolean;
+        };
+        /** @description The latest action on a node or on the whole cluster, resumed by the next leader after a leader change. */
+        NodeAction: {
+            /** @enum {string} */
+            action: "drain" | "undrain" | "reboot" | "shutdown" | "remove" | "replace" | "shutdownCluster";
+            /** @description The host name of the node; absent for `shutdownCluster`. */
+            node?: string;
+            /** @enum {string} */
+            role?: "voting" | "worker";
+            /** @description The node address in CIDR notation when the action started; absent with DHCP. */
+            address?: string;
+            gateway?: string;
+            tags?: string[];
+            /** @description The node is an etcd member or Kubernetes node that was no node of the cluster. */
+            stray?: boolean;
+            /**
+             * @description The step that runs, or failed with `failure`.
+             * @enum {string}
+             */
+            step: "switchover" | "cordon" | "evict" | "copies" | "etcd" | "reset" | "reboot" | "shutdown" | "node" | "entry" | "uncordon" | "workers" | "voting" | "done";
+            /** @description Why the action stopped at its step: `majorityAtRisk` when another voting node went down meanwhile, `switchoverFailed` when the database primary did not move to a replica in time, `drainTimedOut` when pods were not evicted within 10 minutes (the node stays cordoned), `nodeUnreachable`, `notReady` when a rebooted node did not come back in time, `resetFailed` when the node could not be reset (replace it), `copiesFailed`, or `failed`. */
+            failure?: string;
+            /** Format: date-time */
+            startedAt: string;
+            startedBy?: string;
         };
         /** @description The latest addition of nodes; the nodes join one after the other. */
         NodeJoin: {
@@ -2221,7 +2340,7 @@ export interface components {
             /** @description The signed-in user, or the existing account a sign-in attempt named; `system:manager` for what the manager did on its own, an expired kubeconfig revoked or a backup it started; empty otherwise. */
             user: string;
             /** @enum {string} */
-            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join";
+            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action";
             /**
              * @description `denied` when the request had a missing or wrong CSRF token or its session expired mid-request, `failure` when it was refused for another reason.
              * @enum {string}
@@ -2487,9 +2606,34 @@ export interface components {
              */
             newPassphrase: string;
         };
+        NodeTags: {
+            tags: string[];
+        };
+        /**
+         * @description `tagMatchesNoNode` when no node has the connector's node tag, so that the connector cannot start; `tagMatchesOneNode` when only one node of a cluster of several has it, so that the connector stops with that node.
+         * @enum {string}
+         */
+        TagWarning: "tagMatchesNoNode" | "tagMatchesOneNode";
+        ComponentTagWarning: {
+            component: string;
+            tag: string;
+            warning: components["schemas"]["TagWarning"];
+        };
+        NodeTagCount: {
+            tag: string;
+            /** @description How many nodes have the tag. */
+            nodes: number;
+            warning?: components["schemas"]["TagWarning"];
+        };
         Confirmation: {
             /** @description Must be true. */
             confirm: boolean;
+        };
+        SystemPower: {
+            /** @description Must be true. */
+            confirm: boolean;
+            /** @description The host name of the node; required on a cluster of several voting nodes. */
+            node?: string;
         };
         TrustedCertificate: {
             subject: string;
@@ -2549,6 +2693,9 @@ export interface components {
             state?: "ready" | "waiting" | "failed";
             /** @description Why a failed component failed, in plain words. */
             problem?: string;
+            /** @description The tag of the nodes a chosen connector runs on; absent when it runs on any node. */
+            nodeTag?: string;
+            tagWarning?: components["schemas"]["TagWarning"];
         };
         PlatformState: {
             ilmVersion: string;
@@ -2559,6 +2706,8 @@ export interface components {
             cbom: components["schemas"]["CBOMRepository"];
             /** @description Once setup is complete a dependency no longer switches between managed and external. */
             setupComplete: boolean;
+            /** @description The tags of the cluster's nodes, sorted, with how many nodes have each. */
+            nodeTags: components["schemas"]["NodeTagCount"][];
         };
         PlatformUpdate: {
             hostName: string;
@@ -2569,6 +2718,10 @@ export interface components {
             /** @description Install the utils service; left out keeps the current choice. */
             utils?: boolean;
             cbom?: components["schemas"]["CBOMRepository"];
+            /** @description The node tag of each chosen connector by name: the connector runs only on the nodes with the tag. A chosen connector left out or given an empty tag runs on any node. Left out, every chosen connector keeps its tag. Refused with 400 for a name that is not a chosen connector or a tag that is not valid. */
+            nodeTags?: {
+                [key: string]: string;
+            };
         };
         /** @enum {string} */
         CBOMStorage: "appliance" | "s3";
@@ -4046,7 +4199,69 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
-    postSystemReboot: {
+    postClusterNodeAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The node's host name, or the name of an etcd member or Kubernetes node that is no node of the cluster. */
+                name: string;
+                action: "drain" | "undrain" | "reboot" | "shutdown" | "remove" | "replace";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Confirmation"];
+            };
+        };
+        responses: {
+            /** @description The action is started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    putClusterNodeTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The node's host name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeTags"];
+            };
+        };
+        responses: {
+            /** @description The tags are saved; the manager applies them in the background. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    postClusterShutdown: {
         parameters: {
             query?: never;
             header?: never;
@@ -4056,6 +4271,33 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Confirmation"];
+            };
+        };
+        responses: {
+            /** @description The cluster shuts down. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    postSystemReboot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SystemPower"];
             };
         };
         responses: {
@@ -4069,6 +4311,8 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -4081,7 +4325,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Confirmation"];
+                "application/json": components["schemas"]["SystemPower"];
             };
         };
         responses: {
@@ -4095,6 +4339,8 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

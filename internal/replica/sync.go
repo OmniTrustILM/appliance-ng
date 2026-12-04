@@ -50,8 +50,9 @@ type Copier struct {
 	// Nodes returns the voting nodes; Self is the name of this manager's Kubernetes node, which is not copied to.
 	Nodes func(context.Context) ([]peer.Node, error)
 	Self  string
-	// Check fails unless this manager holds a fresh lease; it is asked right before every copy and removal.
-	Check func() error
+	// Fenced runs a copy or removal unless this manager no longer holds a fresh lease, counting it in flight while it
+	// runs.
+	Fenced func(write func() error) error
 	// Report records, by host name, whether each follower's copies are behind.
 	Report func(ctx context.Context, behind map[string]bool) error
 	Log    *slog.Logger
@@ -194,10 +195,7 @@ func (c *Copier) sync(ctx context.Context, addr string, local []peer.File, remov
 		if _, held := remote[path]; !held {
 			continue
 		}
-		if err := c.fence(); err != nil {
-			return late, err
-		}
-		if err := c.Peer.Remove(ctx, addr, path); err != nil {
+		if err := c.fenced(func() error { return c.Peer.Remove(ctx, addr, path) }); err != nil {
 			return late, fmt.Errorf("remove %s from the peer at %s: %w", path, addr, err)
 		}
 	}
@@ -330,14 +328,12 @@ func (c *Copier) copy(ctx context.Context, addr string, f peer.File, remote map[
 			"path", f.Path)
 	}
 	body := io.NewSectionReader(file, offset, f.Size-offset)
-	if err := c.fence(); err != nil {
-		return err
-	}
-	if offset > 0 {
-		err = c.Peer.Append(ctx, addr, f.Path, offset, body, f.Size-offset)
-	} else {
-		err = c.Peer.Replace(ctx, addr, f.Path, body, f.Size, keep)
-	}
+	err = c.fenced(func() error {
+		if offset > 0 {
+			return c.Peer.Append(ctx, addr, f.Path, offset, body, f.Size-offset)
+		}
+		return c.Peer.Replace(ctx, addr, f.Path, body, f.Size, keep)
+	})
 	if err != nil {
 		return fmt.Errorf("copy %s to the peer at %s: %w", f.Path, addr, err)
 	}
@@ -415,11 +411,17 @@ func (c *Copier) remote(ctx context.Context, addr string) (map[string]peer.File,
 	return byPath, nil
 }
 
-func (c *Copier) fence() error {
-	if err := c.Check(); err != nil {
+// fenced runs write within the leader's fence; a write the fence refuses fails with ErrFenced.
+func (c *Copier) fenced(write func() error) error {
+	ran := false
+	err := c.Fenced(func() error {
+		ran = true
+		return write()
+	})
+	if err != nil && !ran {
 		return errors.Join(ErrFenced, err)
 	}
-	return nil
+	return err
 }
 
 // followers returns the voting nodes other than this manager's.

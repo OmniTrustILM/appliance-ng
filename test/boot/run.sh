@@ -42,9 +42,26 @@
 # PostgreSQL primary to the VM that announces the console address, and after 30 s more powers that VM off with SIGKILL
 # for LOSS_SECONDS (default 150). The marker must be readable through the address meanwhile; the VM is then powered on
 # and the cluster must catch up. drive probe report judges the growth and the switchover against the planned-work bar
-# and the outage against the hard-loss bar, both in test/boot/drive/probe.go. Prints "PASS <seconds> address
-# <seconds> added <seconds> sized <seconds> caught up <seconds>". The probe log is in
-# out/boot/<arch>-<media>-cluster/probe/.
+# and the outage against the hard-loss bar, both in test/boot/drive/probe.go. drive then powers the same VM off again,
+# replaces it, boots a fresh VM from the qcow2 in its place and adds it under the same host name; the cluster must be
+# sized again with every quorum queue on three members, and the API server of every node must reach a pod on the
+# replacement. drive then reboots a voting node whose manager does not lead, drained first, and the cluster must settle
+# again. When the host has the memory for a fourth VM (FOURTH_VM_GIB, default 64 GiB), VM 4 boots the qcow2,
+# joins as a worker and is removed again; otherwise that step is skipped with a message. drive then backs the cluster
+# up to the SFTP and S3 servers and restores the backup in place; the marker must be readable through the address
+# again. Last, drive removes the voting node whose manager leads: the platform shrinks to one copy of each, the leader
+# hands the removal over, and the two voting nodes must settle with every quorum queue on the one broker member and
+# the marker readable through the address; when that remove fails, the managers' logs since it started, every pod and
+# the status of the database, the broker and the Appliance are kept in out/boot/<arch>-<media>-cluster/diag/. Shutting
+# the whole cluster down is not tested. Prints "PASS <seconds>
+# address <seconds> added <seconds> sized <seconds> caught up <seconds> replaced <seconds> rejoined <seconds> voting
+# rebooted <seconds> worker <seconds|skipped> restored <seconds> shrunk <seconds>". The probe log is in
+# out/boot/<arch>-<media>-cluster/probe/. The segment's gateway forwards SEGMENT_NET.2 to the host's SFTP and S3 ports,
+# as HOST_ALIAS does for one VM. With CLUSTER_KEEP=1 the run stops once the cluster is sized for three voting nodes,
+# prints "KEPT <seconds>" and leaves the VMs, the segment and, readable by the owner only, the kit, its passphrase, the
+# administrator's password and TOTP seed, the ILM administrator's credential and the SFTP and S3 secrets in
+# out/boot/<arch>-<media>-cluster/vm1/ for driving it by hand; stop the VMs and the segment with vm.sh and delete these
+# files when done.
 # Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
 # <seconds> updated <seconds> rolled back <seconds>", with SYSTEM_UPDATE=1 "PASS <seconds> system updated <seconds>
 # rebooted <seconds>") or "FAIL <reason>"; exits 0 or 1. The VMs are always stopped.
@@ -112,8 +129,12 @@ SHARED_ADDRESS=$SEGMENT_NET.100
 CONSOLE_ADDRESS=$SEGMENT_NET.101
 SHARED_CONSOLE_URL=https://127.0.0.1:$((18443 + PORT_OFFSET))
 SHARED_UI_PORT=$((10443 + PORT_OFFSET))
-NODE_HOSTS=("" "$UI_HOST" ilm2.appliance.internal ilm3.appliance.internal)
+NODE_HOSTS=("" "$UI_HOST" ilm2.appliance.internal ilm3.appliance.internal ilm4.appliance.internal)
 LOSS_SECONDS="${LOSS_SECONDS:-150}"
+CLUSTER_KEEP="${CLUSTER_KEEP:-0}"
+# The host memory, in GiB, the cluster test needs to run VM 4 beside the other three.
+FOURTH_VM_GIB="${FOURTH_VM_GIB:-64}"
+if [[ "$CLUSTER" == 1 ]]; then HOST_ALIAS=$SEGMENT_NET.2; fi
 # Seconds of probing before the loss.
 BASELINE_SECONDS=30
 
@@ -121,8 +142,9 @@ usage() { sed -n '4p' "$0" >&2; exit 2; }
 [[ $# -eq 2 ]] || usage
 media="$1" arch="$2"
 case "$media" in iso) mode=iso ;; qcow2) mode=disk ;; *) usage ;; esac
-# With CLUSTER=1 VM 1 boots the medium, VM 2 the qcow2 and VM 3 the ISO with a blank disk.
-vm_modes=("" "$mode" disk iso)
+# With CLUSTER=1 VM 1 boots the medium, VM 2 the qcow2 and VM 3 the ISO with a blank disk; a replacement and VM 4 boot
+# the qcow2.
+vm_modes=("" "$mode" disk iso disk)
 bundle_file="${BUNDLE_FILE:-$REPO/out/$arch/platform-test.tar}"
 bundle_image=""
 platform_bundle="${PLATFORM_BUNDLE_FILE:-$REPO/out/$arch/platform-update.tar}"
@@ -137,8 +159,13 @@ if [[ "$CLUSTER" == 1 ]]; then first_dir="$cluster_dir/vm1"; fi
 restore_dir="$REPO/out/boot/$arch-$media-restore"
 segment_dir="$cluster_dir/segment"
 probe_dir="$cluster_dir/probe"
-node_codes=() probe_pid=""
+# A failed remove of the leader's node keeps the cluster's state here.
+diag_dir="$cluster_dir/diag"
+node_codes=() probe_pid="" unfreeze_pid=""
 address_set="" added="" sized="" caught_up="" probe_verdict=""
+replaced="" rejoined="" voting_rebooted="" worker="" restored_in_place="" shrunk=""
+# first_node is the host name of the cluster's first node, which a backup names; a replaced node goes last.
+first_node="$UI_HOST"
 # dir, host and admin are those of the VM under test: the first one, then with RESTORE=1 the second one.
 dir="$first_dir" host="$UI_HOST" admin="$ADMIN" setup_mode=new
 drive="$dir/drive"
@@ -277,7 +304,7 @@ capture_setup_certificate() {
   fail "could not read the certificate of the first-boot service"
 }
 
-drive_wizard() { # drive_wizard <part1|part2|check|kit|backup|access|restore|bundle-load|credential|update|rollback|system-update|reboot> [<SFTP host key fingerprint>]
+drive_wizard() { # drive_wizard <part1|part2|check|kit|backup|access|restore|restore-in-place|bundle-load|credential|update|rollback|system-update|reboot> [<SFTP host key fingerprint>]
   local part="$1" cmd="$1"
   local fingerprint="${2:-}"
   local args=(--url "$CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file"
@@ -294,11 +321,14 @@ drive_wizard() { # drive_wizard <part1|part2|check|kit|backup|access|restore|bun
     kit) args+=(--out "$kit_file" --passphrase-file "$kit_passphrase_file" --kube-addr "$KUBE_API" --apid "$APID") ;;
     backup) args+=(--kit "$kit_file" --passphrase-file "$kit_passphrase_file" --dir "$targets_dir"
       --guest-host "$HOST_ALIAS" --sftp-fingerprint "$fingerprint" --sftp-password-file "$sftp_password_file"
-      --s3-secret-file "$s3_secret_file" --sftp "$SFTP_ADDR" --s3 "$S3_ADDR" --kube-addr "$KUBE_API" --apid "$APID") ;;
+      --s3-secret-file "$s3_secret_file" --sftp "$SFTP_ADDR" --s3 "$S3_ADDR" --kube-addr "$KUBE_API" --apid "$APID"
+      --first-node "$first_node") ;;
     access) args+=(--kube-addr "$KUBE_API" --apid "$APID") ;;
     restore) args+=(--backup "$backup_file" --kit "$kit_file" --passphrase-file "$kit_passphrase_file"
       --ilm-host "$RESTORE_HOST" --out "$restored_kit_file" --kube-addr "$KUBE_API" --apid "$APID"
       --ca-file "$setup_cert") ;;
+    restore-in-place) cmd=restore args+=(--in-place --backup "$backup_file" --kit "$kit_file"
+      --passphrase-file "$kit_passphrase_file") ;;
     bundle-load) args+=(--file "$bundle_file" --image "$bundle_image" --kit "$kit_file"
       --passphrase-file "$kit_passphrase_file" --kube-addr "$KUBE_API" --apid "$APID") ;;
     update) args+=(--file "$platform_bundle") ;;
@@ -429,7 +459,7 @@ until_ready() {
 
 start_vm() { # start_vm: starts the VM under test with a preset of the setup code
   if [[ "$CLUSTER" == 1 ]]; then
-    "$VM" segment start "$arch" "$segment_dir" || fail "the segment did not start"
+    HOST_ALIAS="$SEGMENT_NET.2" "$VM" segment start "$arch" "$segment_dir" || fail "the segment did not start"
     SEGMENT=1 SMBIOS_OEM="$PRESET_KEY$code_hash" "$VM" start "$mode" "$arch" "$dir" || fail "VM 1 did not start"
     return
   fi
@@ -542,19 +572,58 @@ probe() {
     --ui-addr "127.0.0.1:$SHARED_UI_PORT" "$@"
 }
 
-# cluster_test grows VM 1 to three voting nodes, loses the VM that holds the console address and brings it back.
+# start_node <n>: draws a setup code for VM n, keeps it in vm<n>.code and starts VM n with its preset.
+start_node() {
+  local n="$1" code
+  code="$(random "$CODE_ALPHABET" 32)" || fail "could not draw the setup code of VM $n"
+  node_codes+=("$code")
+  (umask 077 && printf '%s' "$code" >"$cluster_dir/vm$n.code") || fail "could not write VM $n's code"
+  SEGMENT=$n SMBIOS_OEM="$PRESET_KEY$(sha256 "$code")" "$VM" start "${vm_modes[n]}" "$arch" "$cluster_dir/vm$n" ||
+    fail "VM $n did not start"
+}
+
+# add_node <n>: appends the flags of drive cluster add for VM n to the array add.
+add_node() {
+  local n="$1"
+  add+=(--node "$SEGMENT_NET.1$n" --code-file "$cluster_dir/vm$n.code" --join-host "${NODE_HOSTS[n]}")
+}
+
+# unfreeze <n>: power-cycles VM n once if its ISO install froze after the kexec, as it does under HVF at times: the
+# new kernel brings up a single CPU and the serial log stays quiet for 180 s.
+unfreeze() {
+  local n="$1" serial="$cluster_dir/vm$1/serial.log" quiet
+  while sleep 10; do
+    grep -qas "Brought up 1 node, 1 CPU" "$serial" || continue
+    quiet=$(($(date +%s) - $(stat -c %Y "$serial" 2>/dev/null || stat -f %m "$serial")))
+    [[ "$quiet" -ge 180 ]] || continue
+    log "VM $n froze after the kexec of its install (serial quiet ${quiet}s); power-cycling it"
+    kill -KILL "$(cat "$cluster_dir/vm$n/qemu.pid")" 2>/dev/null || true
+    sleep 2
+    SEGMENT=$n SMBIOS_OEM="$PRESET_KEY$(sha256 "$(cat "$cluster_dir/vm$n.code")")" \
+      "$VM" start "${vm_modes[n]}" "$arch" "$cluster_dir/vm$n" >&2 || log "VM $n did not start again"
+    return
+  done
+}
+
+# kube_api <n>: prints the address the API server of VM n is forwarded to.
+kube_api() { echo "127.0.0.1:$((16443 + PORT_OFFSET + 10 * $1))"; }
+
+# shared_marker: checks that the marker is readable through the shared address.
+shared_marker() {
+  "$drive" ilm-marker --present --url "$SHARED_CONSOLE_URL" --host-name "$host" --credential "$p12_file" \
+    --credential-password-file "$p12_password_file" --ui-url "https://$host:$SHARED_UI_PORT" \
+    --ui-addr "127.0.0.1:$SHARED_UI_PORT" >&2 || fail "the marker is not readable through the shared address"
+}
+
+# cluster_test grows VM 1 to three voting nodes, loses the VM that holds the console address and brings it back, then
+# replaces it, adds and removes a worker, and backs the cluster up and restores it in place.
 cluster_test() {
   local n start kit_args=(--kit "$kit_file" --passphrase-file "$kit_passphrase_file" --kube-addr "$KUBE_API")
-  local add_args=() lost holder_file="$cluster_dir/holder" event mark _
+  local add=() lost holder_file="$cluster_dir/holder" event mark _
   for n in 2 3; do
-    node_codes[n]="$(random "$CODE_ALPHABET" 32)" || fail "could not draw the setup code of VM $n"
-    (umask 077 && printf '%s' "${node_codes[n]}" >"$cluster_dir/vm$n.code") || fail "could not write VM $n's code"
     serials+=("$cluster_dir/vm$n/serial.log")
-    add_args+=(--node "$SEGMENT_NET.1$n" --code-file "$cluster_dir/vm$n.code" --join-host "${NODE_HOSTS[n]}")
-  done
-  for n in 2 3; do
-    SEGMENT=$n SMBIOS_OEM="$PRESET_KEY$(sha256 "${node_codes[n]}")" "$VM" start "${vm_modes[n]}" "$arch" \
-      "$cluster_dir/vm$n" || fail "VM $n did not start"
+    start_node "$n"
+    add_node "$n"
   done
   until_setup 2
   until_setup 3
@@ -572,13 +641,18 @@ cluster_test() {
   done
   [[ -s "$probe_dir/probe.log" ]] || fail "drive probe logs nothing"
   start=$SECONDS
-  drive_cluster add "$CONSOLE_URL" "${add_args[@]}"
+  unfreeze 3 &
+  unfreeze_pid=$!
+  drive_cluster add "$CONSOLE_URL" "${add[@]}"
+  kill "$unfreeze_pid" 2>/dev/null || true
+  unfreeze_pid=""
   added=$((SECONDS - start))
   log "VM 2 and VM 3 added in ${added}s"
   start=$SECONDS
   drive_cluster wait "$CONSOLE_URL" --nodes 3 "${kit_args[@]}"
   sized=$((SECONDS - start))
   log "cluster sized for three voting nodes in ${sized}s"
+  if [[ "$CLUSTER_KEEP" == 1 ]]; then keep_cluster; fi
   drive_cluster primary "$CONSOLE_URL" --out "$holder_file" "${kit_args[@]}"
   mark=$(date +%s)
   for n in 1 2 3; do
@@ -590,9 +664,7 @@ cluster_test() {
   kill -KILL "$(cat "$cluster_dir/vm$lost/qemu.pid")" || fail "could not power VM $lost off"
   log "VM $lost (${NODE_HOSTS[lost]}) powered off at $event; $(sed -n 2p "$holder_file")"
   sleep "$LOSS_SECONDS"
-  "$drive" ilm-marker --present --url "$SHARED_CONSOLE_URL" --host-name "$host" --credential "$p12_file" \
-    --credential-password-file "$p12_password_file" --ui-url "https://$host:$SHARED_UI_PORT" \
-    --ui-addr "127.0.0.1:$SHARED_UI_PORT" >&2 || fail "the marker is not readable through the shared address"
+  shared_marker
   start=$SECONDS
   SEGMENT=$lost "$VM" start "${vm_modes[lost]}" "$arch" "$cluster_dir/vm$lost" || fail "VM $lost did not start again"
   log "VM $lost powered on"
@@ -602,9 +674,192 @@ cluster_test() {
   probe stop >&2 || fail "drive probe did not stop"
   probe_pid=""
   probe report --event "$event" --baseline-from "$mark" >&2 || probe_verdict="drive probe report: outside the bars"
+  replace_test "$lost"
+  voting_reboot_test
+  worker_test
+  cluster_restore_test
+  shrink_test
 }
 
-# stop_cluster stops the probe, VM 2, VM 3 and the segment.
+# replace_test <n> powers VM n off again, replaces it with a fresh VM under the same host name and address and waits
+# until the cluster is sized again; the API server of every node must then reach a pod on the replacement.
+replace_test() {
+  local n="$1" s survivor="" start vias=() add=()
+  for s in 1 2 3; do
+    if [[ "$s" != "$n" ]]; then survivor=$s; fi
+    vias+=(--via "$(kube_api "$s")")
+  done
+  # The kit's kubeconfig names VM 1's address, which only VM 1's API server certificate holds; every one holds the
+  # shared address.
+  local kit_args=(--kit "$kit_file" --passphrase-file "$kit_passphrase_file" --kube-addr "$(kube_api "$survivor")"
+    --kube-server-name "$SHARED_ADDRESS")
+  start=$SECONDS
+  kill -KILL "$(cat "$cluster_dir/vm$n/qemu.pid")" || fail "could not power VM $n off"
+  log "VM $n (${NODE_HOSTS[n]}) powered off to be replaced"
+  drive_cluster replace "$SHARED_CONSOLE_URL" --name "${NODE_HOSTS[n]}"
+  replaced=$((SECONDS - start))
+  log "VM $n replaced in ${replaced}s"
+  if [[ "${NODE_HOSTS[n]}" == "$first_node" ]]; then first_node=${NODE_HOSTS[n % 3 + 1]}; fi
+  # A fresh disk and firmware variables; the old serial log stays in the leak check.
+  rm -f "$cluster_dir/vm$n/disk.qcow2" "$cluster_dir/vm$n/vars.fd"
+  mv "$cluster_dir/vm$n/serial.log" "$cluster_dir/vm$n/serial-replaced.log" || fail "could not keep VM $n's serial log"
+  serials+=("$cluster_dir/vm$n/serial-replaced.log")
+  start=$SECONDS
+  vm_modes[n]=disk
+  start_node "$n"
+  until_setup "$n"
+  add_node "$n"
+  drive_cluster add "$SHARED_CONSOLE_URL" "${add[@]}"
+  drive_cluster wait "$SHARED_CONSOLE_URL" --nodes 3 "${kit_args[@]}"
+  rejoined=$((SECONDS - start))
+  log "the replacement of VM $n joined and the cluster is sized again in ${rejoined}s"
+  drive_cluster proxy "$SHARED_CONSOLE_URL" --name "${NODE_HOSTS[n]}" "${vias[@]}" "${kit_args[@]}"
+}
+
+# find_leader: waits until the three voting nodes are settled, the kit's API server reached through VM 1's, and sets
+# leader to the number of the VM whose manager leads.
+find_leader() {
+  local n leader_file="$cluster_dir/leader" leader_host
+  drive_cluster wait "$SHARED_CONSOLE_URL" --nodes 3 --kit "$kit_file" --passphrase-file "$kit_passphrase_file" \
+    --kube-addr "$KUBE_API" --kube-server-name "$SHARED_ADDRESS" --out "$leader_file"
+  leader_host="$(cat "$leader_file")" || fail "drive cluster wait wrote no leader"
+  leader=""
+  for n in 1 2 3; do
+    if [[ "${NODE_HOSTS[n]}" == "$leader_host" ]]; then leader=$n; fi
+  done
+  [[ -n "$leader" ]] || fail "the leader ${leader_host:-(none)} is none of the VMs"
+}
+
+# voting_reboot_test reboots a voting node whose manager does not lead, drained first, and waits until the cluster is
+# settled again.
+voting_reboot_test() {
+  local leader target start
+  find_leader
+  target=$((leader % 3 + 1))
+  start=$SECONDS
+  drive_cluster reboot "$SHARED_CONSOLE_URL" --name "${NODE_HOSTS[target]}"
+  drive_cluster wait "$SHARED_CONSOLE_URL" --nodes 3 --kit "$kit_file" --passphrase-file "$kit_passphrase_file" \
+    --kube-addr "$(kube_api "$leader")" --kube-server-name "$SHARED_ADDRESS"
+  voting_rebooted=$((SECONDS - start))
+  log "VM $target (${NODE_HOSTS[target]}) rebooted and the cluster settled again in ${voting_rebooted}s"
+}
+
+# shrink_test removes the voting node whose manager leads, so that three voting nodes go down to two: the platform
+# shrinks to one copy of each, and the leader hands the removal over to another manager, which ends it. The cluster
+# must then settle at that sizing, every quorum queue on the one broker member, and the marker be readable through
+# the shared address.
+shrink_test() {
+  local leader survivor start since
+  find_leader
+  survivor=$((leader % 3 + 1))
+  start=$SECONDS
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "$drive" cluster remove --url "$SHARED_CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file" \
+    --host-name "$host" --name "${NODE_HOSTS[leader]}" >&2 || {
+    capture_cluster "$(kube_api "$survivor")" "$since"
+    fail "drive cluster remove failed"
+  }
+  drive_cluster wait "$SHARED_CONSOLE_URL" --nodes 2 --kit "$kit_file" --passphrase-file "$kit_passphrase_file" \
+    --kube-addr "$(kube_api "$survivor")" --kube-server-name "$SHARED_ADDRESS"
+  shared_marker
+  shrunk=$((SECONDS - start))
+  log "VM $leader (${NODE_HOSTS[leader]}), the leader's node, removed and two voting nodes settled in ${shrunk}s"
+}
+
+# capture_cluster <API server address> <RFC 3339 time>: saves, into diag_dir, the managers' logs since that time, of
+# their current and previous runs, without PodSecurity warnings, every pod, the status of the CloudNativePG Cluster,
+# the RabbitmqCluster and the Appliance, and the manager lease, through the API server at that address with the kit's
+# kubeconfig, which is deleted again. The files join the leak check.
+capture_cluster() {
+  local addr="$1" since="$2" kubeconfig="$cluster_dir/diag.kubeconfig" pod
+  local k=(kubectl --kubeconfig "$kubeconfig" --server "https://$addr" --tls-server-name "$SHARED_ADDRESS"
+    --request-timeout 30s)
+  mkdir -p "$diag_dir"
+  log "capturing the cluster's state into $diag_dir"
+  "$drive" kubeconfig --kit "$kit_file" --passphrase-file "$kit_passphrase_file" --out "$kubeconfig" >/dev/null ||
+    { log "could not write the kit's kubeconfig"; return 0; }
+  "${k[@]}" get pods -A -o wide >"$diag_dir/pods.txt" 2>&1 || true
+  "${k[@]}" get clusters.postgresql.cnpg.io -A -o json 2>&1 |
+    jq '.items[] | {name: .metadata.name, instances: .spec.instances, status}' >"$diag_dir/cnpg.json" 2>&1 || true
+  "${k[@]}" get rabbitmqclusters.rabbitmq.com -A -o json 2>&1 |
+    jq '.items[] | {name: .metadata.name, replicas: .spec.replicas, status}' >"$diag_dir/rabbitmq.json" 2>&1 || true
+  "${k[@]}" get appliances.appliance.otilm.com -o json 2>&1 |
+    jq '.items[] | {name: .metadata.name, status}' >"$diag_dir/appliance.json" 2>&1 || true
+  "${k[@]}" -n appliance-system get leases -o wide >"$diag_dir/leases.txt" 2>&1 || true
+  for pod in $("${k[@]}" -n appliance-system get pods -l app.kubernetes.io/name=appliance-manager -o name 2>/dev/null); do
+    "${k[@]}" -n appliance-system logs "$pod" --since-time "$since" 2>&1 | grep -v PodSecurity \
+      >"$diag_dir/${pod#pod/}.log" || true
+    # A manager that gave up the lead restarted; its run before that holds the steps it ran.
+    "${k[@]}" -n appliance-system logs "$pod" --previous --since-time "$since" 2>&1 | grep -v PodSecurity \
+      >"$diag_dir/${pod#pod/}.previous.log" || true
+  done
+  rm -f "$kubeconfig"
+  serials+=("$diag_dir"/*)
+}
+
+# fits_fourth_vm: true when the host has FOURTH_VM_GIB of memory or more.
+fits_fourth_vm() {
+  local bytes kib
+  if [[ "$(uname -s)" == Darwin ]]; then
+    bytes="$(sysctl -n hw.memsize)"
+  else
+    # awk prints the KiB only: an older mawk prints a product above 2^31 in exponent form.
+    kib="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
+    bytes=$((${kib:-0} * 1024))
+  fi
+  [[ "${bytes:-0}" -ge $((FOURTH_VM_GIB << 30)) ]]
+}
+
+# worker_test adds VM 4, which joins as a worker beside three voting nodes, and removes it again.
+worker_test() {
+  local start add=() kit_args=(--kit "$kit_file" --passphrase-file "$kit_passphrase_file" --kube-addr "$KUBE_API"
+    --kube-server-name "$SHARED_ADDRESS")
+  if ! fits_fourth_vm; then
+    worker=skipped
+    log "skipped adding and removing a worker: the host has less than ${FOURTH_VM_GIB} GiB of memory for a fourth VM"
+    return
+  fi
+  start=$SECONDS
+  serials+=("$cluster_dir/vm4/serial.log")
+  start_node 4
+  until_setup 4
+  add_node 4
+  drive_cluster add "$SHARED_CONSOLE_URL" "${add[@]}"
+  drive_cluster wait "$SHARED_CONSOLE_URL" --nodes 4 "${kit_args[@]}"
+  log "VM 4 joined as a worker after $((SECONDS - start))s"
+  drive_cluster remove "$SHARED_CONSOLE_URL" --name "${NODE_HOSTS[4]}"
+  drive_cluster wait "$SHARED_CONSOLE_URL" --nodes 3 "${kit_args[@]}"
+  worker=$((SECONDS - start))
+  log "VM 4 added and removed in ${worker}s"
+}
+
+# cluster_restore_test backs the cluster up to the SFTP and S3 servers on the host and restores the backup in place.
+cluster_restore_test() {
+  local start=$SECONDS backups
+  serve_targets
+  drive_wizard backup "$targets_fingerprint"
+  backups=("$targets_dir"/sftp/*.ilmbackup)
+  [[ ${#backups[@]} -eq 1 && -f "${backups[0]}" ]] || fail "the SFTP target holds no single backup to restore"
+  backup_file="${backups[0]}"
+  drive_wizard restore-in-place
+  shared_marker
+  restored_in_place=$((SECONDS - start))
+  log "backed up and restored in place in ${restored_in_place}s"
+}
+
+# keep_cluster stops the probe and exits, leaving the cluster running and the files to drive it in VM 1's directory.
+keep_cluster() {
+  probe stop >&2 || fail "drive probe did not stop"
+  probe_pid=""
+  (umask 077 && printf '%s' "$password" >"$dir/password") || fail "could not write the password"
+  trap - EXIT
+  rm -f "$cluster_dir"/vm?.code
+  log "cluster kept running; files to drive it are in $dir"
+  echo "KEPT $ready"
+  exit 0
+}
+
+# stop_cluster stops the probe, VM 2 to VM 4 and the segment.
 stop_cluster() {
   # probe_pid is the subshell's; drive itself is stopped through its pid file.
   if [[ -n "$probe_pid" ]]; then
@@ -613,6 +868,7 @@ stop_cluster() {
   fi
   "$VM" stop "$cluster_dir/vm2"
   "$VM" stop "$cluster_dir/vm3"
+  "$VM" stop "$cluster_dir/vm4"
   "$VM" segment stop "$segment_dir"
 }
 
@@ -642,7 +898,7 @@ for d in "$first_dir" "$restore_dir"; do
   rm -rf "$d"
 done
 if [[ "$CLUSTER" == 1 ]]; then
-  for d in "$cluster_dir/vm2" "$cluster_dir/vm3"; do "$VM" stop "$d" >/dev/null 2>&1 || true; done
+  for d in "$cluster_dir/vm2" "$cluster_dir/vm3" "$cluster_dir/vm4"; do "$VM" stop "$d" >/dev/null 2>&1 || true; done
   "$VM" segment stop "$segment_dir" >/dev/null 2>&1 || true
   rm -rf "$cluster_dir"
 fi
@@ -668,9 +924,13 @@ fi
 trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret_file" "$p12_file" \
     "$p12_password_file" "$restored_kit_file" "$client_secret_file"
   if [[ -n "$targets_pid" ]]; then kill "$targets_pid" 2>/dev/null || true; fi
+  if [[ -n "$unfreeze_pid" ]]; then kill "$unfreeze_pid" 2>/dev/null || true; fi
   "$VM" stop "$first_dir"
   if [[ "$RESTORE" == 1 ]]; then "$VM" stop "$restore_dir"; fi
-  if [[ "$CLUSTER" == 1 ]]; then stop_cluster; rm -f "$cluster_dir"/vm?.code; fi' EXIT
+  if [[ "$CLUSTER" == 1 ]]; then
+    stop_cluster
+    rm -f "$cluster_dir"/vm?.code "$cluster_dir"/vm?/totp.seed "$cluster_dir/diag.kubeconfig"
+  fi' EXIT
 (umask 077 && printf '%s' "$kit_passphrase" >"$kit_passphrase_file" &&
   printf '%s' "$sftp_password" >"$sftp_password_file" && printf '%s' "$s3_secret" >"$s3_secret_file" &&
   printf '%s' "$p12_password" >"$p12_password_file") ||
@@ -721,7 +981,8 @@ elif [[ "$PLATFORM_UPDATE" == 1 ]]; then
 elif [[ "$SYSTEM_UPDATE" == 1 ]]; then
   echo "PASS $first_ready system updated $system_updated rebooted $rebooted"
 elif [[ "$CLUSTER" == 1 ]]; then
-  echo "PASS $first_ready address $address_set added $added sized $sized caught up $caught_up"
+  echo "PASS $first_ready address $address_set added $added sized $sized caught up $caught_up replaced $replaced" \
+    "rejoined $rejoined voting rebooted $voting_rebooted worker $worker restored $restored_in_place shrunk $shrunk"
 else
   echo "PASS $first_ready"
 fi

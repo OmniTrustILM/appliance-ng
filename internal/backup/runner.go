@@ -549,6 +549,7 @@ func (r *Runner) execute(ctx context.Context, a *v1alpha1.Appliance, recipient a
 	r.finish(ctx, func(st *v1alpha1.ApplianceStatus) {
 		b := backupStatus(st)
 		b.Last = &rec
+		addHostName(b, a.Spec.HostName())
 		r.refreshLocal(st)
 		for _, res := range results {
 			setTargetStatus(b, res)
@@ -868,6 +869,26 @@ func (r *Runner) addCBOM(ctx context.Context, aw *Writer, p *v1alpha1.PlatformSp
 	return nil
 }
 
+// addHostName records host among the host names b's backups are named after.
+func addHostName(b *v1alpha1.BackupStatus, host string) {
+	if !slices.Contains(b.HostNames, host) {
+		b.HostNames = append(b.HostNames, host)
+	}
+}
+
+// backupHostNames are the host names a's backups are named after: the first node's, and those of earlier first nodes
+// that left the cluster.
+func backupHostNames(a *v1alpha1.Appliance) []string {
+	var names []string
+	if a.Status.Backup != nil {
+		names = slices.Clone(a.Status.Backup.HostNames)
+	}
+	if host := a.Spec.HostName(); !slices.Contains(names, host) {
+		names = append(names, host)
+	}
+	return names
+}
+
 // copyToTargets copies the backup to each named target of the Appliance and prunes the target. Names the Appliance
 // no longer has are skipped.
 func (r *Runner) copyToTargets(ctx context.Context, a *v1alpha1.Appliance, rec v1alpha1.BackupRecord, names []string) []v1alpha1.TargetStatus {
@@ -884,7 +905,7 @@ func (r *Runner) copyToTargets(ctx context.Context, a *v1alpha1.Appliance, rec v
 		}
 		attempt := metav1.NewTime(r.now().UTC().Truncate(time.Second))
 		res := v1alpha1.TargetStatus{Name: name, LastAttempt: &attempt}
-		if err := r.copyTo(ctx, a.Spec.Backup.Targets[i], deps, a.Spec.HostName(), rec); err != nil {
+		if err := r.copyTo(ctx, a.Spec.Backup.Targets[i], deps, backupHostNames(a), rec); err != nil {
 			res.LastError = target.Reason(err)
 			r.deps.Log.Warn("backup copy failed", "target", name, "failure", res.LastError)
 		} else {
@@ -919,10 +940,10 @@ func (r *Runner) openTarget(ctx context.Context, spec v1alpha1.BackupTarget, dep
 
 // copyTo copies the backup to the target spec and prunes it, within copyTimeout of its size; a target that runs
 // out of time fails with context.DeadlineExceeded, whatever its driver reports.
-func (r *Runner) copyTo(ctx context.Context, spec v1alpha1.BackupTarget, deps target.Deps, hostName string, rec v1alpha1.BackupRecord) error {
+func (r *Runner) copyTo(ctx context.Context, spec v1alpha1.BackupTarget, deps target.Deps, hostNames []string, rec v1alpha1.BackupRecord) error {
 	ctx, cancel := context.WithTimeout(ctx, copyTimeout(rec.SizeBytes))
 	defer cancel()
-	err := r.copyAndPrune(ctx, spec, deps, hostName, rec)
+	err := r.copyAndPrune(ctx, spec, deps, hostNames, rec)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return ctx.Err()
 	}
@@ -935,7 +956,7 @@ func copyTimeout(size int64) time.Duration {
 	return max(minCopyTimeout, time.Duration(size/copyRate)*time.Second)
 }
 
-func (r *Runner) copyAndPrune(ctx context.Context, spec v1alpha1.BackupTarget, deps target.Deps, hostName string, rec v1alpha1.BackupRecord) error {
+func (r *Runner) copyAndPrune(ctx context.Context, spec v1alpha1.BackupTarget, deps target.Deps, hostNames []string, rec v1alpha1.BackupRecord) error {
 	t, err := r.openTarget(ctx, spec, deps)
 	if err != nil {
 		return err
@@ -948,7 +969,7 @@ func (r *Runner) copyAndPrune(ctx context.Context, spec v1alpha1.BackupTarget, d
 	if err := t.Put(ctx, rec.Name, f, rec.SizeBytes); err != nil {
 		return err
 	}
-	return prune(ctx, t, int(spec.Retention), hostName, rec.Name)
+	return prune(ctx, t, int(spec.Retention), hostNames, rec.Name)
 }
 
 // credentials are the keys of the target's Secret and, for an S3 CA reference, the referenced bundle under CAKey.
@@ -995,15 +1016,15 @@ func (r *Runner) systemSecret(ctx context.Context, name string) (*corev1.Secret,
 	return s, nil
 }
 
-// prune deletes all but the newest keep backups of the appliance hostName on t, never the backup written; the
-// backups of other appliances that share the location stay.
-func prune(ctx context.Context, t target.Target, keep int, hostName, written string) error {
+// prune deletes all but the newest keep backups the appliance named after any of hostNames on t, never the backup
+// written; the backups of other appliances that share the location stay.
+func prune(ctx context.Context, t target.Target, keep int, hostNames []string, written string) error {
 	objects, err := t.List(ctx)
 	if err != nil {
 		return err
 	}
 	objects = slices.DeleteFunc(objects, func(o target.Object) bool {
-		return o.Name == written || !ownBackup(o.Name, hostName)
+		return o.Name == written || !slices.ContainsFunc(hostNames, func(h string) bool { return ownBackup(o.Name, h) })
 	})
 	slices.SortFunc(objects, func(x, y target.Object) int {
 		return newestFirst(

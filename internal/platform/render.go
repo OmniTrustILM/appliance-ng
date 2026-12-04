@@ -176,19 +176,22 @@ func Render(a *v1alpha1.Appliance, m *release.Manifest, secrets SecretNames, nod
 	if err != nil {
 		return nil, nil, err
 	}
-	var components []string
+	var components []v1alpha1.ComponentSpec
 	if ps := a.Spec.Platform; ps != nil {
-		components = ps.ComponentNames()
+		components = ps.Components
 	}
 	connectors := make([]otilm.Connector, 0, len(components))
-	for _, name := range components {
-		i := slices.IndexFunc(m.Connectors, func(c release.Connector) bool { return c.Name == name })
+	for _, component := range components {
+		i := slices.IndexFunc(m.Connectors, func(c release.Connector) bool { return c.Name == component.Name })
 		if i < 0 {
-			return nil, nil, fmt.Errorf("component %s is not in the connector catalogue", name)
+			return nil, nil, fmt.Errorf("component %s is not in the connector catalogue", component.Name)
 		}
 		c, err := renderConnector(m.Connectors[i], db, proxy, a.Spec.Mail, secrets)
 		if err != nil {
 			return nil, nil, err
+		}
+		if component.NodeTag != "" {
+			c.Spec.NodeSelector = map[string]string{v1alpha1.TagLabel(component.NodeTag): "true"}
 		}
 		connectors = append(connectors, c)
 	}

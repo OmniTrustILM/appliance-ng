@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	coordinationv1client "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
@@ -33,6 +35,9 @@ const (
 // ErrNotLeader refuses a write of a manager that does not hold a fresh lease.
 var ErrNotLeader = errors.New("this manager does not lead")
 
+// errYield refuses to take or keep the lead while this manager's node is in maintenance and another can lead.
+var errYield = errors.New("this manager's node is in maintenance and another manager can lead")
+
 // Lease is the manager's leader election lock. It records when this manager last renewed the Lease, so that every
 // leader-only write can check that it still leads: a manager that was paused or cut off resumes believing it leads
 // until its renew loop gives up, while another manager may already have taken over.
@@ -50,6 +55,50 @@ type Lease struct {
 	lost bool
 	// commit is held while a copy received from the leader is committed, and while this manager takes the lead.
 	commit sync.Mutex
+	// yield reports whether this manager gives up the lead; nil never does.
+	yield func(context.Context) bool
+	// inFlight counts the fenced writes that passed Check and have not returned; a manager that steps down waits for
+	// them, for at most drainWait, before it releases the Lease.
+	inFlight  atomic.Int64
+	drainWait time.Duration
+}
+
+// enter admits a fenced write: it counts it in flight before Check, so that a step-down that clears the lead either
+// refuses it or waits for it. The returned function ends it.
+func (l *Lease) enter() (func(), error) {
+	l.inFlight.Add(1)
+	if err := l.Check(); err != nil {
+		l.inFlight.Add(-1)
+		return nil, err
+	}
+	return func() { l.inFlight.Add(-1) }, nil
+}
+
+// Fenced runs write unless Check fails, and counts it in flight while it runs, so that a step-down either refuses it
+// or waits for it. It fences the writes that leave the process by another route than the fenced Kubernetes
+// configuration or Talos API: an exec into a pod, a copy to a peer, the audit file.
+func (l *Lease) Fenced(write func() error) error {
+	done, err := l.enter()
+	if err != nil {
+		return err
+	}
+	defer done()
+	return write()
+}
+
+// awaitWrites waits until no fenced write is in flight, for at most drainWait: within the margin between the renew
+// deadline and the lease, before another manager could take the Lease had it not been released.
+func (l *Lease) awaitWrites(ctx context.Context) {
+	deadline := time.Now().Add(l.drainWait)
+	for l.inFlight.Load() > 0 && time.Now().Before(deadline) && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// YieldWhen makes this manager neither take nor keep the lead while yield reports true. It is set before the
+// manager starts.
+func (l *Lease) YieldWhen(yield func(context.Context) bool) {
+	l.yield = yield
 }
 
 // NewLease returns the Lease of the manager on the node node, written with cfg. onLost is called once when the
@@ -78,7 +127,7 @@ func NewLease(cfg *rest.Config, node string, onLost func()) (*Lease, error) {
 }
 
 func newLease(lock resourcelock.Interface, now func() time.Time, onLost func()) *Lease {
-	return &Lease{Interface: lock, now: now, onLost: onLost}
+	return &Lease{Interface: lock, now: now, onLost: onLost, drainWait: LeaseDuration - RenewDeadline}
 }
 
 // ElectionOptions returns o with the leader election on lease: the manager runs its leader-only runnables, every
@@ -108,6 +157,9 @@ func (l *Lease) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []
 
 // Create takes the Lease when it does not exist yet.
 func (l *Lease) Create(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
+	if l.yields(ctx, record) {
+		return l.stepDown(ctx, record)
+	}
 	sent := l.now()
 	err := l.Interface.Create(ctx, record)
 	l.written(record, sent, err)
@@ -116,10 +168,41 @@ func (l *Lease) Create(ctx context.Context, record resourcelock.LeaderElectionRe
 
 // Update takes, renews or releases the Lease.
 func (l *Lease) Update(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
+	if l.yields(ctx, record) {
+		return l.stepDown(ctx, record)
+	}
 	sent := l.now()
 	err := l.Interface.Update(ctx, record)
 	l.written(record, sent, err)
 	return err
+}
+
+// yields reports whether record would take or renew the lead for this manager while it gives it up.
+func (l *Lease) yields(ctx context.Context, record resourcelock.LeaderElectionRecord) bool {
+	return l.yield != nil && record.HolderIdentity == l.Identity() && l.yield(ctx)
+}
+
+// stepDown refuses to take or renew the lead. A manager that leads stops writing at once, before it releases the
+// Lease, so that another manager takes it without waiting for it to expire, and is told it lost the lead.
+func (l *Lease) stepDown(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
+	l.mu.Lock()
+	led := l.led
+	lost := led && !l.lost
+	l.renewed, l.led, l.lost = time.Time{}, false, l.lost || lost
+	l.mu.Unlock()
+	if !led {
+		return errYield
+	}
+	l.awaitWrites(ctx)
+	now := metav1.NewTime(l.now())
+	released := resourcelock.LeaderElectionRecord{
+		LeaderTransitions: record.LeaderTransitions, LeaseDurationSeconds: 1, AcquireTime: now, RenewTime: now,
+	}
+	err := l.Interface.Update(ctx, released)
+	if lost && l.onLost != nil {
+		l.onLost()
+	}
+	return errors.Join(errYield, err)
 }
 
 // written records the outcome of writing record, sent at sent. A failed write changes nothing: the renew deadline
@@ -214,12 +297,14 @@ func (l *Lease) Fence(cfg *rest.Config) *rest.Config {
 			switch r.Method {
 			case http.MethodGet, http.MethodHead, http.MethodOptions:
 			default:
-				if err := l.Check(); err != nil {
+				done, err := l.enter()
+				if err != nil {
 					if r.Body != nil {
 						_ = r.Body.Close()
 					}
 					return nil, fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, err)
 				}
+				defer done()
 			}
 			return next.RoundTrip(r)
 		})
@@ -358,10 +443,7 @@ func (n fencedNode) Shutdown(ctx context.Context) error {
 }
 
 func (n fencedNode) fenced(call func() error) error {
-	if err := n.lease.Check(); err != nil {
-		return err
-	}
-	return call()
+	return n.lease.Fenced(call)
 }
 
 // FencedAudit is the audit log that only the leader writes.
@@ -372,10 +454,7 @@ type FencedAudit struct {
 
 // Write appends e unless Check fails.
 func (a FencedAudit) Write(e audit.Entry) error {
-	if err := a.Lease.Check(); err != nil {
-		return err
-	}
-	return a.Log.Write(e)
+	return a.Lease.Fenced(func() error { return a.Log.Write(e) })
 }
 
 // electedRunnable is a runnable that runs on the leader only, or on every manager.

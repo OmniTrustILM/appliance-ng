@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -13,10 +14,12 @@ import (
 
 	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/cri"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/security"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,6 +39,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
+	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -69,9 +73,8 @@ var nodeMessages = map[string]string{
 	reasonWaitingForTalosAccess: messageWaitingForTalosAccess,
 }
 
-// TagLabelPrefix starts the label that marks a Kubernetes node with one of its tags: the label
-// TagLabelPrefix+<tag> is "true" on the nodes with the tag.
-const TagLabelPrefix = "appliance.otilm.com/tag-"
+// TagLabelPrefix starts the label that marks a Kubernetes node with one of its tags.
+const TagLabelPrefix = v1alpha1.TagLabelPrefix
 
 // nodeTimeout bounds the reads and changes of one node, so that a node that is down does not hold up the others.
 const nodeTimeout = time.Minute
@@ -85,7 +88,8 @@ const nodeRetry = 30 * time.Second
 // every pull to zot first, and the node-loss detection timings. It also keeps the tag labels of each node in line
 // with its tags.
 // It replaces only the documents whose content changed and marks a reboot as required when the proxy environment or
-// the trusted CA certificates changed, which take effect only after a reboot. Putting back a document changed on a
+// the trusted CA certificates changed in a way the node's services need, which takes effect only after a reboot. The
+// timings restart a voting node's controller manager, one voting node at a time. Putting back a document changed on a
 // node past the manager is recorded as an Event on the Appliance.
 type NodeReconciler struct {
 	Client   client.Client
@@ -101,6 +105,8 @@ type NodeReconciler struct {
 	Cluster   kube.Cluster
 	Steps     []kube.Step
 	Upstreams []string
+	// Pods reads the platform pods, which the cache does not hold, to move those a tag placed.
+	Pods client.Reader
 
 	// applied holds, by Kubernetes node name, the canonical encoding of each document by ID as last applied to that
 	// node or found in line there; a node has none before the first such pass of this process.
@@ -203,11 +209,13 @@ func (o *nodesOutcome) add(host, reason string, waitingForZot bool, err error) {
 	}
 }
 
-// clusterInputs is what the settings of every node are rendered from besides the Appliance.
+// clusterInputs is what the settings of every node are rendered from besides the Appliance, and the control planes of
+// the voting nodes, whose controller manager a change of its timings restarts.
 type clusterInputs struct {
 	secrets nodeconfig.Secrets
 	// voting are the addresses of the voting nodes, whose zot a worker pulls through.
-	voting []netip.Addr
+	voting        []netip.Addr
+	controlPlanes controlPlanes
 }
 
 // configureNodes applies the settings of a to the node of each entry of its cluster nodes that has a Kubernetes node
@@ -223,6 +231,12 @@ func (r *NodeReconciler) configureNodes(ctx context.Context, a *v1alpha1.Applian
 	in, err := r.clusterInputs(ctx, a)
 	if err != nil {
 		return nodesOutcome{reason: reasonFailed, err: err}
+	}
+	in.controlPlanes = controlPlanes{pods: r.Pods, cluster: cluster}
+	for _, entry := range a.Spec.Cluster.Nodes {
+		if kn := peer.KubeNode(nodes, entry); kn != nil && entry.Voting() {
+			in.controlPlanes.nodes = append(in.controlPlanes.nodes, controlPlane{host: entry.HostName, node: kn.Name})
+		}
 	}
 	o := nodesOutcome{reason: reasonApplied, pending: map[string]bool{}}
 	for i := range a.Spec.Cluster.Nodes {
@@ -299,7 +313,7 @@ func (r *NodeReconciler) configure(ctx context.Context, a *v1alpha1.Appliance, t
 	if err := r.replace(ctx, a, tn, kn, running, rendered); err != nil {
 		return reasonFailed, false, err
 	}
-	if err := setNodeDetection(ctx, tn, all, voting); err != nil {
+	if err := setNodeDetection(ctx, tn, kn.Name, all, voting, in.controlPlanes); err != nil {
 		return reasonFailed, false, err
 	}
 	return reasonApplied, waiting, nil
@@ -320,7 +334,8 @@ func (r *NodeReconciler) replace(ctx context.Context, a *v1alpha1.Appliance, tn 
 		return nil
 	}
 	drifted := r.drifted(kn.Name, running, replace, remove)
-	if needsReboot(replace, remove) {
+	reboot := needsReboot(running, replace, remove)
+	if reboot {
 		// Recorded before the change, so that a crash after it still leaves the reboot required.
 		if err := r.recordReboot(ctx, a, kn.Status.NodeInfo.BootID); err != nil {
 			return err
@@ -330,37 +345,88 @@ func (r *NodeReconciler) replace(ctx context.Context, a *v1alpha1.Appliance, tn 
 		logger.Error(err, "could not apply the node settings")
 		return err
 	}
-	logger.Info("node settings applied", "documents", documentIDs(replace), "removed", remove, "rebootRequired", needsReboot(replace, remove))
+	logger.Info("node settings applied", "documents", documentIDs(replace), "removed", remove, "rebootRequired", reboot)
 	r.remember(kn.Name, rendered)
 	r.reportDrift(ctx, a, kn.Name, drifted)
 	return nil
 }
 
-// setNodeDetection patches the node-loss detection timings into the documents of running, those of tn, that lack
-// them; on a worker only the kubelet's, as only a voting node runs the controller manager.
-func setNodeDetection(ctx context.Context, tn talos.Node, running []configdoc.Document, voting bool) error {
+// setNodeDetection patches the node-loss detection timings into the documents of running, those of tn, the node with
+// the Kubernetes node node, that lack them; on a worker only the kubelet's, as only a voting node runs the controller
+// manager. A patch that restarts the controller manager waits for planes, so that one voting node restarts at a time.
+func setNodeDetection(ctx context.Context, tn talos.Node, node string, running []configdoc.Document, voting bool, planes controlPlanes) error {
 	patch := nodeconfig.NodeDetectionPatch(running, voting)
 	if patch == nil {
 		return nil
 	}
-	if err := tn.PatchConfig(ctx, patch); err != nil {
-		log.FromContext(ctx).Error(err, "could not set the node-loss detection timings")
-		return err
+	apply := func() error {
+		if err := tn.PatchConfig(ctx, patch); err != nil {
+			log.FromContext(ctx).Error(err, "could not set the node-loss detection timings")
+			return err
+		}
+		log.FromContext(ctx).Info("node-loss detection timings set")
+		return nil
 	}
-	log.FromContext(ctx).Info("node-loss detection timings set")
-	return nil
+	managers := slices.DeleteFunc(slices.Clone(running), func(d configdoc.Document) bool { return d.Kind() != k8s.KubeControllerManagerConfig })
+	if voting && nodeconfig.NodeDetectionPatch(managers, true) != nil {
+		return planes.restart(ctx, node, apply)
+	}
+	return apply()
 }
 
-// setTagLabels keeps the tag labels of the Kubernetes node of each entry of a's cluster nodes, among nodes, in line
-// with the entry's tags. Labels without TagLabelPrefix are never touched.
+// setTagLabels keeps the tag labels of each Kubernetes node among nodes in line with the tags of its entry of a's
+// cluster nodes, none for a node without an entry, then moves the pods a tag placed off the nodes that lost the tag.
+// Labels without TagLabelPrefix are never touched.
 func (r *NodeReconciler) setTagLabels(ctx context.Context, a *v1alpha1.Appliance, nodes []corev1.Node) error {
 	var errs []error
-	for _, entry := range a.Spec.Cluster.Nodes {
-		if kn := peer.KubeNode(nodes, entry); kn != nil {
-			errs = append(errs, r.setNodeTags(ctx, kn, entry.Tags))
+	for i := range nodes {
+		var tags []string
+		if entry := peer.NodeEntry(a, &nodes[i]); entry != nil {
+			tags = entry.Tags
 		}
+		errs = append(errs, r.setNodeTags(ctx, &nodes[i], tags))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	return r.evictMisplaced(ctx, nodes)
+}
+
+// evictMisplaced evicts the platform pods that run on a node among nodes without a tag label their node selector
+// asks for, so that their Deployment starts them again on a node with the tag.
+func (r *NodeReconciler) evictMisplaced(ctx context.Context, nodes []corev1.Node) error {
+	pods := &corev1.PodList{}
+	if err := r.Pods.List(ctx, pods, client.InNamespace(platform.Namespace)); err != nil {
+		return fmt.Errorf("list the platform pods: %w", err)
+	}
+	var errs []error
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.DeletionTimestamp != nil || !misplaced(p, nodes) {
+			continue
+		}
+		eviction := &policyv1.Eviction{ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: p.Name}}
+		if err := r.Client.SubResource("eviction").Create(ctx, p, eviction); client.IgnoreNotFound(err) != nil {
+			errs = append(errs, fmt.Errorf("evict pod %s from node %s, which lost its tag: %w", p.Name, p.Spec.NodeName, err))
+			continue
+		}
+		log.FromContext(ctx).Info("pod evicted from a node that lost its tag", "pod", p.Name, "node", p.Spec.NodeName)
 	}
 	return errors.Join(errs...)
+}
+
+// misplaced reports whether p runs on a node among nodes that lacks a tag label p's node selector asks for.
+func misplaced(p *corev1.Pod, nodes []corev1.Node) bool {
+	i := slices.IndexFunc(nodes, func(n corev1.Node) bool { return n.Name == p.Spec.NodeName })
+	if i < 0 {
+		return false
+	}
+	for key, value := range p.Spec.NodeSelector {
+		if strings.HasPrefix(key, TagLabelPrefix) && nodes[i].Labels[key] != value {
+			return true
+		}
+	}
+	return false
 }
 
 // setNodeTags sets the label of each of tags on kn and removes the tag labels of the tags it lacks.
@@ -559,12 +625,55 @@ func changes(running, rendered []configdoc.Document) ([]configdoc.Document, []st
 // configuration changes, reads the trusted CA certificates once when it starts.
 var rebootKinds = []string{runtime.EnvironmentConfigKind, security.TrustedRootsConfig}
 
-// needsReboot reports whether the change touches a document of the rebootKinds.
-func needsReboot(replace []configdoc.Document, remove []string) bool {
+// needsReboot reports whether the change of running touches a document of the rebootKinds in a way the node's services
+// need.
+func needsReboot(running, replace []configdoc.Document, remove []string) bool {
 	return slices.ContainsFunc(remove, func(id string) bool {
 		kind, _, _ := strings.Cut(id, "/")
 		return slices.Contains(rebootKinds, kind)
-	}) || slices.ContainsFunc(replace, func(d configdoc.Document) bool { return slices.Contains(rebootKinds, d.Kind()) })
+	}) || slices.ContainsFunc(replace, func(d configdoc.Document) bool {
+		if now, ok := d.(*runtime.EnvironmentV1Alpha1); ok {
+			return environmentNeedsReboot(runningEnvironment(running), now)
+		}
+		return slices.Contains(rebootKinds, d.Kind())
+	})
+}
+
+// runningEnvironment returns the environment document among running, nil without one.
+func runningEnvironment(running []configdoc.Document) *runtime.EnvironmentV1Alpha1 {
+	for _, doc := range running {
+		if env, ok := doc.(*runtime.EnvironmentV1Alpha1); ok {
+			return env
+		}
+	}
+	return nil
+}
+
+// noProxyVar is the environment variable of the addresses and names the node's services reach past the proxy.
+const noProxyVar = "NO_PROXY"
+
+// environmentNeedsReboot reports whether the node must reboot for its services to get the new environment, as they
+// keep the one they started with.
+// They do not when now only drops addresses from NO_PROXY or reorders it, as when a voting node leaves: the services
+// then reach an address no longer listed past the proxy, which is harmless, until the node reboots anyway. A dropped
+// name or network, which only the administrator lists, takes a reboot.
+func environmentNeedsReboot(was, now *runtime.EnvironmentV1Alpha1) bool {
+	if was == nil {
+		return true
+	}
+	wasVars, nowVars := maps.Clone(was.EnvironmentVariables), maps.Clone(now.EnvironmentVariables)
+	delete(wasVars, noProxyVar)
+	delete(nowVars, noProxyVar)
+	if !maps.Equal(wasVars, nowVars) {
+		return true
+	}
+	before, after := strings.Split(was.EnvironmentVariables[noProxyVar], ","), strings.Split(now.EnvironmentVariables[noProxyVar], ",")
+	return slices.ContainsFunc(after, func(e string) bool {
+		return e != "" && !slices.Contains(before, e)
+	}) || slices.ContainsFunc(before, func(e string) bool {
+		_, err := netip.ParseAddr(e)
+		return e != "" && err != nil && !slices.Contains(after, e)
+	})
 }
 
 func documentIDs(docs []configdoc.Document) []string {

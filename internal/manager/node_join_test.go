@@ -70,11 +70,12 @@ func TestJoinedNodeNeedsNoReboot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			replace, remove, err := changes(ofJoinedKinds(cfg.Documents()), ofJoinedKinds(rendered))
+			running := ofJoinedKinds(cfg.Documents())
+			replace, remove, err := changes(running, ofJoinedKinds(rendered))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(replace) != 0 || len(remove) != 0 || needsReboot(replace, remove) {
+			if len(replace) != 0 || len(remove) != 0 || needsReboot(running, replace, remove) {
 				t.Errorf("replace %v, remove %v, want the joined node's documents kept", documentIDs(replace), remove)
 			}
 		})

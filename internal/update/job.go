@@ -21,6 +21,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 )
 
@@ -325,8 +326,8 @@ func (j *Jobs) startUpdate(ctx context.Context, user string, admit func(ctx cont
 }
 
 // holdRefusal is the refusal of an update the shared admission refused: an operation holds it, which is an update
-// while the status shows one unfinished and a bundle load otherwise; a backup runs; or another operation, such as a
-// restore, is being admitted.
+// while the status shows one unfinished, an address change, addition of nodes or node action while one runs, and a
+// bundle load otherwise; a backup runs; or another operation, such as a restore, is being admitted.
 func (j *Jobs) holdRefusal(ctx context.Context, err error) error {
 	if !errors.Is(err, backup.ErrHeld) {
 		if j.deps.Backups.Busy() {
@@ -334,8 +335,15 @@ func (j *Jobs) holdRefusal(ctx context.Context, err error) error {
 		}
 		return &Error{Reason: Busy, err: errAdmitting}
 	}
-	if a, aerr := j.appliance(ctx); aerr == nil && a.Status.Update.Unfinished() {
+	a, aerr := j.appliance(ctx)
+	switch {
+	case aerr != nil:
+		return &Error{Reason: BundleLoading, err: errBundleLoading}
+	case a.Status.Update.Unfinished():
 		return &Error{Reason: UpdateRunning, err: errUpdateRunning}
+	}
+	if err := clusterJob(a); err != nil {
+		return err
 	}
 	return &Error{Reason: BundleLoading, err: errBundleLoading}
 }
@@ -398,7 +406,8 @@ func (j *Jobs) refuseOperatorDowngrade(a *v1alpha1.Appliance, info v1alpha1.Bund
 }
 
 // refuseBusy refuses an update while a restore has not ended, a failed one until it is resumed or abandoned, while
-// another update has not ended, while the platform is not installed and while the operator upgrades it.
+// another update has not ended, while the platform is not installed, while an address change, an addition of nodes or
+// a node action runs and while the operator upgrades the platform.
 func (j *Jobs) refuseBusy(ctx context.Context, a *v1alpha1.Appliance) error {
 	switch {
 	case a.Status.Restore.Unsettled():
@@ -408,12 +417,25 @@ func (j *Jobs) refuseBusy(ctx context.Context, a *v1alpha1.Appliance) error {
 	case a.Spec.Platform == nil:
 		return &Error{Reason: NotInstalled}
 	}
+	if err := clusterJob(a); err != nil {
+		return err
+	}
 	upgrading, err := backup.Upgrading(ctx, j.deps.Client)
 	if err != nil {
 		return fail("read the platform", err)
 	}
 	if upgrading {
 		return &Error{Reason: PlatformUpgrading, err: errPlatformUpgrading}
+	}
+	return nil
+}
+
+// clusterJob refuses with the reason of the address change, addition of nodes or node action that runs on the cluster
+// of a.
+func clusterJob(a *v1alpha1.Appliance) error {
+	var running *cluster.Error
+	if errors.As(cluster.RunningJob(a), &running) {
+		return &Error{Reason: running.Reason, err: running}
 	}
 	return nil
 }

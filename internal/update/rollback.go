@@ -130,6 +130,9 @@ func (j *Jobs) rollbackPlan(ctx context.Context, user string) (string, restore.O
 // lastPlatformUpdate is the platform update a rollback goes back from: the last update, finished or failed past its
 // point of no return, or the update an abandoned rollback went back from, whose From and To it swapped.
 func lastPlatformUpdate(a *v1alpha1.Appliance) (*v1alpha1.UpdateStatus, error) {
+	if err := clusterJob(a); err != nil {
+		return nil, err
+	}
 	u := a.Status.Update
 	switch {
 	case a.Status.Restore.Unsettled():

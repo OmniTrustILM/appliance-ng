@@ -46,8 +46,17 @@ type cluster interface {
 	checkManager(ctx context.Context, kubeconfig []byte, secrets ...string) error
 }
 
-// forwarded is the cluster as the boot test's VM forwards it to the host.
-type forwarded struct{ kubeAddr, apid string }
+// forwarded is the cluster as the boot test's VM forwards it to the host. serverName, when set, is the name the API
+// server's certificate is verified for instead of the kubeconfig's server.
+type forwarded struct{ kubeAddr, apid, serverName string }
+
+// forwarded is the cluster reached at --kube-addr and --apid.
+func (o options) forwarded() forwarded { return o.forwardedTo(o.kubeAddr) }
+
+// forwardedTo is the cluster reached through the API server at kubeAddr.
+func (o options) forwardedTo(kubeAddr string) forwarded {
+	return forwarded{kubeAddr: kubeAddr, apid: o.apid, serverName: o.kubeServerName}
+}
 
 // kit signs in and checks the recovery kit.
 func kit(ctx context.Context, o options) error {
@@ -58,7 +67,7 @@ func kit(ctx context.Context, o options) error {
 	if err := c.signIn(ctx, o); err != nil {
 		return err
 	}
-	return c.issueKit(ctx, o, forwarded{o.kubeAddr, o.apid})
+	return c.issueKit(ctx, o, o.forwarded())
 }
 
 // access signs in and checks the kubeconfigs and talosconfigs the console issues.
@@ -70,7 +79,7 @@ func access(ctx context.Context, o options) error {
 	if err := c.signIn(ctx, o); err != nil {
 		return err
 	}
-	return c.checkAccess(ctx, forwarded{o.kubeAddr, o.apid})
+	return c.checkAccess(ctx, o.forwarded())
 }
 
 // issueKit issues the recovery kit into o.out unless one was issued, confirms it, opens it and checks what it holds.
@@ -290,6 +299,9 @@ func (f forwarded) restConfig(kubeconfig []byte) (*rest.Config, error) {
 		return nil, errors.New("the kubeconfig names no API server")
 	}
 	cfg.ServerName = u.Hostname()
+	if f.serverName != "" {
+		cfg.ServerName = f.serverName
+	}
 	cfg.Host = "https://" + f.kubeAddr
 	cfg.Timeout = 30 * time.Second
 	return cfg, nil
@@ -405,4 +417,16 @@ func containerLogHolds(ctx context.Context, cs kubernetes.Interface, pod, contai
 		}
 	}
 	return nil
+}
+
+// cmdKubeconfig writes the kit's kubeconfig to a file.
+const cmdKubeconfig = "kubeconfig"
+
+// kubeconfigCommand writes the kubeconfig of the kit in o.kitFile to o.out, readable by the owner only.
+func kubeconfigCommand(_ context.Context, o options) error {
+	k, err := openKit(o)
+	if err != nil {
+		return err
+	}
+	return writeSecret(o.out, k.Kubeconfig)
 }

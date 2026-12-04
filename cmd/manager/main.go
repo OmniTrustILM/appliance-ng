@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -164,10 +166,6 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if err != nil {
 		return err
 	}
-	cluster, err := kube.NewConfigCluster(cfg, kube.ManagerFieldManager)
-	if err != nil {
-		return err
-	}
 	mgr, err := newManager(cfg, scheme, lease)
 	if err != nil {
 		return err
@@ -178,29 +176,18 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	}
 	defer func() { _ = opened.Close() }()
 	auditLog := manager.FencedAudit{Log: opened, Lease: lease}
-	reconciler := &manager.ApplianceReconciler{
-		Client:     mgr.GetClient(),
-		APIReader:  mgr.GetAPIReader(),
-		Cluster:    cluster,
-		Steps:      steps,
-		Addons:     addonpass.Pinned(addons.FS, rel.ArchPins(goruntime.GOARCH)),
-		Release:    rel,
-		Recorder:   mgr.GetEventRecorder(kube.ManagerFieldManager),
-		Version:    version,
-		DataDir:    data,
-		BundlesDir: filepath.Join(data, bundlesDir),
-		Audit:      auditLog,
-		// The add-on pass and the restore engine both write the ILM operator's replicas.
-		OperatorLock: &sync.Mutex{},
-	}
-	if err := reconciler.SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("set up the Appliance controller: %w", err)
+	reconciler, err := addReconciler(mgr, cfg, rel, steps, data, auditLog)
+	if err != nil {
+		return err
 	}
 	// The user store reads past the cache, so that a user written a moment ago is never missed.
 	direct, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return fmt.Errorf("create the Kubernetes client: %w", err)
 	}
+	// A manager whose node is drained for maintenance leaves the lead to another, which resumes a node action.
+	handOver := manager.NewHandOver(direct, os.Getenv(kube.NodeNameEnv))
+	lease.YieldWhen(handOver.HandsOver)
 	users := auth.NewSecretUserStore(direct, manager.SystemNamespace)
 	// One Talos client for the controllers and the API.
 	localTalos := manager.TalosAccess(filepath.Join(constants.ServiceAccountMountPath, constants.TalosconfigFilename),
@@ -232,14 +219,16 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if err != nil {
 		return err
 	}
-	peers := peering{id: peer.NewIdentity(log, mgr.GetAPIReader(), os.Getenv(kube.NodeNameEnv)), files: replica.NewSet(data)}
+	id := peer.NewIdentity(log, mgr.GetAPIReader(), os.Getenv(kube.NodeNameEnv))
+	peers := peering{id: id, files: replica.NewSet(data), client: peer.NewFileClient(id), conns: peer.NewConnections()}
 	copier, err := addCopier(mgr, log, lease, peers)
 	if err != nil {
 		return err
 	}
 	s := services{
-		mgr: mgr, direct: direct, audit: auditLog, log: log, upstreams: upstreams, external: backup.ExternalDumpers(direct, cfg, postgres),
-		talos: talosAccess, nodes: nodesAccess, console: consoleCheck(direct, cert, listen), replicas: copier,
+		mgr: mgr, direct: direct, audit: auditLog, log: log, lease: lease, upstreams: upstreams, external: backup.ExternalDumpers(direct, cfg, postgres),
+		talos: talosAccess, nodes: nodesAccess, console: consoleCheck(direct, cert, listen), replicas: copier, peers: peers,
+		handOver: handOver,
 	}
 	ops, err := newOperations(s, rel, reconciler, data, updateRepository)
 	if err != nil {
@@ -275,11 +264,40 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		Platform:   ops.jobs,
 		Address:    ops.addresses,
 		Joins:      ops.joins,
+		Actions:    ops.actions,
 	})
 	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, peers); err != nil {
 		return err
 	}
 	return mgr.Start(ctx)
+}
+
+// addReconciler adds to mgr the Appliance reconciler, which applies steps and the add-ons of rel through cfg, keeps its
+// state in data and writes auditLog.
+func addReconciler(mgr crmanager.Manager, cfg *rest.Config, rel *release.Manifest, steps []kube.Step, data string, auditLog manager.FencedAudit) (*manager.ApplianceReconciler, error) {
+	cluster, err := kube.NewConfigCluster(cfg, kube.ManagerFieldManager)
+	if err != nil {
+		return nil, err
+	}
+	reconciler := &manager.ApplianceReconciler{
+		Client:     mgr.GetClient(),
+		APIReader:  mgr.GetAPIReader(),
+		Cluster:    cluster,
+		Steps:      steps,
+		Addons:     addonpass.Pinned(addons.FS, rel.ArchPins(goruntime.GOARCH)),
+		Release:    rel,
+		Recorder:   mgr.GetEventRecorder(kube.ManagerFieldManager),
+		Version:    version,
+		DataDir:    data,
+		BundlesDir: filepath.Join(data, bundlesDir),
+		Audit:      auditLog,
+		// The add-on pass and the restore engine both write the ILM operator's replicas.
+		OperatorLock: &sync.Mutex{},
+	}
+	if err := reconciler.SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("set up the Appliance controller: %w", err)
+	}
+	return reconciler, nil
 }
 
 // newManager returns the controller manager on cfg. The managers of the voting nodes elect a leader with lease, which
@@ -304,22 +322,25 @@ func newManager(cfg *rest.Config, scheme *runtime.Scheme, lease *manager.Lease) 
 	return mgr, nil
 }
 
-// peering is what the managers reach each other with: the node's peer identity and the copied files.
+// peering is what the managers reach each other with: the node's peer identity, the copied files, the client that
+// copies them and the connections to the peer listener.
 type peering struct {
-	id    *peer.Identity
-	files *replica.Set
+	id     *peer.Identity
+	files  *replica.Set
+	client *peer.FileClient
+	conns  *peer.Connections
 }
 
 // addCopier adds to mgr the copies of the files on the leader to the other voting nodes, reached with the peer
 // identity id, after removing the copies a restart cut off on this node.
 func addCopier(mgr crmanager.Manager, log *slog.Logger, lease *manager.Lease, peers peering) (*replica.Copier, error) {
-	id, files := peers.id, peers.files
+	files := peers.files
 	if err := files.Clean(); err != nil {
 		log.Warn("could not remove the copies a restart cut off", "error", err)
 	}
 	copier := &replica.Copier{
-		Files: files, Peer: peer.NewFileClient(id), Nodes: peer.Voters(mgr.GetCache()), Self: os.Getenv(kube.NodeNameEnv),
-		Check: lease.Check, Report: manager.RecordCopies(mgr.GetClient()), Log: log,
+		Files: files, Peer: peers.client, Nodes: peer.Voters(mgr.GetCache()), Self: os.Getenv(kube.NodeNameEnv),
+		Fenced: lease.Fenced, Report: manager.RecordCopies(mgr.GetClient()), Log: log,
 	}
 	if err := mgr.Add(manager.OnLeader(copier.Run)); err != nil {
 		return nil, fmt.Errorf("add the copies to the other voting nodes: %w", err)
@@ -345,6 +366,7 @@ func addConsole(mgr crmanager.Manager, log *slog.Logger, addrs listeners, handle
 	peerMux.Handle(peer.FilesPath+"/", copies)
 	peerMux.Handle("/", peer.Accept(handler, lease.Leading))
 	peerServer := console.NewPeerServer(log, addrs.peer, peerMux, id.ServerConfig(peer.VotingAddresses(cache)))
+	peerServer.ConnState = peers.conns.Track
 	for name, run := range map[string]func(context.Context) error{
 		"the peer certificate": func(ctx context.Context) error { return id.Run(ctx, certificateRefresh) },
 		"the peer listener":    func(ctx context.Context) error { return console.Serve(ctx, log, peerServer) },
@@ -377,6 +399,8 @@ type services struct {
 	direct client.Client
 	audit  manager.FencedAudit
 	log    *slog.Logger
+	// lease fences the leader's writes that leave the process past the fenced configuration.
+	lease *manager.Lease
 	// upstreams are the registries the registry mirror serves.
 	upstreams []string
 	external  func(v1alpha1.ExternalDatabase) backup.Dumper
@@ -386,6 +410,9 @@ type services struct {
 	console func(context.Context) error
 	// replicas copies new backups and bundles to the other voting nodes.
 	replicas *replica.Copier
+	peers    peering
+	// handOver decides when the leader gives up the lead.
+	handOver *manager.HandOver
 }
 
 // operations are the long operations, which share the backup runner's admission.
@@ -397,6 +424,7 @@ type operations struct {
 	jobs      *update.Jobs
 	addresses *cluster.Addresses
 	joins     *cluster.Joins
+	actions   *cluster.Actions
 }
 
 // newOperations returns the backup runner with its schedule, the restore engine, the bundle loader and finder of the
@@ -422,7 +450,49 @@ func newOperations(s services, rel *release.Manifest, reconciler *manager.Applia
 	if err != nil {
 		return operations{}, err
 	}
-	return operations{backups: backups, restorer: restorer, loader: loader, finder: finder, jobs: jobs, addresses: addresses, joins: joins}, nil
+	actions, err := newActions(s, backups, addresses)
+	if err != nil {
+		return operations{}, err
+	}
+	return operations{
+		backups: backups, restorer: restorer, loader: loader, finder: finder, jobs: jobs, addresses: addresses, joins: joins,
+		actions: actions,
+	}, nil
+}
+
+// newActions returns the actions on nodes, which share the admission of backups, reach every node through the fenced
+// Talos API, refresh the announcement of addresses and close the peer connections of a node that leaves. Once the
+// manager leads, they resume an action a leader change cut off.
+func newActions(s services, backups *backup.Runner, addresses *cluster.Addresses) (*cluster.Actions, error) {
+	actions := cluster.NewActions(cluster.ActionDeps{
+		Client: s.direct, Admission: backups, Nodes: s.nodes, Copies: newCopies(s), Announce: addresses.Reannounce,
+		ClosePeer: func(addr netip.Addr) {
+			closed := s.peers.conns.Close(addr)
+			s.peers.client.CloseIdleConnections()
+			s.log.Info("closed the peer connections of a node that left", "address", addr, "connections", closed)
+		},
+		Audit: s.audit, Self: os.Getenv(kube.NodeNameEnv), HandsOver: s.handOver.HandsOver,
+		CouldHandOver: s.handOver.CouldHandOver, HandOverAnyway: s.handOver.Anyway,
+		Log: s.log,
+	})
+	if err := s.mgr.Add(manager.OnLeader(actions.KeepResuming)); err != nil {
+		return nil, fmt.Errorf("add the actions on nodes: %w", err)
+	}
+	return actions, nil
+}
+
+// newCopies returns the platform's copies of data on the voting nodes, which run rabbitmqctl in the broker's pods. An
+// exec connects with a GET, which the fenced configuration lets through, so each one is fenced by the lease itself.
+func newCopies(s services) *cluster.Copies {
+	cfg := s.mgr.GetConfig()
+	return cluster.NewCopies(cluster.CopiesDeps{
+		Client: s.direct, Log: s.log,
+		Exec: func(ctx context.Context, c kube.Container, cmd []string) ([]byte, error) {
+			var out bytes.Buffer
+			err := s.lease.Fenced(func() error { return kube.Exec(ctx, cfg, c, cmd, nil, &out) })
+			return out.Bytes(), err
+		},
+	})
 }
 
 // newJoins returns the additions of nodes, which share the admission of backups, reach every node through the fenced
@@ -443,6 +513,7 @@ func newJoins(s services, backups *backup.Runner, addresses *cluster.Addresses) 
 			return manager.NodeSecrets(ctx, s.direct, a)
 		},
 		Copies:    s.replicas.Sync,
+		Queues:    newCopies(s).GrowQueues,
 		Announce:  addresses.Reannounce,
 		Upstreams: s.upstreams,
 		Release:   version,
@@ -661,7 +732,7 @@ func setupNodeControllers(mgr crmanager.Manager, users auth.UserStore, talosAcce
 		return fmt.Errorf("set up the hand-over controller: %w", err)
 	}
 	node := &manager.NodeReconciler{
-		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder(kube.ManagerFieldManager), Talos: talosAccess, Nodes: nodesAccess,
+		Client: mgr.GetClient(), Pods: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder(kube.ManagerFieldManager), Talos: talosAccess, Nodes: nodesAccess,
 		Cluster: reconciler.Cluster, Steps: reconciler.Steps, Upstreams: upstreams,
 	}
 	if err := node.SetupWithManager(mgr); err != nil {

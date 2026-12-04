@@ -58,3 +58,91 @@ const addressFailures: Record<string, string> = {
 export function addressFailureText(failure: string) {
   return addressFailures[failure] ?? 'The change failed; the manager log has the details.';
 }
+
+/** What a node action is called while it runs. */
+const actionVerbs: Record<string, string> = {
+  drain: 'Draining',
+  undrain: 'Undraining',
+  reboot: 'Rebooting',
+  shutdown: 'Shutting down',
+  remove: 'Removing',
+  replace: 'Replacing',
+  shutdownCluster: 'Shutting down the cluster',
+};
+
+export function actionVerbText(action: string) {
+  return actionVerbs[action] ?? action;
+}
+
+/** What a finished node action did to its node. */
+const actionDone: Record<string, string> = {
+  drain: 'is drained',
+  undrain: 'is back in service',
+  reboot: 'was restarted',
+  shutdown: 'is shut down',
+  remove: 'was removed from the cluster',
+  replace: 'was replaced: its etcd member and Kubernetes node are gone. Add the new node to take its place',
+};
+
+export function actionDoneText(action: string) {
+  return actionDone[action] ?? 'is done';
+}
+
+/** What a node action does at each step. */
+const actionSteps: Record<string, string> = {
+  switchover: 'moving the database primary to another node',
+  cordon: 'marking the node unschedulable',
+  evict: 'evicting the pods',
+  copies: "moving the platform's copies away",
+  etcd: 'removing the etcd member',
+  reset: 'resetting the node',
+  reboot: 'waiting for the node to restart',
+  shutdown: 'shutting the node down',
+  node: 'deleting the Kubernetes node',
+  entry: 'removing the node from the cluster',
+  uncordon: 'making the node schedulable again',
+  workers: 'shutting the workers down',
+  voting: 'shutting the voting nodes down',
+};
+
+export function actionStepText(step: string) {
+  return actionSteps[step] ?? step;
+}
+
+const actionFailures: Record<string, string> = {
+  majorityAtRisk: 'Another voting node went down meanwhile, so going on would stop the cluster. Bring that node back, then try again.',
+  switchoverFailed: 'The database primary did not move to a replica in time. Check that a database replica is ready on another node, then try again.',
+  drainTimedOut: 'Pods were not evicted within 10 minutes, so a PodDisruptionBudget may hold them. The node stays cordoned: free the pods, then try again.',
+  nodeUnreachable: 'The node did not answer. Check that it is up and reachable, or replace it if it will not come back.',
+  notReady: 'The node did not get ready again in time. Check its console.',
+  resetFailed: 'The node could not be reset. If it will not come back, replace it.',
+  copiesFailed: "The platform's copies could not be moved off the node. Check the database and the message broker, then try again.",
+};
+
+/** Why a node action stopped at its step. */
+export function actionFailureText(failure: string) {
+  return actionFailures[failure] ?? 'The action failed; the manager log has the details.';
+}
+
+const actionRefusals: Record<string, string> = {
+  majority_at_risk: 'Another voting node is down, or this would leave too few voting nodes to keep the cluster running. Bring the other node back first.',
+  node_action: 'Another action on a node is running. Wait until it is done.',
+  busy: 'Another long operation is running, such as a backup, a restore or an update. Wait until it is done.',
+  address_changing: 'The cluster address is changing. Wait until it is done.',
+  joining: 'Nodes are joining the cluster. Wait until they have joined.',
+  node_up: 'The node is up. Replace is for a node that is down and will not come back; remove it instead.',
+  database_on_node:
+    'The node holds the only database instance, which cannot move off it. Remove the other node instead, or, if the node is lost, restore a backup onto a fresh appliance.',
+  cbom_store_on_node:
+    'The node holds the CBOM store, whose data would be lost with it, and the appliance cannot move it. Take a backup and switch the CBOM repository to external storage first.',
+  replacement_pending:
+    'A voting node was replaced and its replacement has not joined yet. Add it first; until then the cluster keeps its size for it.',
+  talos_unavailable: 'Talos did not answer, so the cluster cannot be checked. Try again in a few minutes.',
+  unknown_node: 'The node is no longer in the cluster. Reload the page.',
+  not_bootstrapped: 'The appliance is not a cluster yet.',
+};
+
+/** Why an action was refused, by the code of the refusal; without text for it, the message the appliance gave. */
+export function actionRefusalText(code: string | undefined, message?: string) {
+  return (code && actionRefusals[code]) || message || 'The appliance could not process the request.';
+}

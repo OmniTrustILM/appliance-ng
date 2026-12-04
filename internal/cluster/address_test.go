@@ -484,6 +484,16 @@ func TestSetExternalName(t *testing.T) {
 	if node.find(network.StaticHostKind) != nil {
 		t.Error("the static host entry stayed without an address for the name")
 	}
+
+	// A later change that fails keeps the name in use, the last address a change applied.
+	h.jobs.deps.ReachTimeout = 20 * time.Millisecond
+	h.jobs.deps.Dial = func(context.Context, string) error { return errors.New("connection refused") }
+	if ch := h.change(v1alpha1.ClusterAddress{Virtual: virtual, Console: console}); ch.Failure == "" {
+		t.Fatalf("change %+v, want it failed", ch)
+	}
+	if got := h.appliance().Status.Cluster.AddressInUse(); got != external {
+		t.Errorf("address in use %q after a failed change, want %s", got, external)
+	}
 }
 
 func TestSwitchAddressKind(t *testing.T) {
@@ -520,6 +530,10 @@ func TestAddressRefusedBeforeBootstrap(t *testing.T) {
 	running.Status.Cluster = &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Step: v1alpha1.AddressStepEndpoint}}
 	joining := newAppliance(v1alpha1.SetupComplete)
 	joining.Status.Cluster = &v1alpha1.ClusterStatus{Join: &v1alpha1.NodeJoin{Nodes: []v1alpha1.JoiningNode{{HostName: "ilm2.example.com", Step: v1alpha1.JoinStepEtcd}}}}
+	down := newAppliance(v1alpha1.SetupComplete)
+	down.Status.Cluster = &v1alpha1.ClusterStatus{Nodes: []v1alpha1.NodeStatus{{HostName: "ilm.example.com", EtcdHealthy: true}}}
+	etcd := newAppliance(v1alpha1.SetupComplete)
+	etcd.Status.Cluster = &v1alpha1.ClusterStatus{Nodes: []v1alpha1.NodeStatus{{HostName: "ilm.example.com", Ready: true}}}
 	for _, tc := range []struct {
 		name      string
 		a         *v1alpha1.Appliance
@@ -536,6 +550,8 @@ func TestAddressRefusedBeforeBootstrap(t *testing.T) {
 		{name: "update unfinished", a: update, address: virtual, reason: ReasonBusy},
 		{name: "change unfinished", a: running, address: virtual, reason: ReasonAddressChanging},
 		{name: "nodes joining", a: joining, address: virtual, reason: ReasonJoining},
+		{name: "voting node down", a: down, address: virtual, console: console, reason: ReasonClusterUnhealthy},
+		{name: "etcd unhealthy", a: etcd, address: virtual, console: console, reason: ReasonClusterUnhealthy},
 		{name: "node address", a: newAppliance(v1alpha1.SetupComplete), address: nodeIP, console: console, reason: ReasonAddressTaken},
 		{name: "other segment", a: newAppliance(v1alpha1.SetupComplete), address: "192.0.2.10", console: console, reason: ReasonNotInSegment},
 		{name: "virtual without console", a: newAppliance(v1alpha1.SetupComplete), address: virtual, reason: ReasonNoConsoleAddress, onConsole: true},
@@ -557,6 +573,47 @@ func TestAddressRefusedBeforeBootstrap(t *testing.T) {
 			a := h.appliance()
 			if a.Spec.Cluster.Address.Virtual != "" || h.adm.held || h.jobs.busy() {
 				t.Errorf("refused change left address %+v, admission held %v, running %v", a.Spec.Cluster.Address, h.adm.held, h.jobs.busy())
+			}
+		})
+	}
+}
+
+// TestAddressChangeHealthGate refuses a change while a voting node is down or its etcd member unhealthy, as the status
+// last observed them; a worker that is down, copies behind and two voting nodes do not block it.
+func TestAddressChangeHealthGate(t *testing.T) {
+	entries := []v1alpha1.ClusterNode{
+		{HostName: "ilm.example.com", Role: v1alpha1.NodeRoleVoting}, {HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleVoting},
+		{HostName: "w.example.com", Role: v1alpha1.NodeRoleWorker},
+	}
+	healthy := func() []v1alpha1.NodeStatus {
+		return []v1alpha1.NodeStatus{
+			{HostName: "ilm.example.com", Ready: true, EtcdHealthy: true}, {HostName: "ilm2.example.com", Ready: true, EtcdHealthy: true},
+			{HostName: "w.example.com", Ready: true},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func([]v1alpha1.NodeStatus) []v1alpha1.NodeStatus
+		node string
+	}{
+		{"healthy", func(n []v1alpha1.NodeStatus) []v1alpha1.NodeStatus { return n }, ""},
+		{"voting node down", func(n []v1alpha1.NodeStatus) []v1alpha1.NodeStatus { n[1].Ready = false; return n }, "ilm2.example.com"},
+		{"etcd unhealthy", func(n []v1alpha1.NodeStatus) []v1alpha1.NodeStatus { n[0].EtcdHealthy = false; return n }, "ilm.example.com"},
+		{"worker down", func(n []v1alpha1.NodeStatus) []v1alpha1.NodeStatus { n[2].Ready = false; return n }, ""},
+		{"copies behind", func(n []v1alpha1.NodeStatus) []v1alpha1.NodeStatus { n[1].CopyBehind = true; return n }, ""},
+		{"not observed yet", func([]v1alpha1.NodeStatus) []v1alpha1.NodeStatus { return nil }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAppliance(v1alpha1.SetupComplete)
+			a.Spec.Cluster.Nodes = entries
+			a.Status.Cluster = &v1alpha1.ClusterStatus{Nodes: tc.edit(healthy())}
+			err := votingHealthy(a)
+			var e *Error
+			switch {
+			case tc.node == "" && err != nil:
+				t.Errorf("refused: %v", err)
+			case tc.node != "" && (!errors.As(err, &e) || e.Reason != ReasonClusterUnhealthy || e.Node != tc.node):
+				t.Errorf("got %v, want %s for %s", err, ReasonClusterUnhealthy, tc.node)
 			}
 		})
 	}

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -81,6 +80,8 @@ func (f *fakeClusterConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	case "GET " + clusterPath:
 		_ = json.NewEncoder(w).Encode(f.state())
+	case "GET /appliance/api/v1/status":
+		_ = json.NewEncoder(w).Encode(map[string]any{"versions": map[string]string{"ilm": "2.21.0"}})
 	default:
 		http.NotFound(w, r)
 	}
@@ -246,19 +247,26 @@ func TestQuorumMembership(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		queues []queue
+		ilm    string
 		want   string
 	}{
-		{"three members each", []queue{{Name: "a", Type: "quorum", Members: 3}, {Name: "b", Type: "quorum", Members: 3}}, ""},
-		{"a queue on two members", []queue{{Name: "a", Type: "quorum", Members: 3}, {Name: "b", Type: "quorum", Members: 2}}, "b has 2"},
-		{"no quorum queue", []queue{{Name: "a", Type: "classic"}}, "a is classic"},
-		{"a classic queue", []queue{{Name: "a", Type: "quorum", Members: 3}, {Name: "b", Type: "classic"}}, "b is classic"},
-		{"no queue", nil, "no queue"},
+		{"three members each", []queue{{Name: "a", Type: "quorum", Members: 3}, {Name: "b", Type: "quorum", Members: 3}}, "2.21.0", ""},
+		{"a queue on two members", []queue{{Name: "a", Type: "quorum", Members: 3}, {Name: "b", Type: "quorum", Members: 2}}, "2.21.0", "b has 2"},
+		{"only classic queues of an older ILM", []queue{{Name: "a", Type: "classic"}}, "2.20.0", ""},
+		{"only classic queues of an ILM that declares quorum queues", []queue{{Name: "a", Type: "classic"}}, "2.21.0", "no quorum queue"},
+		{"a classic queue beside", []queue{{Name: "a", Type: "quorum", Members: 3}, {Name: "b", Type: "classic"}}, "2.21.0", ""},
+		{"no queue", nil, "2.21.0", "no queue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error
-			_ = captureStdout(t, func() { err = quorumMembership(tc.queues, 3) })
+			out := captureStdout(t, func() { err = quorumMembership(tc.queues, 3, tc.ilm) })
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("quorumMembership = %v, want %q", err, tc.want)
+			}
+			for _, q := range tc.queues {
+				if q.Type == "classic" && err == nil && !strings.Contains(out, q.Name+" is classic, not a quorum queue") {
+					t.Errorf("drive printed no line for the classic queue %s:\n%s", q.Name, out)
+				}
 			}
 		})
 	}
@@ -282,6 +290,15 @@ func TestValidateRequiresTheClusterFlags(t *testing.T) {
 		{"wait without --nodes", "wait", func(*options) {}, false},
 		{"primary", "primary", func(x *options) { x.kitFile, x.passphraseFile = "kit", "pass" }, true},
 		{"primary without the kit", "primary", func(*options) {}, false},
+		{"replace", "replace", func(x *options) { x.name = testHolder }, true},
+		{"remove without --name", "remove", func(*options) {}, false},
+		{"reboot", "reboot", func(x *options) { x.name = testHolder }, true},
+		{"reboot without --name", "reboot", func(*options) {}, false},
+		{"proxy", "proxy", func(x *options) {
+			x.name, x.vias, x.kitFile, x.passphraseFile = testHolder, []string{"a"}, "kit", "pass"
+		}, true},
+		{"proxy without --via", "proxy", func(x *options) { x.name, x.kitFile, x.passphraseFile = testHolder, "kit", "pass" }, false},
+		{"proxy without the kit", "proxy", func(x *options) { x.name, x.vias = testHolder, []string{"a"} }, false},
 		{"unknown action", "grow", func(*options) {}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,31 +312,62 @@ func TestValidateRequiresTheClusterFlags(t *testing.T) {
 	}
 }
 
-func TestSwitchoverPatch(t *testing.T) {
-	db := func(current, target string, ready int64) map[string]any {
-		return map[string]any{
-			"spec":   map[string]any{"instances": int64(3)},
-			"status": map[string]any{"currentPrimary": current, "targetPrimary": target, "readyInstances": ready},
+// TestWaitWritesTheLeader: with --out, the wait for the cluster writes the host name of the leader's node, which the
+// boot test reboots around and removes last.
+func TestWaitWritesTheLeader(t *testing.T) {
+	fastPolls(t)
+	srv := httptest.NewServer(&fakeClusterConsole{})
+	t.Cleanup(srv.Close)
+	o := options{nodeCount: 1, out: filepath.Join(t.TempDir(), "leader")}
+	var err error
+	out := captureStdout(t, func() { err = newClient(srv.URL, nil, "").waitCluster(context.Background(), o, nil, nil) })
+	if err != nil {
+		t.Fatalf("waitCluster = %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(o.out); string(got) != testHolder+"\n" {
+		t.Errorf("--out holds %q, want the leader's host name", got)
+	}
+}
+
+// TestQueueMembers: every quorum queue has a member on each of three voting nodes; below three the broker has one.
+func TestQueueMembers(t *testing.T) {
+	voting, worker := clusterNode{Role: "voting"}, clusterNode{Role: "worker"}
+	for _, tc := range []struct {
+		name  string
+		nodes []clusterNode
+		want  int
+	}{
+		{"three voting nodes", []clusterNode{voting, voting, voting}, 3},
+		{"three voting nodes and a worker", []clusterNode{voting, voting, voting, worker}, 3},
+		{"two voting nodes and a worker", []clusterNode{voting, voting, worker}, 1},
+	} {
+		if got := queueMembers(clusterState{Nodes: tc.nodes}); got != tc.want {
+			t.Errorf("%s: %d members, want %d", tc.name, got, tc.want)
 		}
 	}
-	now := time.Date(2026, 12, 1, 10, 0, 0, 123456000, time.UTC)
-	patch, err := switchoverPatch(db("ilm-db-1", "ilm-db-1", 3), "ilm-db-2", now)
-	if err != nil {
-		t.Fatal(err)
+}
+
+// TestClusterSettled: a cluster of two voting nodes is settled once its only problem is that it has two voting nodes;
+// any other problem keeps it unsettled.
+func TestClusterSettled(t *testing.T) {
+	node := func(host string) clusterNode {
+		return clusterNode{HostName: host, Role: "voting", Ready: true, EtcdHealthy: true, Talos: "v1.14.5",
+			Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 12 << 30, DataVolume: &struct{ SizeBytes, FreeBytes int64 }{}}
 	}
-	var got struct{ Status map[string]string }
-	if err := json.Unmarshal(patch, &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status["targetPrimary"] != "ilm-db-2" || got.Status["targetPrimaryTimestamp"] != "2026-12-01T10:00:00.123456Z" ||
-		got.Status["phase"] != "Switchover in progress" {
-		t.Errorf("patch %s, want the target, the plugin's RFC 3339 microsecond timestamp and the switchover phase", patch)
-	}
-	if patch, err := switchoverPatch(db("ilm-db-2", "ilm-db-2", 3), "ilm-db-2", now); patch != nil || err != nil {
-		t.Errorf("switchoverPatch = %s, %v for the primary itself, want nothing to do", patch, err)
-	}
-	if _, err := switchoverPatch(db("ilm-db-1", "ilm-db-1", 2), "ilm-db-2", now); err == nil {
-		t.Error("switchoverPatch accepted a cluster with an instance not ready")
+	two := []clusterNode{node(testHolder), node(testConsoleHolder)}
+	for _, tc := range []struct {
+		name   string
+		health condition
+		want   string
+	}{
+		{"healthy", condition{Status: conditionTrue}, ""},
+		{"two voting nodes", condition{Status: "False", Reason: "twoVotingNodes"}, ""},
+		{"a node down", condition{Status: "False", Reason: "nodeDown"}, "not healthy"},
+	} {
+		err := clusterSettled(clusterState{Nodes: two, Health: &tc.health}, 2)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: clusterSettled = %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }
 
@@ -364,5 +412,130 @@ func TestWorkloadsRolledOut(t *testing.T) {
 				t.Errorf("workloadsRolledOut = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// fakeActionConsole answers a node action: refused with refusal for the first refusals posts, then started, and read
+// back at each step of steps in turn, the last one with failure.
+type fakeActionConsole struct {
+	mu       sync.Mutex
+	refusal  string
+	refusals int
+	posted   []string
+	steps    []string
+	failure  string
+	reads    int
+}
+
+func (f *fakeActionConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, nodesPath+"/"):
+		var body map[string]bool
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if !body["confirm"] {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.posted = append(f.posted, r.URL.Path)
+		if len(f.posted) <= f.refusals {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": f.refusal, "message": "refused"})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	case r.Method == http.MethodGet && r.URL.Path == clusterPath:
+		st := map[string]any{"nodes": []any{}}
+		if len(f.posted) > f.refusals {
+			i := min(f.reads, len(f.steps)-1)
+			f.reads++
+			action := map[string]any{"action": "replace", "node": testConsoleHolder, "step": f.steps[i], "startedAt": "2026-12-03T10:00:00Z"}
+			if i == len(f.steps)-1 && f.failure != "" {
+				action["failure"] = f.failure
+			}
+			st["action"] = action
+		}
+		_ = json.NewEncoder(w).Encode(st)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// TestDriveNodeAction: a replacement is retried while the node still counts as up, then waited for step by step; a
+// failure or another refusal fails it.
+func TestDriveNodeAction(t *testing.T) {
+	fastPolls(t)
+	o := options{action: actionReplace, name: testConsoleHolder}
+	for _, tc := range []struct {
+		name    string
+		console *fakeActionConsole
+		want    string
+	}{
+		{"done", &fakeActionConsole{refusal: "node_up", refusals: 2, steps: []string{"etcd", "copies", "done"}}, ""},
+		{"failed", &fakeActionConsole{steps: []string{"etcd", "copies"}, failure: "copiesFailed"}, "failed at copies: copiesFailed"},
+		{"refused", &fakeActionConsole{refusal: "majority_at_risk", refusals: 1}, "majority_at_risk"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.console)
+			t.Cleanup(srv.Close)
+			var err error
+			out := captureStdout(t, func() { err = newClient(srv.URL, nil, "").nodeAction(context.Background(), o) })
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("nodeAction = %v, want %q\n%s", err, tc.want, out)
+			}
+			if tc.console.posted[0] != nodesPath+"/"+testConsoleHolder+"/replace" {
+				t.Errorf("posted to %v, want the replace of %s", tc.console.posted, testConsoleHolder)
+			}
+			if tc.want == "" && (len(tc.console.posted) != 3 || !strings.Contains(out, "replace "+testConsoleHolder+" step copies") ||
+				!strings.Contains(out, "replace of "+testConsoleHolder+" done")) {
+				t.Errorf("posted %d times, want 3; printed:\n%s", len(tc.console.posted), out)
+			}
+		})
+	}
+}
+
+// TestProxyPod: the web server pod runs on the given node from the image the release pins, serves its page on the
+// probed port, meets the restricted Pod Security profile and mounts no service account token.
+func TestProxyPod(t *testing.T) {
+	p, err := proxyPod("ilm2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := p.Spec.Containers[0]
+	switch {
+	case !strings.HasPrefix(c.Image, "docker.io/library/busybox") || !strings.Contains(c.Image, "@sha256:"):
+		t.Errorf("image %q, want busybox pinned by digest", c.Image)
+	case p.Spec.AutomountServiceAccountToken == nil || *p.Spec.AutomountServiceAccountToken:
+		t.Error("the pod mounts a service account token")
+	case p.Spec.NodeName != "ilm2" || p.Namespace != proxyNamespace:
+		t.Errorf("pod on %q in %q, want ilm2 in %s", p.Spec.NodeName, p.Namespace, proxyNamespace)
+	case c.ReadinessProbe.TCPSocket.Port.IntValue() != proxyPort || !strings.Contains(c.Command[2], "-p 8080"):
+		t.Errorf("the pod serves %q, probed at %v; want port %d", c.Command[2], c.ReadinessProbe.TCPSocket.Port, proxyPort)
+	case !*p.Spec.SecurityContext.RunAsNonRoot || *c.SecurityContext.AllowPrivilegeEscalation ||
+		c.SecurityContext.Capabilities.Drop[0] != "ALL" || p.Spec.SecurityContext.SeccompProfile == nil:
+		t.Error("the pod does not meet the restricted profile")
+	}
+}
+
+// TestRestConfigServerName: the API server's certificate is verified for the kubeconfig's server, or for
+// --kube-server-name when the API server of another node is reached, and always at the forwarded address.
+func TestRestConfigServerName(t *testing.T) {
+	kubeconfig := []byte(`apiVersion: v1
+kind: Config
+clusters: [{name: c, cluster: {server: "https://10.0.1.11:6443"}}]
+contexts: [{name: c, context: {cluster: c, user: u}}]
+current-context: c
+users: [{name: u, user: {}}]
+`)
+	for _, tc := range []struct{ serverName, want string }{{"", "10.0.1.11"}, {testVirtual, testVirtual}} {
+		o := options{kubeAddr: "127.0.0.1:16443", kubeServerName: tc.serverName}
+		cfg, err := o.forwardedTo("127.0.0.1:16473").restConfig(kubeconfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ServerName != tc.want || cfg.Host != "https://127.0.0.1:16473" {
+			t.Errorf("server name %q at %s, want %q at the forwarded address", cfg.ServerName, cfg.Host, tc.want)
+		}
 	}
 }

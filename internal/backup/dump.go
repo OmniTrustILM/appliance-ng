@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -92,12 +94,15 @@ const (
 
 var clusterGVK = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}
 
+// psqlStopOnError makes psql stop at the first failing statement and exit with an error.
+const psqlStopOnError = "ON_ERROR_STOP=1"
+
 func dumpCommand(database string) []string {
 	return []string{"pg_dump", "--no-owner", "--no-privileges", "--clean", "--if-exists", "-d", database}
 }
 
 func loadCommand(database string) []string {
-	return []string{"psql", "-v", "ON_ERROR_STOP=1", "-d", database}
+	return []string{"psql", "-v", psqlStopOnError, "-d", database}
 }
 
 // recreateSQL ends the other sessions of the database, drops it and creates it empty for its owner. psql quotes the
@@ -107,33 +112,64 @@ const recreateSQL = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHER
 	"SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'owner') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db')\\gexec\n"
 
 func recreateCommand(database, owner string) []string {
-	return []string{"psql", "-v", "ON_ERROR_STOP=1", "-v", "db=" + database, "-v", "owner=" + owner, "-d", "postgres"}
+	return []string{"psql", "-v", psqlStopOnError, "-v", "db=" + database, "-v", "owner=" + owner, "-d", "postgres"}
 }
+
+// The wait for the replicas after a load: how often their replay is checked and how long they may take.
+const (
+	followPoll    = 2 * time.Second
+	followTimeout = 10 * time.Minute
+)
+
+// walPositionSQL prints the primary's current WAL position; replicasCaughtUpSQL counts the replicas that have
+// replayed it, given as a validated literal.
+// primaryHoldsSQL prints t when a primary's current WAL position is at least the given one.
+const (
+	walPositionSQL      = "SELECT pg_current_wal_lsn();\n"
+	replicasCaughtUpSQL = "SELECT count(*) FROM pg_stat_replication WHERE replay_lsn >= '%s'::pg_lsn;\n"
+	primaryHoldsSQL     = "SELECT pg_current_wal_lsn() >= '%s'::pg_lsn;\n"
+)
+
+// walPosition matches the text form of a pg_lsn.
+var walPosition = regexp.MustCompile(`^[0-9A-F]{1,8}/[0-9A-F]{1,8}$`)
 
 type managedDumper struct {
 	reader client.Reader
 	cfg    *rest.Config
 	exec   execFunc
+
+	poll, followTimeout time.Duration
 }
 
 // NewManagedDumper dumps and loads the database the operator manages through CloudNativePG, by exec into the
 // primary. It runs as the postgres superuser over the local socket, so no password is involved. reader must read
-// the API server directly: it gets pods and the Cluster once per call.
+// the API server directly: it gets the Cluster once per call.
 func NewManagedDumper(reader client.Reader, cfg *rest.Config) Dumper {
 	return newManagedDumper(reader, cfg, kube.Exec)
 }
 
 func newManagedDumper(reader client.Reader, cfg *rest.Config, exec execFunc) *managedDumper {
-	return &managedDumper{reader: reader, cfg: cfg, exec: exec}
+	return &managedDumper{reader: reader, cfg: cfg, exec: exec, poll: followPoll, followTimeout: followTimeout}
+}
+
+// managedTarget is where the managed database runs: the primary's pod, the database and its owner, and how many
+// replicas are ready.
+type managedTarget struct {
+	pod, database, owner string
+	replicas             int64
+}
+
+func (t managedTarget) container() kube.Container {
+	return kube.Container{Namespace: platform.Namespace, Pod: t.pod, Name: managedContainer}
 }
 
 func (d *managedDumper) Dump(ctx context.Context, w io.Writer) error {
-	pod, database, _, err := d.target(ctx)
+	t, err := d.target(ctx)
 	if err != nil {
 		return err
 	}
 	err = dumpTo(w, func(out io.Writer) error {
-		return d.exec(ctx, d.cfg, kube.Container{Namespace: platform.Namespace, Pod: pod, Name: managedContainer}, dumpCommand(database), nil, out)
+		return d.exec(ctx, d.cfg, t.container(), dumpCommand(t.database), nil, out)
 	})
 	if err != nil {
 		return fmt.Errorf("dump the managed database: %w", err)
@@ -141,65 +177,130 @@ func (d *managedDumper) Dump(ctx context.Context, w io.Writer) error {
 	return nil
 }
 
-// Load restores a dump as the application user, so what it creates is owned by that user, not by postgres.
+// Load restores a dump on the primary as the application user, so what it creates is owned by that user, not by
+// postgres, and then waits until the ready replicas have replayed it.
 func (d *managedDumper) Load(ctx context.Context, r io.Reader) error {
-	pod, database, owner, err := d.target(ctx)
+	t, err := d.target(ctx)
 	if err != nil {
 		return err
 	}
-	role := `SET ROLE "` + strings.ReplaceAll(owner, `"`, `""`) + "\";\n"
+	role := `SET ROLE "` + strings.ReplaceAll(t.owner, `"`, `""`) + "\";\n"
 	stdin := io.MultiReader(strings.NewReader(role), r)
-	if err := d.exec(ctx, d.cfg, kube.Container{Namespace: platform.Namespace, Pod: pod, Name: managedContainer}, loadCommand(database), stdin, io.Discard); err != nil {
+	if err := d.exec(ctx, d.cfg, t.container(), loadCommand(t.database), stdin, io.Discard); err != nil {
 		return fmt.Errorf("load the managed database: %w", err)
 	}
-	return nil
+	return d.follow(ctx, t)
+}
+
+// follow waits until at least the t.replicas ready replicas have replayed the primary's WAL up to its current position.
+// After a failover, the new primary holding that position is enough.
+func (d *managedDumper) follow(ctx context.Context, t managedTarget) error {
+	if t.replicas <= 0 {
+		return nil
+	}
+	out, err := d.query(ctx, t, walPositionSQL)
+	if err != nil {
+		return err
+	}
+	if !walPosition.MatchString(out) {
+		return fmt.Errorf("the primary reports an unexpected WAL position %q", out)
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.followTimeout)
+	defer cancel()
+	caught := ""
+	for {
+		if caught, err = d.query(ctx, t, fmt.Sprintf(replicasCaughtUpSQL, out)); err == nil && atLeast(caught, t.replicas) {
+			return nil
+		}
+		if err != nil {
+			if moved, failed := d.failedOver(ctx, t, out); moved {
+				return failed
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s of %d replicas replayed the load within %s (last error: %v)", caught, t.replicas, d.followTimeout, err)
+		case <-time.After(d.poll):
+		}
+	}
+}
+
+// failedOver reports whether the primary moved from t's since the load, and fails unless the new primary holds the WAL
+// position the load ended at. A primary that cannot be read yet, or did not move, is no failover.
+func (d *managedDumper) failedOver(ctx context.Context, t managedTarget, position string) (bool, error) {
+	now, err := d.target(ctx)
+	if err != nil || now.pod == t.pod {
+		return false, nil
+	}
+	holds, err := d.query(ctx, now, fmt.Sprintf(primaryHoldsSQL, position))
+	switch {
+	case err != nil:
+		return false, nil
+	case holds != "t":
+		return true, fmt.Errorf("the primary moved from %s to %s, which lacks the load", t.pod, now.pod)
+	}
+	return true, nil
+}
+
+// atLeast reports whether the count psql printed is at least want: a replica that became ready since counts too.
+func atLeast(count string, want int64) bool {
+	n, err := strconv.ParseInt(count, 10, 64)
+	return err == nil && n >= want
+}
+
+// query runs sql through psql on the primary and returns its unaligned, trimmed answer.
+func (d *managedDumper) query(ctx context.Context, t managedTarget, sql string) (string, error) {
+	var out bytes.Buffer
+	cmd := []string{"psql", "-v", psqlStopOnError, "-tA", "-d", "postgres"}
+	if err := d.exec(ctx, d.cfg, t.container(), cmd, strings.NewReader(sql), &out); err != nil {
+		return "", fmt.Errorf("query the managed database's replication: %w", err)
+	}
+	return strings.TrimSpace(out.String()), nil
 }
 
 // Recreate replaces the database with an empty one of the same owner, so that a load starts from nothing.
 func (d *managedDumper) Recreate(ctx context.Context) error {
-	pod, database, owner, err := d.target(ctx)
+	t, err := d.target(ctx)
 	if err != nil {
 		return err
 	}
-	c := kube.Container{Namespace: platform.Namespace, Pod: pod, Name: managedContainer}
-	if err := d.exec(ctx, d.cfg, c, recreateCommand(database, owner), strings.NewReader(recreateSQL), io.Discard); err != nil {
+	if err := d.exec(ctx, d.cfg, t.container(), recreateCommand(t.database, t.owner), strings.NewReader(recreateSQL), io.Discard); err != nil {
 		return fmt.Errorf("recreate the managed database: %w", err)
 	}
 	return nil
 }
 
-// target returns the primary's pod and the database and owner of the operator's Cluster.
-func (d *managedDumper) target(ctx context.Context) (pod, database, owner string, err error) {
+// target returns the primary of the operator's Cluster, its database and owner, and its ready replicas.
+func (d *managedDumper) target(ctx context.Context) (managedTarget, error) {
 	cluster := &unstructured.Unstructured{}
 	cluster.SetGroupVersionKind(clusterGVK)
 	key := types.NamespacedName{Namespace: platform.Namespace, Name: managedClusterName}
 	if err := d.reader.Get(ctx, key, cluster); err != nil {
-		return "", "", "", fmt.Errorf("read cluster %s: %w", key, err)
+		return managedTarget{}, fmt.Errorf("read cluster %s: %w", key, err)
 	}
-	database, _, _ = unstructured.NestedString(cluster.Object, "spec", "bootstrap", "initdb", "database")
-	owner, _, _ = unstructured.NestedString(cluster.Object, "spec", "bootstrap", "initdb", "owner")
-	if database == "" || owner == "" {
-		return "", "", "", fmt.Errorf("cluster %s names no database or owner", key)
+	var t managedTarget
+	t.database, _, _ = unstructured.NestedString(cluster.Object, "spec", "bootstrap", "initdb", "database")
+	t.owner, _, _ = unstructured.NestedString(cluster.Object, "spec", "bootstrap", "initdb", "owner")
+	if t.database == "" || t.owner == "" {
+		return managedTarget{}, fmt.Errorf("cluster %s names no database or owner", key)
 	}
-	pod, err = primaryPod(ctx, d.reader)
-	return pod, database, owner, err
+	ready, _, _ := unstructured.NestedInt64(cluster.Object, "status", "readyInstances")
+	t.replicas = ready - 1
+	var err error
+	t.pod, err = primary(cluster)
+	return t, err
 }
 
-func primaryPod(ctx context.Context, reader client.Reader) (string, error) {
-	pods := &corev1.PodList{}
-	err := reader.List(ctx, pods, client.InNamespace(platform.Namespace),
-		client.MatchingLabels{"cnpg.io/cluster": managedClusterName, "cnpg.io/instanceRole": "primary"})
-	if err != nil {
-		return "", fmt.Errorf("list the primary of %s: %w", managedClusterName, err)
+// primary returns the instance the CloudNativePG status names as the current primary, whose pod has the instance's
+// name. It refuses while the status names none, or while a switchover or failover moves the primary elsewhere.
+func primary(cluster *unstructured.Unstructured) (string, error) {
+	current, _, _ := unstructured.NestedString(cluster.Object, "status", "currentPrimary")
+	target, _, _ := unstructured.NestedString(cluster.Object, "status", "targetPrimary")
+	switch {
+	case current == "":
+		return "", fmt.Errorf("cluster %s names no current primary", managedClusterName)
+	case target != "" && target != current:
+		return "", fmt.Errorf("cluster %s moves its primary from %s to %s", managedClusterName, current, target)
 	}
-	var names []string
-	for _, p := range pods.Items {
-		if p.DeletionTimestamp == nil {
-			names = append(names, p.Name)
-		}
-	}
-	if len(names) != 1 {
-		return "", fmt.Errorf("cluster %s has %d primary pods, want 1", managedClusterName, len(names))
-	}
-	return names[0], nil
+	return current, nil
 }

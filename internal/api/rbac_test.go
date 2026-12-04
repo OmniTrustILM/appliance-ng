@@ -192,7 +192,8 @@ func TestManagerRBACCoversTheBackupContent(t *testing.T) {
 		{"delete", "", "secrets", platform.Namespace, "cbom-s3-credentials", false},
 		{"update", "", "persistentvolumes", "", "", false},
 		{"create", "", "pods", platform.Namespace, "", false},
-		{"delete", "", "pods", platform.Namespace, "", false},
+		// A voting node that leaves loses its database instance and broker member, whose pods are force-deleted.
+		{"delete", "", "pods", platform.Namespace, "", true},
 		{"create", "", "pods/exec", "kube-system", "", false},
 		{"get", "", "pods", platform.Namespace, "", false},
 		{"get", "postgresql.cnpg.io", "clusters", platform.Namespace, "other", false},

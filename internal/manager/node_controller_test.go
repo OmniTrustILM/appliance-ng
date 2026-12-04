@@ -19,6 +19,7 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
+	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -47,6 +49,8 @@ type fakeNodeConfig struct {
 	replaceErr error
 	readErr    error
 	patches    []string
+	// onPatch runs after each patch, as Talos restarts what the patch changes.
+	onPatch func()
 
 	talosVersion, kubernetesVersion string
 	versionsErr                     error
@@ -110,6 +114,9 @@ func (f *fakeNodeConfig) PatchConfig(_ context.Context, patch []byte) error {
 		return err
 	}
 	f.docs = patched.Documents()
+	if f.onPatch != nil {
+		f.onPatch()
+	}
 	return nil
 }
 
@@ -205,6 +212,13 @@ type fakeTalosCluster struct {
 	nodes    map[string]talos.Node
 	fallback talos.Node
 	named    []string // the names of the nodes reached, per call
+	members  []talos.EtcdMember
+}
+
+func (c *fakeTalosCluster) EtcdMembers(context.Context) ([]talos.EtcdMember, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.members), nil
 }
 
 func (c *fakeTalosCluster) Node(name string) talos.Node {
@@ -226,7 +240,7 @@ func newNodeReconciler(node talos.Node) *NodeReconciler {
 // the one named talos-node.
 func newClusterReconciler(cluster *fakeTalosCluster) *NodeReconciler {
 	return &NodeReconciler{
-		Client: testClient, Recorder: events.NewFakeRecorder(10),
+		Client: testClient, Pods: testClient, Recorder: events.NewFakeRecorder(10),
 		Talos: func(context.Context) (talos.Node, error) { return cluster.Node("talos-node"), nil },
 		Nodes: func(context.Context) (talos.Cluster, error) { return cluster, nil },
 	}
@@ -386,7 +400,7 @@ func TestProxyChangeRequiresReboot(t *testing.T) {
 func TestNodeReconcilerWaits(t *testing.T) {
 	createAppliance(t, importedSpec())
 	r := &NodeReconciler{
-		Client: testClient, Recorder: events.NewFakeRecorder(10),
+		Client: testClient, Pods: testClient, Recorder: events.NewFakeRecorder(10),
 		Talos: func(context.Context) (talos.Node, error) { return nil, ErrNoTalosAccess },
 		Nodes: func(context.Context) (talos.Cluster, error) { return nil, ErrNoTalosAccess },
 	}
@@ -878,6 +892,83 @@ func TestTagLabelsFollowSpec(t *testing.T) {
 	}
 }
 
+// TestTagLabelsLeaveNodesWithoutEntry: a Kubernetes node that is no node of the cluster, such as one whose entry was
+// removed, loses its tag labels; its other labels stay.
+func TestTagLabelsLeaveNodesWithoutEntry(t *testing.T) {
+	spec := clusterSpec(v1alpha1.NodeRoleVoting)
+	spec.Cluster.Nodes[0].Tags = []string{"hsm"}
+	_, _, _, r := startCluster(t, spec)
+	createKubeNode(t, "departed", "192.0.2.99", "boot-9")
+	labelNode(t, "departed", map[string]string{TagLabelPrefix + "hsm": "true", "kubernetes.io/hostname": "departed"})
+
+	mustReconcileNode(t, r)
+	if got, want := nodeLabels(t, "departed"), map[string]string{"kubernetes.io/hostname": "departed"}; !maps.Equal(got, want) {
+		t.Errorf("departed labels %v, want %v", got, want)
+	}
+	if got, want := nodeLabels(t, "talos-node"), map[string]string{TagLabelPrefix + "hsm": "true"}; !maps.Equal(got, want) {
+		t.Errorf("talos-node labels %v, want %v", got, want)
+	}
+}
+
+// createPlatformPod creates the pod name in the platform namespace on the Kubernetes node node, placed with selector.
+func createPlatformPod(t *testing.T, name, node string, selector map[string]string) {
+	t.Helper()
+	ctx := context.Background()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: name},
+		Spec: corev1.PodSpec{
+			NodeName: node, NodeSelector: selector,
+			Containers: []corev1.Container{{Name: "connector", Image: "registry.example.com/connector:1"}},
+		},
+	}
+	if err := testClient.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testClient.Delete(ctx, pod, client.GracePeriodSeconds(0)) })
+}
+
+// podEvicted reports whether the platform pod name is gone or being deleted.
+func podEvicted(t *testing.T, name string) bool {
+	t.Helper()
+	pod := &corev1.Pod{}
+	err := testClient.Get(context.Background(), client.ObjectKey{Namespace: platform.Namespace, Name: name}, pod)
+	if apierrors.IsNotFound(err) {
+		return true
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pod.DeletionTimestamp != nil
+}
+
+// TestTagChangeMovesConnectors: a pod placed by a tag on a node that no longer has the tag is evicted, so that its
+// Deployment starts it on a node with the tag; pods on nodes with their tag and pods placed by no tag stay.
+func TestTagChangeMovesConnectors(t *testing.T) {
+	spec := clusterSpec(v1alpha1.NodeRoleVoting)
+	spec.Cluster.Nodes[1].Tags = []string{"hsm"}
+	_, _, _, r := startCluster(t, spec)
+	hsm := map[string]string{TagLabelPrefix + "hsm": "true"}
+	createPlatformPod(t, "stays", "node2", hsm)
+	createPlatformPod(t, "untagged", "talos-node", nil)
+	mustReconcileNode(t, r)
+	if podEvicted(t, "stays") || podEvicted(t, "untagged") {
+		t.Fatal("pods evicted although their nodes have their tags")
+	}
+
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) {
+		s.Cluster.Nodes[0].Tags = []string{"hsm"}
+		s.Cluster.Nodes[1].Tags = nil
+	})
+	createPlatformPod(t, "placed", "talos-node", hsm)
+	mustReconcileNode(t, r)
+	if !podEvicted(t, "stays") {
+		t.Error("the pod on the node that lost the tag was not evicted")
+	}
+	if podEvicted(t, "placed") || podEvicted(t, "untagged") {
+		t.Error("pods on a node with their tag or without a tag were evicted")
+	}
+}
+
 // kubernetesDocuments are the kubelet and controller manager documents Talos generates; a worker has no controller
 // manager.
 func kubernetesDocuments(voting bool) []configdoc.Document {
@@ -891,12 +982,117 @@ func kubernetesDocuments(voting bool) []configdoc.Document {
 	return []configdoc.Document{kubelet, manager}
 }
 
+// controlPlanePods creates the API server and controller manager mirror pods of the Kubernetes node, ready or not,
+// the controller manager's with the config hash hash.
+func controlPlanePods(t *testing.T, node, hash string, ready bool) {
+	t.Helper()
+	for _, name := range []string{"kube-apiserver-" + node, "kube-controller-manager-" + node} {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: name, Annotations: map[string]string{configHashAnnotation: hash}},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "i"}}},
+		}
+		if err := testClient.Create(context.Background(), pod); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = testClient.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
+		setPodReady(t, pod, ready)
+	}
+}
+
+func setPodReady(t *testing.T, pod *corev1.Pod, ready bool) {
+	t.Helper()
+	status := corev1.ConditionFalse
+	if ready {
+		status = corev1.ConditionTrue
+	}
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: status}}
+	if err := testClient.Status().Update(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// restartsManager makes a patch of tn restart the controller manager of the Kubernetes node: its mirror pod gets the
+// config hash hash.
+func restartsManager(t *testing.T, tn *fakeNodeConfig, node, hash string) {
+	tn.onPatch = func() {
+		pod := &corev1.Pod{}
+		if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: "kube-system", Name: "kube-controller-manager-" + node}, pod); err != nil {
+			t.Error(err)
+			return
+		}
+		pod.Annotations[configHashAnnotation] = hash
+		if err := testClient.Update(context.Background(), pod); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// managerHash returns the config hash of the controller manager mirror pod of the Kubernetes node.
+func managerHash(t *testing.T, node string) string {
+	t.Helper()
+	pod := &corev1.Pod{}
+	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: "kube-system", Name: "kube-controller-manager-" + node}, pod); err != nil {
+		t.Fatal(err)
+	}
+	return pod.Annotations[configHashAnnotation]
+}
+
+// TestControllerManagerRestartsOneVotingNodeAtATime: the timings reach the controller manager of one voting node at a
+// time, each once every voting node's control plane is ready and after the one before runs again; while another
+// voting node's control plane is not ready, none is patched.
+func TestControllerManagerRestartsOneVotingNodeAtATime(t *testing.T) {
+	first, second, cluster, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleVoting))
+	first.docs = append(first.docs, kubernetesDocuments(true)...)
+	second.docs = append(second.docs, kubernetesDocuments(true)...)
+	cluster.members = []talos.EtcdMember{{ID: 1, HostName: "pki", Healthy: true}, {ID: 2, HostName: "node2", Healthy: true}}
+	controlPlanePods(t, "talos-node", "old", true)
+	controlPlanePods(t, "node2", "old", false)
+
+	if _, err := reconcileNode(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.patches) != 0 || len(second.patches) != 0 {
+		t.Fatalf("patched %q and %q while node2's control plane is not ready", first.patches, second.patches)
+	}
+	wantPending(t, map[string]bool{"pki.example.com": true, "node2.example.com": true})
+
+	pod := &corev1.Pod{}
+	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: "kube-system", Name: "kube-controller-manager-node2"}, pod); err != nil {
+		t.Fatal(err)
+	}
+	setPodReady(t, pod, true)
+	for _, name := range []string{"kube-apiserver-node2"} {
+		p := &corev1.Pod{}
+		if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: "kube-system", Name: name}, p); err != nil {
+			t.Fatal(err)
+		}
+		setPodReady(t, p, true)
+	}
+	restartsManager(t, first, "talos-node", "new")
+	restartsManager(t, second, "node2", "new")
+	var firstWhenSecond string
+	patchSecond := second.onPatch
+	second.onPatch = func() { firstWhenSecond = managerHash(t, "talos-node"); patchSecond() }
+
+	mustReconcileNode(t, r)
+	if len(first.patches) != 1 || len(second.patches) != 1 {
+		t.Fatalf("patched %q and %q, want each voting node once", first.patches, second.patches)
+	}
+	if firstWhenSecond != "new" {
+		t.Errorf("node2 was patched while talos-node's controller manager ran hash %q, want it restarted first", firstWhenSecond)
+	}
+	wantPending(t, map[string]bool{"pki.example.com": false, "node2.example.com": false})
+}
+
 // TestReconcileConfiguresWorkers: a worker gets the kubelet's node-loss detection timing and pulls through the voting
 // nodes' zot; the voting node gets the controller manager's timing too and pulls through its own zot.
 func TestReconcileConfiguresWorkers(t *testing.T) {
-	voting, worker, _, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleWorker))
+	voting, worker, cluster, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleWorker))
 	voting.docs = append(voting.docs, kubernetesDocuments(true)...)
 	worker.docs = append(worker.docs, kubernetesDocuments(false)...)
+	cluster.members = []talos.EtcdMember{{ID: 1, HostName: "pki", Healthy: true}}
+	controlPlanePods(t, "talos-node", "old", true)
+	restartsManager(t, voting, "talos-node", "new")
 	issueRootCA(t)
 	zot := mirrorReconciler(voting, &fakeCluster{})
 	r.Cluster, r.Upstreams, r.Steps = zot.Cluster, zot.Upstreams, zot.Steps
@@ -988,6 +1184,59 @@ func TestReconcileRecordsRebootPerNode(t *testing.T) {
 	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, true)
 	if got := getAppliance(t).Annotations[RebootBootIDAnnotation]; got != testBootID {
 		t.Errorf("recorded boot IDs %q after node2 rebooted, want talos-node's", got)
+	}
+}
+
+// TestVotingSetChangeRebootsOnlyForANewAddress: with a proxy, a voting node that leaves only drops its address from
+// the other nodes' NO_PROXY, which their services may keep until they reboot anyway; one that comes adds its address,
+// which only a reboot passes to the services, so the nodes whose NO_PROXY gained it need one.
+func TestVotingSetChangeRebootsOnlyForANewAddress(t *testing.T) {
+	first, _, _, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleVoting))
+	spec := getAppliance(t).Spec
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.Cluster.Nodes = s.Cluster.Nodes[:1] })
+	mustReconcileNode(t, r)
+	if replaced, _ := first.lastCall(); !slices.Equal(replaced, []string{runtime.EnvironmentConfigKind}) {
+		t.Fatalf("replaced %v, want the environment without the voting node that left", replaced)
+	}
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, false)
+
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.Cluster.Nodes = spec.Cluster.Nodes })
+	mustReconcileNode(t, r)
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, true)
+	if got := getAppliance(t).Annotations[RebootBootIDAnnotation]; got != testBootID {
+		t.Errorf("recorded boot IDs %q, want only talos-node's, whose NO_PROXY gained node2", got)
+	}
+}
+
+func TestEnvironmentNeedsReboot(t *testing.T) {
+	env := func(vars map[string]string) *runtime.EnvironmentV1Alpha1 {
+		doc := runtime.NewEnvironmentV1Alpha1()
+		doc.EnvironmentVariables = vars
+		return doc
+	}
+	proxy := func(noProxy string) *runtime.EnvironmentV1Alpha1 {
+		return env(map[string]string{"HTTP_PROXY": "http://proxy:3128", "NO_PROXY": noProxy})
+	}
+	for _, tc := range []struct {
+		name     string
+		was, now *runtime.EnvironmentV1Alpha1
+		want     bool
+	}{
+		{"address dropped", proxy("localhost,10.0.0.2,10.0.0.3"), proxy("localhost,10.0.0.3"), false},
+		{"reordered", proxy("localhost,10.0.0.2,10.0.0.3"), proxy("localhost,10.0.0.3,10.0.0.2"), false},
+		{"address added", proxy("localhost,10.0.0.2"), proxy("localhost,10.0.0.2,10.0.0.3"), true},
+		{"administrator's name dropped", proxy("localhost,10.0.0.2,intranet.example.com"), proxy("localhost,10.0.0.2"), true},
+		{"administrator's network dropped", proxy("localhost,10.0.0.2,192.168.0.0/16"), proxy("localhost,10.0.0.2"), true},
+		{"proxy changed", proxy("localhost"), env(map[string]string{"HTTP_PROXY": "http://other:3128", "NO_PROXY": "localhost"}), true},
+		{"proxy removed", proxy("localhost"), env(map[string]string{}), true},
+		{"proxy set", env(map[string]string{}), proxy("localhost"), true},
+		{"not running", nil, proxy("localhost"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := environmentNeedsReboot(tc.was, tc.now); got != tc.want {
+				t.Errorf("environmentNeedsReboot = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

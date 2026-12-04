@@ -105,10 +105,14 @@ rules:
   - apiGroups: [traefik.io]
     resources: [middlewares, tlsoptions, ingressroutes]
     verbs: [get, list, watch, create, update, patch]
-  # Draining a node cordons it and evicts its pods; a join that is undone deletes the node.
+  # Draining a node cordons it, finds its pods and evicts them; a join that is undone and a node that is removed delete
+  # the node.
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
@@ -210,6 +214,10 @@ rules:
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [create]
+  # A node that is removed loses its peer certificate.
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -340,6 +348,12 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
+  # A voting node that leaves loses its database instance and broker member: the manager forgets the member from a
+  # running one by exec, deletes their volume claims and force-deletes their pods, which the node cannot confirm. A
+  # cluster going below three voting nodes recreates the broker the same way.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [delete]
   - apiGroups: [""]
     resources: [pods/exec, pods/portforward]
     verbs: [create]
@@ -347,6 +361,11 @@ rules:
     resources: [clusters]
     resourceNames: [ilm-db]
     verbs: [get]
+  # Draining the node of the database primary switches it over to a replica first.
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters/status]
+    resourceNames: [ilm-db]
+    verbs: [patch]
   - apiGroups: [k8s.keycloak.org]
     resources: [keycloaks]
     resourceNames: [ilm-keycloak]

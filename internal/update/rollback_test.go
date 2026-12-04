@@ -16,6 +16,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 	"github.com/OmniTrustILM/appliance-ng/internal/restore"
 	"github.com/OmniTrustILM/appliance-ng/internal/update"
@@ -212,6 +213,11 @@ func TestRollbackRefusals(t *testing.T) {
 			}
 			return e.backups
 		}, nil, update.ExternalDatabase},
+		{"cluster job running", func(e *jobEnv) update.JobBackups {
+			e.updated(fromBundle, toBundle, update.Timeout)
+			e.updateStatus(func(st *v1alpha1.ApplianceStatus) { st.Cluster = clusterJobs()[0].status })
+			return e.backups
+		}, nil, cluster.ReasonAddressChanging},
 		{"backup running", func(*jobEnv) update.JobBackups { return &busyBackups{} }, nil, update.BackupRunning},
 		{"another operation admitted", func(*jobEnv) update.JobBackups { return &admittingBackups{} }, nil, update.Busy},
 		{"foreign kit", func(e *jobEnv) update.JobBackups {

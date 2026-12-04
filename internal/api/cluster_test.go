@@ -106,15 +106,23 @@ func TestPutClusterAddressRefusals(t *testing.T) {
 		cluster.ReasonBusy:             {http.StatusConflict, "busy"},
 		cluster.ReasonAddressChanging:  {http.StatusConflict, "address_changing"},
 		cluster.ReasonJoining:          {http.StatusConflict, "joining"},
+		cluster.ReasonActing:           {http.StatusConflict, "node_action"},
 		cluster.ReasonAddressTaken:     {http.StatusBadRequest, "address_taken"},
 		cluster.ReasonNotInSegment:     {http.StatusBadRequest, "not_in_segment"},
 		cluster.ReasonNoConsoleAddress: {http.StatusBadRequest, "no_console_address"},
+		cluster.ReasonClusterUnhealthy: {http.StatusConflict, "cluster_unhealthy"},
 	} {
 		f.err = &cluster.Error{Reason: reason}
 		wantCode(t, h.request(http.MethodPut, pathClusterAddress, body, s), want.status, want.code)
 		if e := lastEntry(h); e.Action != string(AuditEntryActionClusterAddress) || e.Result != string(Failure) {
 			t.Errorf("%s: audit entry %+v, want a failure", reason, e)
 		}
+	}
+	f.err = &cluster.Error{Reason: cluster.ReasonClusterUnhealthy, Node: "ilm2.example.com"}
+	var unhealthy Error
+	decode(t, h.request(http.MethodPut, pathClusterAddress, body, s), &unhealthy)
+	if !strings.HasPrefix(unhealthy.Message, "Node ilm2.example.com: ") {
+		t.Errorf("refusal %+v, want it to name the node", unhealthy)
 	}
 	for console, field := range map[bool]string{false: "virtual", true: "console"} {
 		f.err = &cluster.Error{Reason: cluster.ReasonAddressTaken, Console: console}
@@ -417,6 +425,7 @@ func TestPostClusterNodes(t *testing.T) {
 		cluster.ReasonNoClusterAddress:       {http.StatusConflict, "no_cluster_address"},
 		cluster.ReasonAddressChanging:        {http.StatusConflict, "address_changing"},
 		cluster.ReasonJoining:                {http.StatusConflict, "joining"},
+		cluster.ReasonActing:                 {http.StatusConflict, "node_action"},
 		cluster.ReasonTooManyNodes:           {http.StatusConflict, "too_many_nodes"},
 		cluster.ReasonClusterUnhealthy:       {http.StatusConflict, "cluster_unhealthy"},
 		cluster.ReasonFingerprintChanged:     {http.StatusConflict, "fingerprint_changed"},

@@ -7,17 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -25,7 +29,10 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/utils/ptr"
 
+	appliance "github.com/OmniTrustILM/appliance-ng"
+	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
+	"github.com/OmniTrustILM/appliance-ng/internal/release"
 )
 
 const (
@@ -48,6 +55,8 @@ const (
 	switchoverTimeout = 10 * time.Minute
 	stepDone          = "done"
 	conditionTrue     = "True"
+	// reasonTwoVotingNodes is the reason the cluster is not healthy with two voting nodes, when nothing else is wrong.
+	reasonTwoVotingNodes = "twoVotingNodes"
 	// The ILM's PostgreSQL cluster and RabbitMQ pods.
 	dbNamespace    = "ilm"
 	dbCluster      = "ilm-db"
@@ -57,6 +66,24 @@ const (
 	execTimeout = time.Minute
 	// votingNodes is how many members every quorum queue has once the cluster has three voting nodes.
 	votingNodes = 3
+
+	actionReplace = "replace"
+	actionRemove  = "remove"
+	actionReboot  = "reboot"
+	actionProxy   = "proxy"
+	// nodeUpTimeout bounds how long a replacement waits for Kubernetes to mark the powered-off node not ready.
+	nodeUpTimeout = 5 * time.Minute
+	// actionTimeout bounds a node action once started.
+	actionTimeout = 30 * time.Minute
+	// The web server pod proxy runs on a node, in a namespace of its own without network policies.
+	proxyNamespace = "drive-proxy"
+	proxyName      = "drive-proxy"
+	proxyPort      = 8080
+	proxyPage      = "reached"
+	// proxyImage is the image the release pins by digest, which the appliance mirrors.
+	proxyImage = "busybox"
+	// proxyTimeout bounds the start of the pod and each fetch through an API server.
+	proxyTimeout = 5 * time.Minute
 )
 
 var cnpgClusters = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
@@ -79,7 +106,7 @@ type queue struct {
 	Members           int
 }
 
-// clusterCommand runs drive cluster address|add|wait|primary.
+// clusterCommand runs drive cluster address|add|wait|primary|replace|remove|reboot|proxy.
 func clusterCommand(ctx context.Context, o options) error {
 	var k *recovery.Kit
 	if o.kitFile != "" {
@@ -96,7 +123,7 @@ func clusterCommand(ctx context.Context, o options) error {
 	if err := c.signIn(ctx, o); err != nil {
 		return err
 	}
-	db := forwarded{o.kubeAddr, o.apid}
+	db := o.forwarded()
 	switch o.action {
 	case "address":
 		return c.setAddress(ctx, o)
@@ -104,6 +131,10 @@ func clusterCommand(ctx context.Context, o options) error {
 		return c.addNodes(ctx, o)
 	case "wait":
 		return c.waitCluster(ctx, o, k, db)
+	case actionReplace, actionRemove, actionReboot:
+		return c.nodeAction(ctx, o)
+	case actionProxy:
+		return proxyThroughEach(ctx, o, k.Kubeconfig)
 	default:
 		return c.switchPrimary(ctx, o, *k, db)
 	}
@@ -217,8 +248,11 @@ type clusterState struct {
 	Holder, ConsoleHolder, Leader, DatabasePrimary string
 	Nodes                                          []clusterNode
 	Join                                           *struct{ Nodes []joiningNode }
+	Action                                         *nodeActionState
 	Health                                         *condition
 }
+
+type nodeActionState struct{ Action, Node, Step, Failure string }
 
 type clusterNode struct {
 	HostName, Role, Talos, Kubernetes string
@@ -279,7 +313,8 @@ func reportJoin(nodes []joiningNode, seen map[string]string) (*failure, int) {
 
 // waitCluster waits until the cluster has o.nodeCount nodes, each ready, a healthy etcd member, caught up and running
 // the cluster's configuration, with its hardware and data volume read, and the cluster healthy; with the kit, until
-// every quorum queue has a member on every voting node.
+// every quorum queue has its members, one on each voting node from three on. With o.out it writes the host name of
+// the leader's node there.
 func (c *client) waitCluster(ctx context.Context, o options, k *recovery.Kit, db database) error {
 	step("wait for the cluster")
 	var st clusterState
@@ -301,7 +336,10 @@ func (c *client) waitCluster(ctx context.Context, o options, k *recovery.Kit, db
 	}
 	fmt.Printf("drive: %d nodes ready; address holder %s, leader %s, database primary %s\n", len(st.Nodes), st.Holder,
 		st.Leader, st.DatabasePrimary)
-	return nil
+	if o.out == "" {
+		return nil
+	}
+	return os.WriteFile(o.out, []byte(st.Leader+"\n"), 0o600)
 }
 
 // settled reads the cluster into st and checks it is settled and, with the kit, its quorum queues.
@@ -327,10 +365,39 @@ func (c *client) settled(ctx context.Context, o options, st *clusterState, k *re
 	if err != nil {
 		return err
 	}
-	return quorumMembership(queues, votingNodes)
+	ilm, err := c.ilmVersion(ctx)
+	if err != nil {
+		return err
+	}
+	return quorumMembership(queues, queueMembers(*st), ilm)
 }
 
-// clusterSettled checks that st has want nodes, all ready and caught up, and is healthy.
+// ilmVersion is the version of ILM the platform runs, as the appliance's status reports it.
+func (c *client) ilmVersion(ctx context.Context) (string, error) {
+	var st struct{ Versions struct{ ILM string } }
+	if err := c.call(ctx, http.MethodGet, "/appliance/api/v1/status", nil, &st); err != nil {
+		return "", err
+	}
+	return st.Versions.ILM, nil
+}
+
+// queueMembers is how many members each quorum queue has on the cluster st: one on each voting node from three voting
+// nodes on, else the broker's only one.
+func queueMembers(st clusterState) int {
+	voting := 0
+	for _, n := range st.Nodes {
+		if n.Role == "voting" {
+			voting++
+		}
+	}
+	if voting < votingNodes {
+		return 1
+	}
+	return votingNodes
+}
+
+// clusterSettled checks that st has want nodes, all ready and caught up, and is healthy, or has two voting nodes as its
+// only problem.
 func clusterSettled(st clusterState, want int) error {
 	if len(st.Nodes) != want {
 		return fmt.Errorf("the cluster has %d node(s), want %d", len(st.Nodes), want)
@@ -345,7 +412,7 @@ func clusterSettled(st clusterState, want int) error {
 			return fmt.Errorf("the manager has not read the hardware, versions and data volume of %s", n.HostName)
 		}
 	}
-	if st.Health == nil || st.Health.Status != conditionTrue {
+	if st.Health == nil || st.Health.Status != conditionTrue && st.Health.Reason != reasonTwoVotingNodes {
 		return errors.New("the cluster is not healthy")
 	}
 	return nil
@@ -373,23 +440,213 @@ func workloadsRolledOut(deps []appsv1.Deployment, sts []appsv1.StatefulSet) erro
 	return nil
 }
 
-// quorumMembership checks that there are queues and every one is a quorum queue with want members.
-func quorumMembership(queues []queue, want int) error {
+// quorumQueuesFrom is the first ILM version that declares quorum queues.
+var quorumQueuesFrom = semver.MustParse("2.21.0")
+
+// quorumMembership checks that there are queues and every quorum queue has want members. ILM 2.20.0 and older declare
+// classic queues, which live on one member; they are skipped with a line each. ILM version ilm and later must declare
+// a quorum queue.
+func quorumMembership(queues []queue, want int, ilm string) error {
 	if len(queues) == 0 {
 		return errors.New("RabbitMQ lists no queue")
 	}
+	v, err := semver.NewVersion(ilm)
+	if err != nil {
+		return fmt.Errorf("the platform reports ILM version %q: %w", ilm, err)
+	}
+	if !v.LessThan(quorumQueuesFrom) && !slices.ContainsFunc(queues, func(q queue) bool { return q.Type == "quorum" }) {
+		return fmt.Errorf("RabbitMQ lists no quorum queue, though ILM %s declares them", ilm)
+	}
 	for _, q := range queues {
-		if q.Type != "quorum" {
-			return fmt.Errorf("queue %s %s is %s, want a quorum queue", q.VHost, q.Name, q.Type)
-		}
-		if q.Members != want {
+		if q.Type == "quorum" && q.Members != want {
 			return fmt.Errorf("quorum queue %s %s has %d member(s), want %d", q.VHost, q.Name, q.Members, want)
 		}
 	}
 	for _, q := range queues {
+		if q.Type != "quorum" {
+			fmt.Printf("drive: queue %s %s is %s, not a quorum queue; its members are not checked\n", q.VHost, q.Name, q.Type)
+			continue
+		}
 		fmt.Printf("drive: quorum queue %s %s has %d members\n", q.VHost, q.Name, q.Members)
 	}
 	return nil
+}
+
+// nodeAction starts the action o.action on the node o.name, retrying while Kubernetes still counts the node as up,
+// and waits until the action is done, printing its steps.
+func (c *client) nodeAction(ctx context.Context, o options) error {
+	step(o.action + " " + o.name)
+	path := nodesPath + "/" + url.PathEscape(o.name) + "/" + o.action
+	var refused error
+	err := waitUntil(ctx, nodeUpTimeout, func() error {
+		err := c.call(ctx, http.MethodPost, path, map[string]bool{"confirm": true}, nil)
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && apiErr.Code != "node_up" {
+			refused = err
+			return nil
+		}
+		return err
+	})
+	if refused != nil {
+		return refused
+	}
+	if err != nil {
+		return err
+	}
+	return c.waitAction(ctx, o)
+}
+
+// waitAction waits until the action o.action on the node o.name is done, printing each step.
+func (c *client) waitAction(ctx context.Context, o options) error {
+	var failed *failure
+	last := ""
+	err := waitUntil(ctx, actionTimeout, func() error {
+		var st clusterState
+		if err := c.call(ctx, http.MethodGet, clusterPath, nil, &st); err != nil {
+			c.reconnect(ctx, o, err)
+			return err
+		}
+		a := st.Action
+		if a == nil || a.Action != o.action || a.Node != o.name {
+			return errors.New("the action is not recorded yet")
+		}
+		if a.Step != last {
+			fmt.Printf("drive: %s %s step %s\n", a.Action, a.Node, a.Step)
+			last = a.Step
+		}
+		switch {
+		case a.Failure != "":
+			failed = &failure{fmt.Errorf("the %s of %s failed at %s: %s", a.Action, a.Node, a.Step, a.Failure)}
+			return nil
+		case a.Step != stepDone:
+			return fmt.Errorf("the %s is at %s", a.Action, a.Step)
+		}
+		return nil
+	})
+	if failed != nil {
+		return failed
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("drive: %s of %s done\n", o.action, o.name)
+	return nil
+}
+
+// proxyThroughEach runs a web server pod on the node o.name and fetches its page through the API server at each of
+// o.vias, which reaches the pod network of that node from the host network of its own.
+func proxyThroughEach(ctx context.Context, o options, kubeconfig []byte) error {
+	cs, err := o.forwardedTo(o.vias[0]).clientset(kubeconfig)
+	if err != nil {
+		return err
+	}
+	step("run a web server pod on " + o.name)
+	// The namespace is this run's own: one left by another run is neither used nor deleted.
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: proxyNamespace}}
+	if _, err := cs.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); err != nil {
+		return fmt.Errorf("create namespace %s: %w", proxyNamespace, err)
+	}
+	defer func() {
+		if err := cs.CoreV1().Namespaces().Delete(context.WithoutCancel(ctx), proxyNamespace, metav1.DeleteOptions{}); err != nil {
+			fmt.Printf("drive: could not delete namespace %s: %v\n", proxyNamespace, err)
+		}
+	}()
+	if err := startProxyPod(ctx, cs, o.name); err != nil {
+		return err
+	}
+	for _, via := range o.vias {
+		through, err := o.forwardedTo(via).clientset(kubeconfig)
+		if err != nil {
+			return err
+		}
+		var page []byte
+		err = waitUntil(ctx, proxyTimeout, func() error {
+			page, err = through.CoreV1().Pods(proxyNamespace).ProxyGet("http", proxyName, strconv.Itoa(proxyPort), "/", nil).DoRaw(ctx)
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("reach the pod on %s through the API server at %s: %w", o.name, via, err)
+		}
+		if got := strings.TrimSpace(string(page)); got != proxyPage {
+			return fmt.Errorf("the pod on %s answered %q through the API server at %s, want %q", o.name, got, via, proxyPage)
+		}
+		fmt.Printf("drive: the API server at %s reaches the pod on %s\n", via, o.name)
+	}
+	return nil
+}
+
+// startProxyPod creates the web server pod on the Kubernetes node of host in proxyNamespace and waits until it is
+// ready.
+func startProxyPod(ctx context.Context, cs kubernetes.Interface, host string) error {
+	nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("list the nodes: %w", err)
+	}
+	node := nodeOf(nodes.Items, host)
+	if node == "" {
+		return fmt.Errorf("no node is named for %s", host)
+	}
+	pod, err := proxyPod(node)
+	if err != nil {
+		return err
+	}
+	if _, err := cs.CoreV1().Pods(proxyNamespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		return fmt.Errorf("create pod %s: %w", proxyName, err)
+	}
+	return waitUntil(ctx, proxyTimeout, func() error {
+		p, err := cs.CoreV1().Pods(proxyNamespace).Get(ctx, proxyName, metav1.GetOptions{})
+		switch {
+		case err != nil:
+			return err
+		case !podReady(p):
+			return fmt.Errorf("pod %s is %s", proxyName, p.Status.Phase)
+		}
+		return nil
+	})
+}
+
+// proxyPod is a pod pinned to node that serves proxyPage on proxyPort from the image the release pins, under the
+// restricted Pod Security profile and without a service account token.
+func proxyPod(node string) (*corev1.Pod, error) {
+	rel, err := release.Parse(appliance.ReleaseManifest, "release.yaml")
+	if err != nil {
+		return nil, err
+	}
+	image, err := rel.PinnedImage(proxyImage)
+	if err != nil {
+		return nil, err
+	}
+	script := fmt.Sprintf("mkdir -p /tmp/www && echo %s >/tmp/www/index.html && exec httpd -f -p %d -h /tmp/www", proxyPage, proxyPort)
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: proxyName, Namespace: proxyNamespace},
+		Spec: corev1.PodSpec{
+			NodeName:                     node,
+			AutomountServiceAccountToken: ptr.To(false),
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To[int64](65534),
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			},
+			Containers: []corev1.Container{{
+				Name: "web", Image: image, ImagePullPolicy: corev1.PullIfNotPresent,
+				Command: []string{"sh", "-c", script},
+				Ports:   []corev1.ContainerPort{{ContainerPort: proxyPort}},
+				ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+					TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(proxyPort)},
+				}},
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: ptr.To(false),
+					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}, nil
+}
+
+// podReady reports whether p is ready and not deleting.
+func podReady(p *corev1.Pod) bool {
+	return p.DeletionTimestamp == nil && slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
 }
 
 // switchPrimary switches the PostgreSQL primary over to the node of o.to, or else of the node that holds the console
@@ -500,10 +757,7 @@ func (f forwarded) messagingPod(ctx context.Context, kubeconfig []byte) (*rest.C
 		return nil, nil, "", fmt.Errorf("list the RabbitMQ pods: %w", err)
 	}
 	for _, p := range pods.Items {
-		ready := slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
-			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-		})
-		if ready && p.DeletionTimestamp == nil {
+		if podReady(&p) {
 			return cfg, cs, p.Name, nil
 		}
 	}
@@ -567,7 +821,7 @@ func (f forwarded) switchover(ctx context.Context, kubeconfig []byte, host strin
 	if err != nil {
 		return "", fmt.Errorf("read the PostgreSQL cluster: %w", err)
 	}
-	patch, err := switchoverPatch(current.Object, instance, time.Now())
+	patch, err := platform.SwitchoverPatch(current.Object, instance, time.Now())
 	switch {
 	case err != nil:
 		return "", err
@@ -600,26 +854,6 @@ func (f forwarded) primaryOn(ctx context.Context, kubeconfig []byte, instance st
 		return fmt.Errorf("the primary is %s with %d of %d instances ready", primary, ready, instances)
 	}
 	return nil
-}
-
-// switchoverPatch is the status patch that makes instance the target primary of the PostgreSQL cluster db at now, as
-// the cnpg plugin's promote writes it, or nil when instance is the primary already. It refuses a cluster whose
-// instances are not all ready.
-func switchoverPatch(db map[string]any, instance string, now time.Time) ([]byte, error) {
-	current, _, _ := unstructured.NestedString(db, "status", "currentPrimary")
-	target, _, _ := unstructured.NestedString(db, "status", "targetPrimary")
-	if current == instance && target == instance {
-		return nil, nil
-	}
-	ready, _, _ := unstructured.NestedInt64(db, "status", "readyInstances")
-	instances, _, _ := unstructured.NestedInt64(db, "spec", "instances")
-	if instances == 0 || ready != instances {
-		return nil, fmt.Errorf("the PostgreSQL cluster has %d of %d instances ready; no switchover", ready, instances)
-	}
-	return json.Marshal(map[string]any{"status": map[string]any{
-		"targetPrimary": instance, "targetPrimaryTimestamp": now.Format(metav1.RFC3339Micro),
-		"phase": "Switchover in progress", "phaseReason": "Switching over to " + instance,
-	}})
 }
 
 // nodeOf is the name of the Kubernetes node of host: its full name or its first label.

@@ -405,6 +405,13 @@ type ComponentSpec struct {
 	NodeTag string `json:"nodeTag,omitempty"`
 }
 
+// TagLabelPrefix starts the label that marks a Kubernetes node with one of its tags: the label TagLabelPrefix+<tag>
+// is "true" on the nodes with the tag.
+const TagLabelPrefix = "appliance.otilm.com/tag-"
+
+// TagLabel is the node label of tag.
+func TagLabel(tag string) string { return TagLabelPrefix + tag }
+
 // ComponentNames returns the names of the chosen components, in order.
 func (p *PlatformSpec) ComponentNames() []string {
 	names := make([]string, len(p.Components))
@@ -706,6 +713,13 @@ type ClusterStatus struct {
 	// Join is the latest addition of nodes; unset until one starts.
 	// +optional
 	Join *NodeJoin `json:"join,omitempty"`
+	// Action is the latest action on a node or on the whole cluster; unset until one starts.
+	// +optional
+	Action *NodeAction `json:"action,omitempty"`
+	// Replacing is the host name of a voting node a replace took out of the cluster nodes, until a voting node joins
+	// in its place; the platform keeps the sizing of the replaced node until then.
+	// +optional
+	Replacing string `json:"replacing,omitempty"`
 	// Leader is the node that runs the leading manager.
 	// +optional
 	Leader string `json:"leader,omitempty"`
@@ -714,13 +728,25 @@ type ClusterStatus struct {
 	DatabasePrimary string `json:"databasePrimary,omitempty"`
 }
 
-// AddressInUse returns the cluster address clients are given: the address of the latest change once it is done, ""
-// before.
+// AddressInUse returns the cluster address clients are given: the address of the latest change once it is done, until
+// then the one in use when it started, unless that is a virtual address the change no longer announces; "" before any
+// change is done and while no address in use answers.
 func (s *ClusterStatus) AddressInUse() string {
-	if s == nil || s.AddressChange == nil || s.AddressChange.Step != AddressStepDone {
+	switch {
+	case s == nil || s.AddressChange == nil:
 		return ""
+	case s.AddressChange.Step != AddressStepDone:
+		return s.AddressChange.announcedInUse()
 	}
 	return s.AddressChange.Address.Host()
+}
+
+// announcedInUse returns InUse, or "" when it is the previous virtual address, whose announcement the change removes.
+func (c *AddressChange) announcedInUse() string {
+	if c.InUse == c.Previous.Virtual && c.InUse != c.Address.Virtual {
+		return ""
+	}
+	return c.InUse
 }
 
 // Steps of an address change, in the order they run.
@@ -744,6 +770,10 @@ type AddressChange struct {
 	// Previous is the cluster address before the change, which a change failing before its endpoint step restores.
 	// +optional
 	Previous ClusterAddress `json:"previous,omitempty"`
+	// InUse is the cluster address clients were given when the change started, which they keep until it is done;
+	// unset when none was.
+	// +optional
+	InUse string `json:"inUse,omitempty"`
 	// +kubebuilder:validation:Enum=announce;reachable;endpoint;ready;done
 	Step string `json:"step"`
 	// Failure is a fixed reason the change stopped at its step; unset while it runs and once it is done.
@@ -826,6 +856,101 @@ func (j *NodeJoin) Running() bool {
 		done = done && n.Step == JoinStepDone
 	}
 	return !done
+}
+
+// Actions on a node, and on the whole cluster.
+const (
+	// NodeActionDrain moves the database primary away, cordons the node and evicts its pods, for maintenance.
+	NodeActionDrain = "drain"
+	// NodeActionUndrain takes the node back into service.
+	NodeActionUndrain = "undrain"
+	// NodeActionReboot reboots the node, a voting node drained first and taken back into service once it is back.
+	NodeActionReboot = "reboot"
+	// NodeActionShutdown shuts the node down, a voting node drained first.
+	NodeActionShutdown = "shutdown"
+	// NodeActionRemove drains the node, removes it from etcd and the cluster and resets it to maintenance mode.
+	NodeActionRemove = "remove"
+	// NodeActionReplace removes a node that is down from etcd and the cluster without reaching it.
+	NodeActionReplace = "replace"
+	// NodeActionShutdownCluster shuts every node down: the workers, then the voting nodes, the leader's node last.
+	NodeActionShutdownCluster = "shutdownCluster"
+)
+
+// Steps of a node action; each action runs some of them, in its order.
+const (
+	// ActionStepSwitchover makes a replica on another node the database primary when the node holds it.
+	ActionStepSwitchover = "switchover"
+	// ActionStepCordon marks the node as in maintenance and unschedulable.
+	ActionStepCordon = "cordon"
+	// ActionStepEvict evicts the node's pods, respecting their disruption budgets.
+	ActionStepEvict = "evict"
+	// ActionStepCopies moves the platform's copies of data off the node, shrinking the platform below three voting
+	// nodes first.
+	ActionStepCopies = "copies"
+	// ActionStepEtcd removes the node's etcd member.
+	ActionStepEtcd = "etcd"
+	// ActionStepReset wipes the node and returns it to maintenance mode.
+	ActionStepReset = "reset"
+	// ActionStepReboot reboots the node and waits until it is back.
+	ActionStepReboot = "reboot"
+	// ActionStepShutdown shuts the node down.
+	ActionStepShutdown = "shutdown"
+	// ActionStepNode deletes the node's Kubernetes node and peer certificate and closes the connections to its manager.
+	ActionStepNode = "node"
+	// ActionStepEntry removes the node from the cluster nodes of the spec.
+	ActionStepEntry = "entry"
+	// ActionStepUncordon takes the node out of maintenance and makes it schedulable.
+	ActionStepUncordon = "uncordon"
+	// ActionStepWorkers shuts the workers down.
+	ActionStepWorkers = "workers"
+	// ActionStepVoting shuts the voting nodes down.
+	ActionStepVoting = "voting"
+	ActionStepDone   = "done"
+)
+
+// NodeAction is an action on a node or on the whole cluster, resumed from its step after a restart.
+type NodeAction struct {
+	// +kubebuilder:validation:Enum=drain;undrain;reboot;shutdown;remove;replace;shutdownCluster
+	Action string `json:"action"`
+	// Node is the host name of the node; unset for an action on the whole cluster.
+	// +optional
+	Node string `json:"node,omitempty"`
+	// Role, Address, Gateway and Tags are those of the node when the action started, which Add node offers after a
+	// replacement.
+	// +optional
+	Role NodeRole `json:"role,omitempty"`
+	// +optional
+	Address string `json:"address,omitempty"`
+	// +optional
+	Gateway string `json:"gateway,omitempty"`
+	// +optional
+	Tags []string `json:"tags,omitempty"`
+	// Stray marks a node that is an etcd member or a Kubernetes node without an entry among the cluster nodes.
+	// +optional
+	Stray bool `json:"stray,omitempty"`
+	// Drains marks a reboot or shutdown that drains the node first.
+	// +optional
+	Drains bool `json:"drains,omitempty"`
+	// +kubebuilder:validation:Enum=switchover;cordon;evict;copies;etcd;reset;reboot;shutdown;node;entry;uncordon;workers;voting;done
+	Step string `json:"step"`
+	// Failure is a fixed reason the action stopped at its step; unset while it runs and once it is done.
+	// +optional
+	Failure string `json:"failure,omitempty"`
+	// BootID is the node's boot ID before its reboot; the node is back once it boots with another.
+	// +optional
+	BootID string `json:"bootID,omitempty"`
+	// RequestedAt is when the reboot, shutdown or reset of the step was requested; a resumed step does not request
+	// it again.
+	// +optional
+	RequestedAt *metav1.Time `json:"requestedAt,omitempty"`
+	StartedAt   metav1.Time  `json:"startedAt"`
+	// +optional
+	StartedBy string `json:"startedBy,omitempty"`
+}
+
+// Running reports whether the action has neither ended nor failed.
+func (a *NodeAction) Running() bool {
+	return a != nil && a.Step != ActionStepDone && a.Failure == ""
 }
 
 // NodeStatus is the observed state of one node.
@@ -1025,6 +1150,10 @@ type BackupStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Targets []TargetStatus `json:"targets,omitempty"`
+	// HostNames are the host names the backups were named after, the first node's at each backup; a target is pruned
+	// of the backups of each.
+	// +optional
+	HostNames []string `json:"hostNames,omitempty"`
 }
 
 // BackupRecord is one backup file.

@@ -1019,3 +1019,20 @@ func TestQuorumQueuesFromFirstNode(t *testing.T) {
 		t.Errorf("the operator declares the queues of ILM %s as %q, want %q", p.Spec.Version, b.Messaging.QueueType, bom.QueueTypeQuorum)
 	}
 }
+
+// TestConnectorNodeSelectorFromTag: a connector with a node tag runs only on the nodes labelled with the tag; one
+// without runs on any node.
+func TestConnectorNodeSelectorFromTag(t *testing.T) {
+	a := defaultAppliance()
+	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "ejbca-ng-connector", NodeTag: "hsm"}, {Name: "x509-compliance-provider"}}
+	_, connectors, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := connectors[0].Spec.NodeSelector, map[string]string{"appliance.otilm.com/tag-hsm": "true"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("tagged connector node selector %v, want %v", got, want)
+	}
+	if got := connectors[1].Spec.NodeSelector; got != nil {
+		t.Errorf("untagged connector node selector %v, want none", got)
+	}
+}

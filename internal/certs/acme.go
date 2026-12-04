@@ -310,6 +310,11 @@ func RemoveACME(ctx context.Context, c client.Client) error {
 	for _, name := range []string{ACMESecretName, ACMEAccountSecretName, ACMEILMEABSecretName} {
 		objects = append(objects, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: name}})
 	}
+	return deleteAll(ctx, c, objects)
+}
+
+// deleteAll deletes objects that exist.
+func deleteAll(ctx context.Context, c client.Client, objects []client.Object) error {
 	for _, o := range objects {
 		if err := c.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 			return fmt.Errorf("delete %s: %w", client.ObjectKeyFromObject(o), err)

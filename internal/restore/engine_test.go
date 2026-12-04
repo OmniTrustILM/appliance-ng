@@ -41,6 +41,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
@@ -1980,6 +1981,43 @@ func scaleTestOperator(t *testing.T, replicas int32) {
 	d.Spec.Replicas = &replicas
 	if err := testClient.Update(context.Background(), d); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRestoreRefusedWhileAClusterJobRuns refuses a restore in place while the status shows an address change, an
+// addition of nodes or a node action that runs, as after a restart before the job took the admission again.
+func TestRestoreRefusedWhileAClusterJobRuns(t *testing.T) {
+	for _, tc := range []struct {
+		status *v1alpha1.ClusterStatus
+		reason string
+	}{
+		{&v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{
+			Address: v1alpha1.ClusterAddress{Virtual: "192.0.2.100"}, Step: v1alpha1.AddressStepEndpoint, StartedAt: metav1.Now(),
+		}}, cluster.ReasonAddressChanging},
+		{&v1alpha1.ClusterStatus{Join: &v1alpha1.NodeJoin{StartedAt: metav1.Now(), Nodes: []v1alpha1.JoiningNode{
+			{HostName: "n.example.com", SetupAddress: "192.0.2.40", Fingerprint: "f", Step: v1alpha1.JoinStepEtcd},
+		}}}, cluster.ReasonJoining},
+		{&v1alpha1.ClusterStatus{Action: &v1alpha1.NodeAction{
+			Action: "drain", Node: "n.example.com", Step: "cordon", StartedAt: metav1.Now(),
+		}}, cluster.ReasonActing},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f := newRestoreFixture(t, true)
+			ctx := context.Background()
+			a := getAppliance(t)
+			a.Status.Cluster = tc.status
+			if err := testClient.Status().Update(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			var refused *cluster.Error
+			err := f.engine(testClient).Start(ctx, f.file, f.key, Options{InPlace: true})
+			if !errors.As(err, &refused) || refused.Reason != tc.reason {
+				t.Errorf("restore while a cluster job runs: %v, want %s", err, tc.reason)
+			}
+			if st := getAppliance(t).Status.Restore; st != nil {
+				t.Errorf("a refused restore left status %+v", st)
+			}
+		})
 	}
 }
 

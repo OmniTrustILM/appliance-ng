@@ -231,3 +231,47 @@ func TestDriveAccessFailsWhenARevokedKubeconfigStillWorks(t *testing.T) {
 		t.Errorf("waitRevoked = %v, want the last error", err)
 	}
 }
+
+func TestDriveKubeconfigWritesTheKitsKubeconfig(t *testing.T) {
+	key, err := recovery.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kit, err := recovery.Build(recovery.Kit{
+		BackupKey: key, Kubeconfig: []byte("token: " + testKubeSecret), Talosconfig: []byte("key: " + testTalosSecret),
+	}, testPassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	o := options{kitFile: filepath.Join(dir, "kit.tar.age"), passphraseFile: filepath.Join(dir, "kit.pass"),
+		out: filepath.Join(dir, "kubeconfig")}
+	if err := o.validate(cmdKubeconfig); err != nil {
+		t.Fatalf("validate = %v", err)
+	}
+	if err := (options{kitFile: o.kitFile}).validate(cmdKubeconfig); err == nil {
+		t.Error("validate passed without --passphrase-file and --out")
+	}
+	if err := os.WriteFile(o.kitFile, kit, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(o.passphraseFile, []byte(testPassphrase+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeconfigCommand(context.Background(), o); err != nil {
+		t.Fatalf("kubeconfigCommand = %v", err)
+	}
+	got, err := os.ReadFile(o.out)
+	if err != nil || string(got) != "token: "+testKubeSecret {
+		t.Errorf("kubeconfig = %q, %v, want the kit's", got, err)
+	}
+	if info, err := os.Stat(o.out); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("kubeconfig file = %v, %v, want mode 0600", info, err)
+	}
+	if err := os.WriteFile(o.passphraseFile, []byte("wrong"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeconfigCommand(context.Background(), o); err == nil {
+		t.Error("kubeconfigCommand opened the kit with a wrong passphrase")
+	}
+}

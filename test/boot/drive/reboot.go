@@ -59,7 +59,7 @@ func rebootNode(ctx context.Context, o options) error {
 	if err := c.signIn(ctx, o); err != nil {
 		return err
 	}
-	return c.reboot(ctx, o, k, forwarded{o.kubeAddr, o.apid})
+	return c.reboot(ctx, o, k, o.forwarded())
 }
 
 // reboot power-cycles the node, waits until the node, zot and the manager running o.managerImage are back, and

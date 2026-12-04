@@ -19,6 +19,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -221,6 +222,30 @@ func TestEnsurePeer(t *testing.T) {
 	cancel()
 	if err := EnsurePeer(cancelled, testClient, "peer-a", "peer", "a.example.com", netip.MustParseAddr("192.0.2.10")); err == nil {
 		t.Error("EnsurePeer with a cancelled context succeeded")
+	}
+}
+
+func TestRemovePeer(t *testing.T) {
+	ctx := context.Background()
+	if err := EnsurePeer(ctx, testClient, "peer-gone", "peer", "gone.example.com", netip.MustParseAddr("192.0.2.11")); err != nil {
+		t.Fatal(err)
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "peer-gone"}}
+	if err := testClient.Create(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := RemovePeer(ctx, testClient, "peer-gone"); err != nil {
+			t.Fatalf("RemovePeer: %v", err)
+		}
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvk("Certificate"))
+	if err := testClient.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: "peer-gone"}, u); !apierrors.IsNotFound(err) {
+		t.Errorf("Certificate after RemovePeer: %v, want not found", err)
+	}
+	if err := testClient.Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("Secret after RemovePeer: %v, want not found", err)
 	}
 }
 
