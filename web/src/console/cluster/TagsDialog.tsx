@@ -30,14 +30,18 @@ export function TagsDialog({ node, onSaved, onClose }: Props) {
     onClose();
   }
 
+  function cancel() {
+    if (!busy) onClose();
+  }
+
   return (
-    <Dialog title={`Tags of ${node.hostName}`} onCancel={onClose}>
+    <Dialog title={`Tags of ${node.hostName}`} onCancel={cancel}>
       <form onSubmit={(event) => void save(event)} noValidate>
         {error && <Alert tone="error">{error}</Alert>}
         <Field label="Tags" name="tags" value={tags} autoComplete="off" spellCheck={false} onChange={(e) => setTags(e.target.value)}
           hint="Short names that place connectors on the node, separated by commas. Connectors that need a tag the node loses move to another node with it." />
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button variant="secondary" onClick={cancel} disabled={busy}>Cancel</Button>
           <Button type="submit" busy={busy}>Save</Button>
         </div>
       </form>

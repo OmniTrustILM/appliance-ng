@@ -484,6 +484,23 @@ describe('node tags', () => {
     expect(await (await rowOf('ilm2.example.com')).findByText('hsm, edge')).toBeInTheDocument();
   });
 
+  it('cannot be cancelled while its save is pending, so that its answer cannot close another dialog', async () => {
+    let answer: (reply: readonly [number]) => void = () => undefined;
+    stubApi({
+      [CLUSTER]: [200, cluster(three)],
+      [TAGS('ilm2.example.com')]: () => new Promise((resolve) => { answer = resolve; }),
+    });
+    renderPage();
+    await userEvent.click((await rowOf('ilm2.example.com')).getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
+    const dialog = screen.getByRole('dialog', { name: 'Tags of ilm2.example.com' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Tags of ilm2.example.com' })).toBeInTheDocument();
+    await act(async () => { answer([200]); });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
   it('keeps the dialog open with the refusal, and closes it on Cancel without saving', async () => {
     const { sent, mock } = stubApi({
       [CLUSTER]: [200, cluster(three)],
