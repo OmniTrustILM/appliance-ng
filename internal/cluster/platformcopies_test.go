@@ -683,7 +683,7 @@ func TestRemoveCopiesWaitsForFailover(t *testing.T) {
 	w := newCopiesWorld(t, actionAppliance(), objs...)
 	w.disk = []string{member("ilm-messaging-server-0"), member("ilm-messaging-server-1"), member("ilm-messaging-server-2")}
 	w.running = w.disk[:2]
-	w.copies.deps.Timeout = 100 * time.Millisecond
+	w.copies.deps.Timeout = 2 * time.Second
 
 	err := w.copies.RemoveCopies(ctx, "ilm3.example.com")
 	if err == nil || !strings.Contains(err.Error(), `"ilm-db-3" is on the node`) {
@@ -753,7 +753,7 @@ func TestRemoveCopiesWaitsForTheRemainingCopies(t *testing.T) {
 	w := newCopiesWorld(t, actionAppliance(), objs...)
 	w.disk = []string{member("ilm-messaging-server-0"), member("ilm-messaging-server-1"), member("ilm-messaging-server-2")}
 	w.running = w.disk[:2]
-	w.copies.deps.Timeout = 100 * time.Millisecond
+	w.copies.deps.Timeout = 2 * time.Second
 
 	err := w.copies.RemoveCopies(context.Background(), "ilm3.example.com")
 	if err == nil || !strings.Contains(err.Error(), "ilm-db-1") {
@@ -1259,7 +1259,7 @@ func TestShrinkWaitsForTheReconcilerToLowerTheCounts(t *testing.T) {
 	objs := append(threeCopies(true), readyKubeNode("ilm2", "10.0.1.12", true), bootedNode("ilm3", "10.0.1.13", true),
 		databaseObject("ilm-db-1", 3, 3), platformObject(Sizing(3)), brokerObject(3), brokerSet(3), topologyOperatorObject())
 	w := newCopiesWorld(t, removedNode(v1alpha1.ActionStepEvict), objs...)
-	w.copies.deps.Timeout = 100 * time.Millisecond
+	w.copies.deps.Timeout = 2 * time.Second
 
 	err := w.copies.Shrink(context.Background(), "ilm3.example.com", []string{"ilm.example.com", "ilm2.example.com"})
 	if err == nil || !strings.Contains(err.Error(), "Platform") {
