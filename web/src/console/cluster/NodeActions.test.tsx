@@ -316,7 +316,7 @@ describe('after a replace', () => {
 
   it('offers Add node prefilled with the replaced node\'s host name, address, gateway and tags', async () => {
     stubApi({
-      [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced() })],
+      [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced(), replacing: 'ilm3.example.com' })],
       [FINGERPRINT_READ]: [200, { fingerprint: FINGERPRINT }],
       [PROBE]: [200, probe],
     });
@@ -334,7 +334,7 @@ describe('after a replace', () => {
 
   it('keeps what the new node reports when the replaced one had no address, gateway or tags', async () => {
     stubApi({
-      [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced({ address: undefined, gateway: undefined, tags: undefined }) })],
+      [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced({ address: undefined, gateway: undefined, tags: undefined }), replacing: 'ilm3.example.com' })],
       [FINGERPRINT_READ]: [200, { fingerprint: FINGERPRINT }],
       [PROBE]: [200, probe],
     });
@@ -350,7 +350,7 @@ describe('after a replace', () => {
 
   it('opens Add node from the page header without the replaced node\'s details', async () => {
     stubApi({
-      [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced() })],
+      [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced(), replacing: 'ilm3.example.com' })],
       [FINGERPRINT_READ]: [200, { fingerprint: FINGERPRINT }],
       [PROBE]: [200, probe],
     });
@@ -379,9 +379,23 @@ describe('after a replace', () => {
     expect(within(box).queryByRole('button', { name: 'Add node' })).not.toBeInTheDocument();
   });
 
+  it('stops offering it once a replacement joined under another host name', async () => {
+    stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2), voting(4)], { action: replaced() })] });
+    renderPage();
+    const box = await screen.findByLabelText('Node action');
+    expect(within(box).queryByRole('button', { name: 'Add node' })).not.toBeInTheDocument();
+  });
+
+  it('offers it after replacing a worker, which no replacement awaits', async () => {
+    stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced({ role: 'worker' }) })] });
+    renderPage();
+    const box = await screen.findByLabelText('Node action');
+    expect(within(box).getByRole('button', { name: 'Add node' })).toBeInTheDocument();
+  });
+
   it('offers it although an earlier addition of the replaced node is done', async () => {
     const join = { nodes: [{ hostName: 'ilm3.example.com', setupAddress: '192.0.2.50', step: 'done' }], startedAt: '2026-11-30T09:00:00Z' };
-    stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced(), join })] });
+    stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced(), join, replacing: 'ilm3.example.com' })] });
     renderPage();
     const box = await screen.findByLabelText('Node action');
     expect(within(box).getByRole('button', { name: 'Add node' })).toBeInTheDocument();
@@ -393,7 +407,7 @@ describe('after a replace', () => {
     stubApi({
       [CLUSTER]: () => {
         calls++;
-        return [200, cluster([voting(1), voting(2)], { action: replaced(calls === 1 ? { step: 'node' } : {}) })];
+        return [200, cluster([voting(1), voting(2)], { action: replaced(calls === 1 ? { step: 'node' } : {}), replacing: 'ilm3.example.com' })];
       },
     });
     renderPage();
@@ -404,7 +418,7 @@ describe('after a replace', () => {
   });
 
   it('does not open Add node for a replace that was already done when the page loaded', async () => {
-    stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced() })] });
+    stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced(), replacing: 'ilm3.example.com' })] });
     renderPage();
     await screen.findByLabelText('Node action');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

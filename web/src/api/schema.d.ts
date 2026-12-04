@@ -2234,6 +2234,8 @@ export interface components {
             nodes: components["schemas"]["ClusterNodeState"][];
             join?: components["schemas"]["NodeJoin"];
             action?: components["schemas"]["NodeAction"];
+            /** @description The host name of the replaced voting node whose replacement has not joined yet; absent while no replacement is pending. */
+            replacing?: string;
             health?: components["schemas"]["Condition"];
             /** @description The appliance release the cluster runs, the one to boot a new node from. */
             release?: string;

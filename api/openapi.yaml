@@ -3574,6 +3574,11 @@ components:
           $ref: '#/components/schemas/NodeJoin'
         action:
           $ref: '#/components/schemas/NodeAction'
+        replacing:
+          type: string
+          description: >-
+            The host name of the replaced voting node whose replacement has not joined yet; absent while no
+            replacement is pending.
         health:
           $ref: '#/components/schemas/Condition'
         release:

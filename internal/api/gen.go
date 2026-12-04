@@ -1910,6 +1910,9 @@ type ClusterState struct {
 
 	// Release The appliance release the cluster runs, the one to boot a new node from.
 	Release *string `json:"release,omitempty"`
+
+	// Replacing The host name of the replaced voting node whose replacement has not joined yet; absent while no replacement is pending.
+	Replacing *string `json:"replacing,omitempty"`
 }
 
 // ComponentTagWarning defines model for ComponentTagWarning.

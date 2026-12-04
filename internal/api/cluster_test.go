@@ -495,6 +495,7 @@ func TestGetCluster(t *testing.T) {
 		}}
 		st.Cluster = &v1alpha1.ClusterStatus{
 			AddressHolder: "appliance.example.com", ConsoleAddressHolder: "ilm2.example.com", Leader: "appliance.example.com", DatabasePrimary: "ilm2.example.com",
+			Replacing: "ilm4.example.com",
 			Nodes: []v1alpha1.NodeStatus{
 				{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleWorker, Address: "192.0.2.12", Ready: true, Talos: "v1.14.5",
 					Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 8 << 30, DataVolume: &v1alpha1.VolumeStatus{SizeBytes: 100, FreeBytes: 50},
@@ -534,6 +535,9 @@ func TestGetCluster(t *testing.T) {
 	}
 	if deref(state.Release) != "1.4.0" {
 		t.Errorf("release %v, want the release the cluster runs", state.Release)
+	}
+	if deref(state.Replacing) != "ilm4.example.com" {
+		t.Errorf("replacing %v, want the replaced voting node whose replacement has not joined", state.Replacing)
 	}
 }
 

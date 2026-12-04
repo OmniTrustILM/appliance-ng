@@ -35,12 +35,14 @@ export function actionRunning(action?: NodeAction) {
 
 /**
  * The details to prefill Add node with once a replace of a cluster node finished and the node is not back in the
- * cluster or joining; none for an etcd member or Kubernetes node that was no node of the cluster.
+ * cluster or joining, nor, for a voting node, replaced by a node under another host name; none for an etcd member or
+ * Kubernetes node that was no node of the cluster.
  */
 export function replacedNode(cluster: Cluster): NodePrefill | undefined {
   const { action } = cluster;
   if (action?.action !== 'replace' || action.step !== 'done' || !action.node || action.stray) return undefined;
   const host = action.node.toLowerCase();
+  if (action.role === 'voting' && cluster.replacing?.toLowerCase() !== host) return undefined;
   const present = cluster.nodes.some((n) => n.hostName.toLowerCase() === host)
     || cluster.join?.nodes.some((n) => n.hostName.toLowerCase() === host && n.step !== 'done');
   if (present) return undefined;
