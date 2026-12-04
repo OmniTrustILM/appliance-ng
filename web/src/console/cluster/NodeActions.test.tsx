@@ -417,6 +417,23 @@ describe('after a replace', () => {
     expect(await screen.findByRole('dialog', { name: 'Add nodes' })).toBeInTheDocument();
   });
 
+  it('opens Add node by itself after a replace submitted on the page that finished before the page read it again', async () => {
+    let started = false;
+    stubApi({
+      [CLUSTER]: () => [200, started
+        ? cluster([voting(1), voting(2)], { action: replaced(), replacing: 'ilm3.example.com' })
+        : cluster([voting(1), voting(2), voting(3, { ready: false })])],
+      [ACTION('ilm3.example.com', 'replace')]: () => {
+        started = true;
+        return [202];
+      },
+    });
+    renderPage();
+    const dialog = await ask('ilm3.example.com', 'Replace', 'Replace ilm3.example.com?');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Replace' }));
+    expect(await screen.findByRole('dialog', { name: 'Add nodes' })).toBeInTheDocument();
+  });
+
   it('does not open Add node for a replace that was already done when the page loaded', async () => {
     stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2)], { action: replaced(), replacing: 'ilm3.example.com' })] });
     renderPage();

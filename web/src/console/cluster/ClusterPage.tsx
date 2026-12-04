@@ -68,14 +68,19 @@ export function ClusterPage() {
   const busy = joinRunning(cluster?.join) || addressChanging(cluster?.addressChange) || acting;
   const replaced = cluster && replacedNode(cluster);
   const wasActing = useRef(false);
+  // A replace submitted on this page counts as running until the page reads the cluster again, as it can finish first.
+  const replaceSubmitted = useRef(false);
   const actionBox = useRef<HTMLElement>(null);
   // The button of a started action is off while it runs, so the focus moves on to its progress.
   const [toAction, setToAction] = useState(false);
 
   // The replace that finished while the page watched leads on to the node that takes the replaced one's place.
   useEffect(() => {
-    if (wasActing.current && !acting && replaced) setAdding('replacement');
-    if (cluster) wasActing.current = acting;
+    if ((wasActing.current || replaceSubmitted.current) && !acting && replaced) setAdding('replacement');
+    if (cluster) {
+      wasActing.current = acting;
+      replaceSubmitted.current = false;
+    }
   }, [cluster, acting, replaced]);
 
   // Runs after the dialog closed and gave focus back to its opener, once the action shows.
@@ -86,6 +91,7 @@ export function ClusterPage() {
   }, [toAction, cluster]);
 
   function started() {
+    replaceSubmitted.current = asking?.action === 'replace';
     setToAction(true);
     refresh();
   }
