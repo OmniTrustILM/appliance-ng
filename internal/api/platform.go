@@ -33,10 +33,13 @@ func (s *Server) GetPlatform(ctx context.Context, _ GetPlatformRequestObject) (G
 	if err != nil {
 		return nil, err
 	}
-	out := PlatformState{IlmVersion: installedVersion(a.Spec.Platform, s.deps.Release), SetupComplete: a.Status.Setup == v1alpha1.SetupComplete}
-	var chosen []string
+	out := PlatformState{
+		IlmVersion: installedVersion(a.Spec.Platform, s.deps.Release), SetupComplete: a.Status.Setup == v1alpha1.SetupComplete,
+		NodeTags: nodeTagCounts(a.Spec.Cluster.Nodes),
+	}
+	var chosen []v1alpha1.ComponentSpec
 	if p := a.Spec.Platform; p != nil {
-		out.HostName, chosen, out.Utils = p.HostName, p.ComponentNames(), p.Utils
+		out.HostName, chosen, out.Utils = p.HostName, p.Components, p.Utils
 	}
 	if out.Dependencies, err = s.dependenciesOf(ctx, a.Spec.Platform); err != nil {
 		return nil, err
@@ -51,7 +54,7 @@ func (s *Server) GetPlatform(ctx context.Context, _ GetPlatformRequestObject) (G
 			Title:            c.DisplayName,
 			Registered:       true,
 			Private:          c.Private,
-			Chosen:           slices.Contains(chosen, c.Name),
+			Chosen:           slices.ContainsFunc(chosen, func(cs v1alpha1.ComponentSpec) bool { return cs.Name == c.Name }),
 			NeedsCredentials: c.Private && !hasCredentials(a.Spec.Registries, c),
 			NeedsMail:        sendsMail(c) && a.Spec.Mail == nil,
 		}
@@ -61,9 +64,18 @@ func (s *Server) GetPlatform(ctx context.Context, _ GetPlatformRequestObject) (G
 		}
 		if out.Components[i].Chosen {
 			out.Components[i].State, out.Components[i].Problem = connectorState(a.Status.Connectors, c.Name)
+			placeComponent(&out.Components[i], chosen, a.Spec.Cluster.Nodes)
 		}
 	}
 	return GetPlatform200JSONResponse(out), nil
+}
+
+// placeComponent sets the node tag that the chosen components give c, and its warning among nodes.
+func placeComponent(c *PlatformComponent, chosen []v1alpha1.ComponentSpec, nodes []v1alpha1.ClusterNode) {
+	i := slices.IndexFunc(chosen, func(cs v1alpha1.ComponentSpec) bool { return cs.Name == c.Name })
+	if tag := chosen[i].NodeTag; tag != "" {
+		c.NodeTag, c.TagWarning = &tag, tagWarning(nodes, tag)
+	}
 }
 
 // connectorState returns the state and the problem the manager reports for the connector name in states; nil for
@@ -95,10 +107,13 @@ func (s *Server) PutPlatform(ctx context.Context, req PutPlatformRequestObject) 
 	if ferr == nil {
 		cbom, ferr = parseCBOM(req.Body.Cbom)
 	}
+	if ferr == nil {
+		ferr = parseComponentTags(spec.ComponentNames(), req.Body.NodeTags)
+	}
 	if ferr != nil {
 		return PutPlatform400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
 	}
-	paths, ferr, err := s.updatePlatform(ctx, spec, req.Body.IlmVersion, deps, req.Body.Utils, cbom)
+	paths, ferr, err := s.updatePlatform(ctx, spec, req.Body.IlmVersion, deps, req.Body.Utils, cbom, req.Body.NodeTags)
 	switch {
 	case apierrors.IsNotFound(err):
 		return PutPlatform409JSONResponse{ConflictJSONResponse: notSetUp()}, nil
@@ -116,15 +131,16 @@ func (s *Server) PutPlatform(ctx context.Context, req PutPlatformRequestObject) 
 // credentials, utils when it is set and the CBOM repository cbom chooses with its credentials on the Appliance and
 // returns the changed paths. It refuses a version other than the installed one, components that lack what they need
 // on the Appliance as it is written, a host name the uploaded certificate in use does not cover, and once setup is
-// complete a dependency that switches between managed and external.
-func (s *Server) updatePlatform(ctx context.Context, platform v1alpha1.PlatformSpec, version *string, deps *dependenciesInput, utils *bool, cbom *cbomInput) ([]string, *fieldError, error) {
+// complete a dependency that switches between managed and external. The node tags tags gives replace those of the
+// components unless it is nil.
+func (s *Server) updatePlatform(ctx context.Context, platform v1alpha1.PlatformSpec, version *string, deps *dependenciesInput, utils *bool, cbom *cbomInput, tags *map[string]string) ([]string, *fieldError, error) {
 	s.credentialsMu.Lock()
 	defer s.credentialsMu.Unlock()
 	var paths []string
 	var ferr *fieldError
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var err error
-		paths, ferr, err = s.tryUpdatePlatform(ctx, platform, version, deps, utils, cbom)
+		paths, ferr, err = s.tryUpdatePlatform(ctx, platform, version, deps, utils, cbom, tags)
 		return err
 	})
 	return paths, ferr, err
@@ -132,7 +148,7 @@ func (s *Server) updatePlatform(ctx context.Context, platform v1alpha1.PlatformS
 
 // tryUpdatePlatform is one attempt of updatePlatform on the Appliance as it is read now. The credentials it wrote are
 // put back when the update fails, so that a retry finds them as they were stored.
-func (s *Server) tryUpdatePlatform(ctx context.Context, platform v1alpha1.PlatformSpec, version *string, deps *dependenciesInput, utils *bool, cbom *cbomInput) ([]string, *fieldError, error) {
+func (s *Server) tryUpdatePlatform(ctx context.Context, platform v1alpha1.PlatformSpec, version *string, deps *dependenciesInput, utils *bool, cbom *cbomInput, tags *map[string]string) ([]string, *fieldError, error) {
 	a, err := s.appliance(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -142,6 +158,7 @@ func (s *Server) tryUpdatePlatform(ctx context.Context, platform v1alpha1.Platfo
 		return nil, ferr, nil
 	}
 	mergePlatform(&platform, before, deps, utils)
+	setComponentTags(&platform, tags)
 	hosts := certs.Hosts(a)
 	a.Spec.Platform = &platform
 	host, err := s.uncoveredHost(ctx, a, hosts)

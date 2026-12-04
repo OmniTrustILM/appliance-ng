@@ -737,6 +737,13 @@ spec:
                 description: Backup reports the local backups and the state of every
                   target.
                 properties:
+                  hostNames:
+                    description: |-
+                      HostNames are the host names the backups were named after, the first node's at each backup; a target is pruned
+                      of the backups of each.
+                    items:
+                      type: string
+                    type: array
                   last:
                     description: Last is the most recent backup taken.
                     properties:
@@ -837,6 +844,89 @@ spec:
                 description: Cluster is the observed state of the nodes; unset until
                   the manager first reads it.
                 properties:
+                  action:
+                    description: Action is the latest action on a node or on the whole
+                      cluster; unset until one starts.
+                    properties:
+                      action:
+                        enum:
+                        - drain
+                        - undrain
+                        - reboot
+                        - shutdown
+                        - remove
+                        - replace
+                        - shutdownCluster
+                        type: string
+                      address:
+                        type: string
+                      bootID:
+                        description: BootID is the node's boot ID before its reboot;
+                          the node is back once it boots with another.
+                        type: string
+                      drains:
+                        description: Drains marks a reboot or shutdown that drains
+                          the node first.
+                        type: boolean
+                      failure:
+                        description: Failure is a fixed reason the action stopped
+                          at its step; unset while it runs and once it is done.
+                        type: string
+                      gateway:
+                        type: string
+                      node:
+                        description: Node is the host name of the node; unset for
+                          an action on the whole cluster.
+                        type: string
+                      requestedAt:
+                        description: |-
+                          RequestedAt is when the reboot, shutdown or reset of the step was requested; a resumed step does not request
+                          it again.
+                        format: date-time
+                        type: string
+                      role:
+                        description: |-
+                          Role, Address, Gateway and Tags are those of the node when the action started, which Add node offers after a
+                          replacement.
+                        enum:
+                        - voting
+                        - worker
+                        type: string
+                      startedAt:
+                        format: date-time
+                        type: string
+                      startedBy:
+                        type: string
+                      step:
+                        enum:
+                        - switchover
+                        - cordon
+                        - evict
+                        - copies
+                        - etcd
+                        - reset
+                        - reboot
+                        - shutdown
+                        - node
+                        - entry
+                        - uncordon
+                        - workers
+                        - voting
+                        - done
+                        type: string
+                      stray:
+                        description: Stray marks a node that is an etcd member or
+                          a Kubernetes node without an entry among the cluster nodes.
+                        type: boolean
+                      tags:
+                        items:
+                          type: string
+                        type: array
+                    required:
+                    - action
+                    - startedAt
+                    - step
+                    type: object
                   addressChange:
                     description: AddressChange is the latest change of the cluster
                       address; unset until one starts.
@@ -896,6 +986,11 @@ spec:
                       failure:
                         description: Failure is a fixed reason the change stopped
                           at its step; unset while it runs and once it is done.
+                        type: string
+                      inUse:
+                        description: |-
+                          InUse is the cluster address clients were given when the change started, which they keep until it is done;
+                          unset when none was.
                         type: string
                       previous:
                         description: Previous is the cluster address before the change,
@@ -1127,6 +1222,11 @@ spec:
                     x-kubernetes-list-map-keys:
                     - hostName
                     x-kubernetes-list-type: map
+                  replacing:
+                    description: |-
+                      Replacing is the host name of a voting node a replace took out of the cluster nodes, until a voting node joins
+                      in its place; the platform keeps the sizing of the replaced node until then.
+                    type: string
                 type: object
               conditions:
                 items:
@@ -1891,10 +1991,14 @@ rules:
   - apiGroups: [traefik.io]
     resources: [middlewares, tlsoptions, ingressroutes]
     verbs: [get, list, watch, create, update, patch]
-  # Draining a node cordons it and evicts its pods; a join that is undone deletes the node.
+  # Draining a node cordons it, finds its pods and evicts them; a join that is undone and a node that is removed delete
+  # the node.
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
@@ -1996,6 +2100,10 @@ rules:
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [create]
+  # A node that is removed loses its peer certificate.
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -2126,6 +2234,12 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
+  # A voting node that leaves loses its database instance and broker member: the manager forgets the member from a
+  # running one by exec, deletes their volume claims and force-deletes their pods, which the node cannot confirm. A
+  # cluster going below three voting nodes recreates the broker the same way.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [delete]
   - apiGroups: [""]
     resources: [pods/exec, pods/portforward]
     verbs: [create]
@@ -2133,6 +2247,11 @@ rules:
     resources: [clusters]
     resourceNames: [ilm-db]
     verbs: [get]
+  # Draining the node of the database primary switches it over to a replica first.
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters/status]
+    resourceNames: [ilm-db]
+    verbs: [patch]
   - apiGroups: [k8s.keycloak.org]
     resources: [keycloaks]
     resourceNames: [ilm-keycloak]

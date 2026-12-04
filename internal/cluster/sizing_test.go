@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
@@ -79,5 +80,41 @@ func TestPlacementFromFirstNode(t *testing.T) {
 	one.Spec.Database.PgBouncer.Instances = three.Spec.Database.PgBouncer.Instances
 	if !reflect.DeepEqual(one.Spec, three.Spec) {
 		t.Errorf("growth changes more than counts and replication\n one: %+v\nthree: %+v", one.Spec, three.Spec)
+	}
+}
+
+// TestSizingOfAReplace: a voting node a replace took out of the spec keeps counting until its host is back, so the
+// copies the replace rebuilt wait for the replacement instead of the platform shrinking.
+func TestSizingOfAReplace(t *testing.T) {
+	without := func(host string) []v1alpha1.ClusterNode {
+		nodes := actionAppliance().Spec.Cluster.Nodes
+		return slices.DeleteFunc(nodes, func(n v1alpha1.ClusterNode) bool { return n.HostName == host })
+	}
+	stray := &v1alpha1.NodeAction{Action: v1alpha1.NodeActionRemove, Node: "ilm5", Role: v1alpha1.NodeRoleVoting, Stray: true, Step: v1alpha1.ActionStepDone}
+	for _, tc := range []struct {
+		name      string
+		nodes     []v1alpha1.ClusterNode
+		replacing string
+		act       *v1alpha1.NodeAction
+		voting    int
+	}{
+		{"replace pending", without("ilm3.example.com"), "ilm3.example.com", nil, 3},
+		{"replace pending, stray removed since", without("ilm3.example.com"), "ilm3.example.com", stray, 3},
+		{"replace pending, host rejoined", actionAppliance().Spec.Cluster.Nodes, "ilm3.example.com", nil, 3},
+		{"no replace pending", without("ilm3.example.com"), "", nil, 2},
+		{"remove done", without("ilm3.example.com"), "", &v1alpha1.NodeAction{Action: v1alpha1.NodeActionRemove, Node: "ilm3.example.com", Role: v1alpha1.NodeRoleVoting, Step: v1alpha1.ActionStepDone}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := actionAppliance()
+			a.Spec.Cluster.Nodes = tc.nodes
+			a.Status.Cluster.Replacing = tc.replacing
+			a.Status.Cluster.Action = tc.act
+			if got := sizingVoting(a); got != tc.voting {
+				t.Errorf("sizingVoting = %d, want %d", got, tc.voting)
+			}
+			if got := SizingOf(a); got != Sizing(tc.voting) {
+				t.Errorf("SizingOf = %+v, want %+v", got, Sizing(tc.voting))
+			}
+		})
 	}
 }

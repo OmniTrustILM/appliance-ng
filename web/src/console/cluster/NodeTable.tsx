@@ -1,5 +1,7 @@
 import { Badge } from '../../components/Badge';
 import { formatBytes } from '../shared/format';
+import { Button } from '../../components/Button';
+import type { Ask } from './NodeActionDialog';
 import type { Cluster, ClusterNode } from './useCluster';
 
 const CELL = 'px-3 py-2.5 align-top';
@@ -23,12 +25,38 @@ function NodeState({ node }: Readonly<{ node: ClusterNode }>) {
   return (
     <>
       <Badge tone={node.ready ? 'ok' : 'bad'}>{node.ready ? 'Ready' : 'Not ready'}</Badge>
+      {node.maintenance && <div className="mt-1"><Badge tone="wait">Maintenance</Badge></div>}
       {problems.map((p) => <div key={p} className={NOTE}>{p}</div>)}
     </>
   );
 }
 
-function NodeRow({ cluster, node }: Readonly<{ cluster: Cluster; node: ClusterNode }>) {
+const SMALL = '!h-8 !px-3 !text-[13px]';
+
+/** The actions a node offers: Replace only for a node that is down. */
+function NodeActions({ node, locked, onAsk }: Readonly<{ node: ClusterNode; locked: boolean; onAsk: (ask: Ask) => void }>) {
+  const offered: [string, Ask][] = [
+    node.maintenance ? ['Undrain', { action: 'undrain', node }] : ['Drain', { action: 'drain', node }],
+    ['Reboot', { action: 'reboot', node }],
+    ['Shut down', { action: 'shutdown', node }],
+    ['Remove', { action: 'remove', node }],
+    ...(node.ready ? [] : [['Replace', { action: 'replace', node }] as [string, Ask]]),
+  ];
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {offered.map(([label, ask]) => (
+        <Button key={label} variant="secondary" className={SMALL} disabled={locked} aria-label={`${label} ${node.hostName}`} onClick={() => onAsk(ask)}>
+          {label}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+type Handlers = { onAsk: (ask: Ask) => void; onEditTags: (node: ClusterNode) => void };
+type RowProps = Readonly<{ cluster: Cluster; node: ClusterNode; locked: boolean } & Handlers>;
+
+function NodeRow({ cluster, node, locked, onAsk, onEditTags }: RowProps) {
   return (
     <tr className="border-t border-divider">
       <td className={`${CELL} [overflow-wrap:anywhere]`}>
@@ -53,25 +81,34 @@ function NodeRow({ cluster, node }: Readonly<{ cluster: Cluster; node: ClusterNo
       <td className={`${CELL} text-[13px]`}>
         {node.dataVolume ? `${formatBytes(node.dataVolume.freeBytes)} free of ${formatBytes(node.dataVolume.sizeBytes)}` : 'Unknown'}
       </td>
-      <td className={`${CELL} font-mono text-[13px]`}>{node.tags.length > 0 ? node.tags.join(', ') : '—'}</td>
+      <td className={`${CELL} text-[13px]`}>
+        <div className="font-mono">{node.tags.length > 0 ? node.tags.join(', ') : '—'}</div>
+        <Button variant="secondary" className={`mt-1.5 ${SMALL}`} aria-label={`Edit the tags of ${node.hostName}`} onClick={() => onEditTags(node)}>Edit</Button>
+      </td>
+      <td className={CELL}><NodeActions node={node} locked={locked} onAsk={onAsk} /></td>
     </tr>
   );
 }
 
-/** The nodes of the cluster with their role, status, versions, size, free space, tags and the roles they hold. */
-export function NodeTable({ cluster }: Readonly<{ cluster: Cluster }>) {
+type TableProps = Readonly<{ cluster: Cluster; locked: boolean } & Handlers>;
+
+/**
+ * The nodes of the cluster with their role, status, versions, size, free space, tags, the roles they hold and the
+ * actions on them, which are off while locked; tags can be edited at any time.
+ */
+export function NodeTable({ cluster, locked, onAsk, onEditTags }: TableProps) {
   return (
     <div className="-mx-5 overflow-x-auto sm:mx-0">
-      <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+      <table className="w-full min-w-[980px] border-collapse text-left text-sm">
         <thead className="text-xs uppercase tracking-[0.06em] text-content-subtle">
           <tr>
-            {['Node', 'Role', 'Status', 'Versions', 'Size', 'Data volume', 'Tags'].map((h) => (
+            {['Node', 'Role', 'Status', 'Versions', 'Size', 'Data volume', 'Tags', 'Actions'].map((h) => (
               <th key={h} scope="col" className={`${CELL} font-semibold`}>{h}</th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {cluster.nodes.map((node) => <NodeRow key={node.hostName} cluster={cluster} node={node} />)}
+          {cluster.nodes.map((node) => <NodeRow key={node.hostName} cluster={cluster} node={node} locked={locked} onAsk={onAsk} onEditTags={onEditTags} />)}
         </tbody>
       </table>
     </div>

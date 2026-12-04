@@ -12,7 +12,7 @@ const managed = { database: { mode: 'managed' }, messaging: { mode: 'managed' },
 const platform = (components: object[], over: object = {}) =>
   [200, {
     ilmVersion: '2.17.0', hostName: 'ilm.example.test', components, dependencies: managed, utils: false, cbom: { enabled: false, storage: 'appliance' },
-    setupComplete: true, ...over,
+    setupComplete: true, nodeTags: [], ...over,
   }] as const;
 const externalDatabase = {
   ...managed,
@@ -439,5 +439,74 @@ describe('PlatformPage', () => {
     open();
     await screen.findByLabelText('ILM version');
     expect(screen.queryByRole('button', { name: 'Set a new ILM administrator password' })).not.toBeInTheDocument();
+  });
+
+  describe('node tags', () => {
+    const tagged = { nodeTags: [{ tag: 'hsm', nodes: 2 }, { tag: 'usb', nodes: 1, warning: 'tagMatchesOneNode' }] };
+
+    it('places a chosen connector on the nodes with a tag and sends the tags of the chosen connectors', async () => {
+      const { sent } = stubApi({
+        'GET /appliance/api/v1/platform': platform([component('scanner', { chosen: true }), component('vault', { chosen: true, nodeTag: 'hsm' }), component('discovery')], tagged),
+        'PUT /appliance/api/v1/platform': [202],
+      });
+      open();
+      const vault = await screen.findByLabelText('Vault runs on');
+      expect(vault).toHaveValue('hsm');
+      expect(screen.getByLabelText('Scanner runs on')).toHaveValue('');
+      expect(screen.queryByLabelText('Discovery runs on')).not.toBeInTheDocument();
+      expect(within(vault).getAllByRole('option').map((o) => o.textContent)).toEqual(['Any node', 'Nodes tagged hsm (2 nodes)', 'Nodes tagged usb (1 node)']);
+      await userEvent.selectOptions(screen.getByLabelText('Scanner runs on'), 'usb');
+      expect(screen.getByText(/only one node has the tag usb/i)).toBeInTheDocument();
+      await userEvent.selectOptions(vault, '');
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(await screen.findByText(/install in the background/i)).toBeInTheDocument();
+      expect(sent['PUT /appliance/api/v1/platform']).toEqual([{ hostName: 'ilm.example.test', components: ['scanner', 'vault'], nodeTags: { scanner: 'usb' } }]);
+    });
+
+    it('warns of a saved tag no node has and sends no tags when none was changed', async () => {
+      const { sent } = stubApi({
+        'GET /appliance/api/v1/platform': platform([component('vault', { chosen: true, nodeTag: 'gone', tagWarning: 'tagMatchesNoNode' })], tagged),
+        'PUT /appliance/api/v1/platform': [202],
+      });
+      open();
+      expect(await screen.findByLabelText('Vault runs on')).toHaveValue('gone');
+      expect(screen.getByRole('option', { name: 'Nodes tagged gone (no node)' })).toBeInTheDocument();
+      expect(screen.getByText(/no node has the tag gone/i)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Cluster page' })).toHaveAttribute('href', '/cluster');
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await screen.findByText(/install in the background/i);
+      expect(sent['PUT /appliance/api/v1/platform']).toEqual([{ hostName: 'ilm.example.test', components: ['vault'] }]);
+    });
+
+    it('drops the tag of a connector that is no longer chosen and shows no placement without tags', async () => {
+      const { sent } = stubApi({
+        'GET /appliance/api/v1/platform': platform([component('vault', { chosen: true }), component('scanner', { chosen: true })], tagged),
+        'PUT /appliance/api/v1/platform': [202],
+      });
+      open();
+      await userEvent.selectOptions(await screen.findByLabelText('Vault runs on'), 'hsm');
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Vault' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await screen.findByText(/install in the background/i);
+      expect(sent['PUT /appliance/api/v1/platform']).toEqual([{ hostName: 'ilm.example.test', components: ['scanner'], nodeTags: {} }]);
+    });
+
+    it('shows no placement while no node has a tag', async () => {
+      stubApi({ 'GET /appliance/api/v1/platform': platform([component('vault', { chosen: true })]) });
+      open();
+      expect(await screen.findByRole('checkbox', { name: 'Vault' })).toBeChecked();
+      expect(screen.queryByLabelText('Vault runs on')).not.toBeInTheDocument();
+    });
+
+    it('shows a refused tag', async () => {
+      stubApi({
+        'GET /appliance/api/v1/platform': platform([component('vault', { chosen: true })], tagged),
+        'PUT /appliance/api/v1/platform': [400, { code: 'invalid', field: 'nodeTags', message: 'Only chosen connectors are placed with a node tag.' }],
+      });
+      open();
+      await userEvent.selectOptions(await screen.findByLabelText('Vault runs on'), 'hsm');
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(await screen.findByText('Only chosen connectors are placed with a node tag.')).toBeInTheDocument();
+    });
   });
 });

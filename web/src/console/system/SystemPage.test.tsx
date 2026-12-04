@@ -1,6 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
 import { stubApi } from '../../setup/test-utils';
 import { SystemPage } from './SystemPage';
 
@@ -107,5 +108,40 @@ describe('SystemPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Restart' }));
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Restart' }));
     expect(await screen.findByText(/appliance cannot be reached/i)).toBeInTheDocument();
+  });
+
+  describe('on a cluster', () => {
+    const clusterStatus = (voting: number) => [200, { setup: 'complete', conditions: [], versions: {}, rebootRequired: false, cluster: { nodes: 4, ready: 4, voting } }] as const;
+
+    it('sends the restart and shutdown of a node to the Cluster page when several voting nodes run', async () => {
+      stubApi({ 'GET /appliance/api/v1/status': clusterStatus(3) });
+      render(<MemoryRouter><SystemPage /></MemoryRouter>);
+      expect(await screen.findByRole('link', { name: /cluster page/i })).toHaveAttribute('href', '/cluster');
+      expect(screen.queryByRole('button', { name: 'Restart' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Shut down' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the buttons for the only voting node, which restarts at once', async () => {
+      const { sent } = stubApi({ 'GET /appliance/api/v1/status': clusterStatus(1), 'POST /appliance/api/v1/system/reboot': [202] });
+      render(<MemoryRouter><SystemPage /></MemoryRouter>);
+      expect(await screen.findByText('No restart is needed.')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /cluster page/i })).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Restart' }));
+      await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Restart' }));
+      expect(await screen.findByText(/is restarting/i)).toBeInTheDocument();
+      // No node is named: the server takes the only voting node.
+      expect(sent['POST /appliance/api/v1/system/reboot']).toEqual([{ confirm: true }]);
+    });
+
+    it('reports another operation that holds the only voting node back', async () => {
+      stubApi({
+        'GET /appliance/api/v1/status': clusterStatus(1),
+        'POST /appliance/api/v1/system/shutdown': [409, { code: 'busy', message: 'Another operation is running; try again once it ends.' }],
+      });
+      render(<MemoryRouter><SystemPage /></MemoryRouter>);
+      await userEvent.click(await screen.findByRole('button', { name: 'Shut down' }));
+      await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Shut down' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Another operation is running');
+    });
   });
 });

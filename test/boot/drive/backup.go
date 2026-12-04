@@ -56,7 +56,7 @@ func backupNow(ctx context.Context, o options) error {
 	if err := c.signIn(ctx, o); err != nil {
 		return err
 	}
-	return c.backUp(ctx, o, k, forwarded{o.kubeAddr, o.apid})
+	return c.backUp(ctx, o, k, o.forwarded())
 }
 
 // backUp adds the targets, backs up, checks the backup and checks that no manager log holds a target secret or a
@@ -293,10 +293,14 @@ func (c *client) checkBackup(ctx context.Context, o options, k recovery.Kit, nam
 	if err != nil {
 		return err
 	}
-	if manifest.HostName != o.hostName {
+	want := o.firstNode
+	if want == "" {
+		want = o.hostName
+	}
+	if manifest.HostName != want {
 		return errors.New("the host name in the backup's manifest is not the one the boot test set")
 	}
-	if hostName != o.hostName {
+	if hostName != want {
 		return errors.New("the host name in the backup's " + memberAppl + " is not the one the boot test set")
 	}
 	return nil

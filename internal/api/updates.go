@@ -490,7 +490,7 @@ func updateRefusal(err error) (restoreAnswer, bool) {
 	if _, ok := blockedReasons[e.Reason]; ok {
 		return answerUpdateBlocked, true
 	}
-	return restoreAnswer{}, false
+	return clusterJobRefusal(e.Reason)
 }
 
 func validVersion(v string) bool {

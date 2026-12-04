@@ -66,11 +66,20 @@ func writeDump(_ call, stdout io.Writer) error {
 
 func cnpgCluster(t *testing.T, name string, initdb map[string]any) {
 	t.Helper()
+	cnpgClusterWithStatus(t, name, initdb, nil)
+}
+
+// cnpgClusterWithStatus creates a CloudNativePG Cluster whose status is status, as the operator reports it.
+func cnpgClusterWithStatus(t *testing.T, name string, initdb, status map[string]any) {
+	t.Helper()
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster",
 		"metadata": map[string]any{"namespace": "ilm", "name": name},
 		"spec":     map[string]any{"bootstrap": map[string]any{"initdb": initdb}},
 	}}
+	if status != nil {
+		u.Object["status"] = status
+	}
 	if err := testClient.Create(context.Background(), u); err != nil {
 		t.Fatal(err)
 	}
@@ -91,10 +100,8 @@ func cnpgPod(t *testing.T, name, cluster, role string) {
 
 func managedCluster(t *testing.T, owner string) {
 	t.Helper()
-	cnpgCluster(t, "ilm-db", map[string]any{"database": "ilmdb", "owner": owner})
-	cnpgPod(t, "ilm-db-1", "ilm-db", "replica")
-	cnpgPod(t, "ilm-db-2", "ilm-db", "primary")
-	cnpgPod(t, "other-1", "other", "primary")
+	cnpgClusterWithStatus(t, "ilm-db", map[string]any{"database": "ilmdb", "owner": owner},
+		map[string]any{"currentPrimary": "ilm-db-2", "targetPrimary": "ilm-db-2"})
 }
 
 func TestManagedDumpCommand(t *testing.T) {
@@ -187,16 +194,152 @@ func TestManagedLoadSetsRole(t *testing.T) {
 	}
 }
 
-func TestManagedDumperNeedsOnePrimary(t *testing.T) {
-	cnpgCluster(t, "ilm-db", map[string]any{"database": "ilmdb", "owner": "ilm"})
-	d := newManagedDumper(testClient, nil, (&fakeExec{}).exec)
-	if err := d.Dump(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "primary") {
-		t.Errorf("without a primary: %v", err)
+// replicaExec answers a load and the replication queries of a primary whose replicas report caught, the number
+// that has replayed the primary's WAL position after the load, at each poll in turn.
+func replicaExec(caught ...string) *fakeExec {
+	polls := 0
+	return &fakeExec{handler: func(c call, stdout io.Writer) error {
+		switch {
+		case strings.Contains(c.stdin, "pg_current_wal_lsn()"):
+			_, err := io.WriteString(stdout, "0/5000060\n")
+			return err
+		case strings.Contains(c.stdin, "pg_stat_replication"):
+			n := caught[min(polls, len(caught)-1)]
+			polls++
+			_, err := io.WriteString(stdout, n+"\n")
+			return err
+		}
+		return nil
+	}}
+}
+
+// TestLoadWaitsForReplicas checks that a load runs on the primary and returns only once every ready replica has
+// replayed the primary's WAL up to where the load ended, and fails when they do not within the wait.
+func TestLoadWaitsForReplicas(t *testing.T) {
+	cnpgClusterWithStatus(t, "ilm-db", map[string]any{"database": "ilmdb", "owner": "ilm"},
+		map[string]any{"currentPrimary": "ilm-db-3", "targetPrimary": "ilm-db-3", "readyInstances": int64(3)})
+	f := replicaExec("0", "1", "2")
+	d := newManagedDumper(testClient, nil, f.exec)
+	d.poll = time.Millisecond
+	if err := d.Load(context.Background(), strings.NewReader(dumpText)); err != nil {
+		t.Fatal(err)
 	}
+	if len(f.calls) != 5 {
+		t.Fatalf("%d execs, want the load, the WAL position and three polls", len(f.calls))
+	}
+	for _, c := range f.calls {
+		if c.pod != "ilm-db-3" {
+			t.Errorf("exec in %s, want the primary ilm-db-3", c.pod)
+		}
+	}
+	if !strings.HasSuffix(f.calls[0].stdin, dumpText) {
+		t.Errorf("the first exec is not the load: %q", f.calls[0].stdin)
+	}
+	if poll := f.calls[4].stdin; !strings.Contains(poll, "'0/5000060'") {
+		t.Errorf("poll = %q, want it to compare with the WAL position after the load", poll)
+	}
+
+	// A replica that became ready after the load started counts too.
+	f = replicaExec("1", "3")
+	d = newManagedDumper(testClient, nil, f.exec)
+	d.poll, d.followTimeout = time.Millisecond, time.Second
+	if err := d.Load(context.Background(), strings.NewReader(dumpText)); err != nil {
+		t.Errorf("more replicas than ready at the load: %v", err)
+	}
+
+	f = replicaExec("1")
+	d = newManagedDumper(testClient, nil, f.exec)
+	d.poll, d.followTimeout = time.Millisecond, 20*time.Millisecond
+	if err := d.Load(context.Background(), strings.NewReader(dumpText)); err == nil || !strings.Contains(err.Error(), "replica") {
+		t.Errorf("error = %v, want the replicas that did not follow", err)
+	}
+}
+
+// TestLoadFollowsAFailover: once the primary that took the load fails over, whether it stops answering or answers as a
+// demoted instance without replicas, the load is replayed when the new primary holds its WAL position, and fails when
+// it does not.
+func TestLoadFollowsAFailover(t *testing.T) {
+	for holds, ok := range map[string]bool{"t": true, "f": false} {
+		t.Run("new primary holds "+holds, func(t *testing.T) { loadThroughFailover(t, holds, ok, false) })
+		t.Run("demoted primary answers, new primary holds "+holds, func(t *testing.T) { loadThroughFailover(t, holds, ok, true) })
+	}
+}
+
+// loadThroughFailover loads while the primary fails over to ilm-db-1, whose WAL position check answers holds. The
+// former primary then answers that no replica follows it when answers is set, and fails otherwise.
+func loadThroughFailover(t *testing.T, holds string, ok, answers bool) {
+	cnpgClusterWithStatus(t, "ilm-db", map[string]any{"database": "ilmdb", "owner": "ilm"},
+		map[string]any{"currentPrimary": "ilm-db-3", "targetPrimary": "ilm-db-3", "readyInstances": int64(3)})
+	failover := func() error {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("postgresql.cnpg.io/v1")
+		u.SetKind("Cluster")
+		if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: "ilm", Name: "ilm-db"}, u); err != nil {
+			return err
+		}
+		u.Object["status"] = map[string]any{"currentPrimary": "ilm-db-1", "targetPrimary": "ilm-db-1", "readyInstances": int64(2)}
+		return testClient.Update(context.Background(), u)
+	}
+	f := &fakeExec{handler: func(c call, stdout io.Writer) error {
+		switch {
+		case strings.Contains(c.stdin, "pg_current_wal_lsn() >="):
+			_, err := io.WriteString(stdout, holds+"\n")
+			return err
+		case strings.Contains(c.stdin, "pg_current_wal_lsn()"):
+			_, err := io.WriteString(stdout, "0/5000060\n")
+			return err
+		case strings.Contains(c.stdin, "pg_stat_replication"):
+			if err := failover(); err != nil {
+				return err
+			}
+			if answers {
+				_, err := io.WriteString(stdout, "0\n")
+				return err
+			}
+			return errors.New("the former primary does not answer")
+		}
+		return nil
+	}}
+	d := newManagedDumper(testClient, nil, f.exec)
+	d.poll, d.followTimeout = time.Millisecond, time.Second
+	if err := d.Load(context.Background(), strings.NewReader(dumpText)); ok != (err == nil) {
+		t.Errorf("Load = %v", err)
+	}
+	if last := f.calls[len(f.calls)-1]; last.pod != "ilm-db-1" || !strings.Contains(last.stdin, "'0/5000060'") {
+		t.Errorf("last exec %+v, want the new primary checked against the load's WAL position", last)
+	}
+}
+
+// TestDumpFromPrimary checks that the dump runs on the primary the CloudNativePG status names, whatever the pods'
+// role labels say, and is refused while no primary is named or a switchover or failover is under way.
+func TestDumpFromPrimary(t *testing.T) {
+	initdb := map[string]any{"database": "ilmdb", "owner": "ilm"}
 	cnpgPod(t, "ilm-db-1", "ilm-db", "primary")
-	cnpgPod(t, "ilm-db-2", "ilm-db", "primary")
-	if err := d.Dump(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "primary") {
-		t.Errorf("with two primaries: %v", err)
+	cnpgPod(t, "ilm-db-2", "ilm-db", "replica")
+	cnpgPod(t, "ilm-db-3", "ilm-db", "replica")
+	t.Run("current primary", func(t *testing.T) {
+		cnpgClusterWithStatus(t, "ilm-db", initdb, map[string]any{"currentPrimary": "ilm-db-3", "targetPrimary": "ilm-db-3"})
+		f := &fakeExec{handler: writeDump}
+		if err := newManagedDumper(testClient, nil, f.exec).Dump(context.Background(), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.calls) != 1 || f.calls[0].pod != "ilm-db-3" {
+			t.Errorf("execs = %+v, want one in ilm-db-3", f.calls)
+		}
+	})
+	for name, status := range map[string]map[string]any{
+		"no primary": {},
+		"switchover": {"currentPrimary": "ilm-db-1", "targetPrimary": "ilm-db-3"},
+		"failover":   {"currentPrimary": "ilm-db-1", "targetPrimary": "pending"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cnpgClusterWithStatus(t, "ilm-db", initdb, status)
+			f := &fakeExec{handler: writeDump}
+			err := newManagedDumper(testClient, nil, f.exec).Dump(context.Background(), io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "primary") || len(f.calls) != 0 {
+				t.Errorf("error = %v, execs = %d; want a refusal naming the primary and no exec", err, len(f.calls))
+			}
+		})
 	}
 }
 

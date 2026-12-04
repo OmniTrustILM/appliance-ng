@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { api } from '../../api/client';
 import { Alert } from '../../components/Alert';
 import { Button } from '../../components/Button';
@@ -49,6 +50,11 @@ function RebootState({ status, error }: Readonly<{ status?: Status; error?: stri
   return <Loading />;
 }
 
+/** Whether the cluster has several voting nodes, which are restarted and shut down from the Cluster page. */
+function severalVoting(status?: Status) {
+  return !!status?.cluster && status.cluster.voting > 1;
+}
+
 /** Shows whether the node needs a restart and restarts or shuts it down after a confirmation. */
 export function SystemPage() {
   const { status, error } = useStatus();
@@ -84,10 +90,17 @@ export function SystemPage() {
         <div ref={outcomeBox} tabIndex={-1} className="outline-none">
           {outcome && <Alert tone={outcome.tone}>{outcome.text}</Alert>}
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Button busy={running === 'reboot'} disabled={running !== undefined} onClick={() => setAsking('reboot')}>Restart</Button>
-          <Button variant="secondary" busy={running === 'shutdown'} disabled={running !== undefined} onClick={() => setAsking('shutdown')}>Shut down</Button>
-        </div>
+        {severalVoting(status) ? (
+          <p className="text-sm text-content-muted">
+            The appliance is a cluster: restart or shut down its nodes on the <Link className="text-brand hover:underline" to="/cluster">Cluster page</Link>,
+            where a voting node is drained first and the cluster keeps its majority.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button busy={running === 'reboot'} disabled={running !== undefined} onClick={() => setAsking('reboot')}>Restart</Button>
+            <Button variant="secondary" busy={running === 'shutdown'} disabled={running !== undefined} onClick={() => setAsking('shutdown')}>Shut down</Button>
+          </div>
+        )}
       </Card>
       {asking && (
         <ConfirmDialog

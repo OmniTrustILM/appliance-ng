@@ -31,8 +31,9 @@
 # gateway forwards host ports, bound to 127.0.0.1 and with the offset PORT_OFFSET+10n for VM n and PORT_OFFSET for the
 # shared address <net>.100: 18443->8443, 18444->8444, 10443->443, 15000->50000, 16443->6443; the shared 18443 goes to
 # the console address <net>.101 instead. A VM started with
-# SEGMENT=<n> (1..3) has the segment's NIC (enp0s17, MAC 52:54:00:77:00:1n) instead of a user network of its own, so it
-# has none of the forwards above and no HOST_ALIAS. Segment log: <dir>/segdhcp.log.
+# SEGMENT=<n> (1..4) has the segment's NIC (enp0s17, MAC 52:54:00:77:00:1n) instead of a user network of its own, so it
+# has none of the forwards above and no HOST_ALIAS. HOST_ALIAS, when set for segment start, is an unused address of
+# the segment at which the gateway forwards the SFTP and S3 ports to the host as above. Segment log: <dir>/segdhcp.log.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -126,7 +127,7 @@ start() {
 
   local o="${PORT_OFFSET:-0}" nic
   if [[ -n "${SEGMENT:-}" ]]; then
-    [[ "$SEGMENT" =~ ^[1-3]$ ]] || die "SEGMENT is 1, 2 or 3"
+    [[ "$SEGMENT" =~ ^[1-4]$ ]] || die "SEGMENT is 1, 2, 3 or 4"
     local port=$((17700 + o))
     nic=(-netdev "dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port=$((port + 10 + SEGMENT)),remote.type=inet,remote.host=127.0.0.1,remote.port=$port"
          -device "virtio-net-pci,netdev=n0,mac=52:54:00:77:00:1$SEGMENT,addr=0x11")
@@ -182,15 +183,20 @@ segment_start() {
   dir="$(cd "$dir" && pwd)"
   pid_running "$dir/segdhcp.pid" "$dir/segdhcp" && die "a segment is already running in $dir"
   (cd "$REPO" && go build -o "$dir/segdhcp" ./test/boot/segdhcp) || die "could not build test/boot/segdhcp"
-  "$dir/segdhcp" -port $((17700 + o)) -net "$net" >>"$dir/segdhcp.log" 2>&1 &
+  "$dir/segdhcp" -port $((17700 + o)) -net "$net" -vms 4 >>"$dir/segdhcp.log" 2>&1 &
   echo $! >"$dir/segdhcp.pid"
-  for n in 0 1 2 3; do
+  for n in 0 1 2 3 4; do
     off=$((o + 10 * n)) addr="$net.1$n" console="$net.1$n"
     if [[ $n == 0 ]]; then addr="$net.100" console="$net.101"; fi
     fwd+=",hostfwd=tcp:127.0.0.1:$((18443 + off))-$console:8443,hostfwd=tcp:127.0.0.1:$((18444 + off))-$addr:8444"
     fwd+=",hostfwd=tcp:127.0.0.1:$((10443 + off))-$addr:443,hostfwd=tcp:127.0.0.1:$((15000 + off))-$addr:50000"
     fwd+=",hostfwd=tcp:127.0.0.1:$((16443 + off))-$addr:6443"
   done
+  if [[ -n "${HOST_ALIAS:-}" ]]; then
+    command -v nc >/dev/null || die "nc is required for the guest forwards to the host"
+    local sftp=$((2222 + o)) s3=$((9000 + o))
+    fwd+=",guestfwd=tcp:$HOST_ALIAS:$sftp-cmd:nc 127.0.0.1 $sftp,guestfwd=tcp:$HOST_ALIAS:$s3-cmd:nc 127.0.0.1 $s3"
+  fi
   # The gateway's own DHCP server is never heard: segdhcp drops its answers.
   "$QEMU" -name appliance-gateway -machine none -nodefaults -display none \
     -netdev "user,id=u,net=$net.0/24,host=$net.1,dns=$net.3,dhcpstart=$net.200,restrict=on$fwd" \

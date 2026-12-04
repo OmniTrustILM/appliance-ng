@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
@@ -47,6 +48,9 @@ type network struct {
 	// fail is how many more replaces each follower answers with a failure, as with a full disk.
 	fail  map[string]int
 	calls []call
+	// writing counts the writes inside the copier's fence; unfenced counts those that reached a follower outside it.
+	writing  atomic.Int32
+	unfenced int
 }
 
 func (n *network) follower(addr string) (*Set, error) {
@@ -62,6 +66,9 @@ func (n *network) record(c call) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.calls = append(n.calls, c)
+	if n.writing.Load() == 0 {
+		n.unfenced++
+	}
 }
 
 // failing reports whether the follower at addr answers this replace with a failure, counting it.
@@ -149,11 +156,13 @@ func newCluster(t *testing.T) *cluster {
 			}, nil
 		},
 		Self: selfNode,
-		Check: func() error {
+		Fenced: func(write func() error) error {
 			if c.fenced {
 				return errors.New("this manager does not lead")
 			}
-			return nil
+			c.net.writing.Add(1)
+			defer c.net.writing.Add(-1)
+			return write()
 		},
 		Report: func(_ context.Context, behind map[string]bool) error {
 			c.net.mu.Lock()

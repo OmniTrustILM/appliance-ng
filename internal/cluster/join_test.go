@@ -274,6 +274,9 @@ type joinWorld struct {
 	reannou int
 	// order records the joining nodes' host names as they got their configurations.
 	order []string
+	// grown are the nodes whose broker member joined ILM's quorum queues; queuesErr fails that.
+	grown     []string
+	queuesErr error
 }
 
 func joinedAppliance() *v1alpha1.Appliance {
@@ -334,6 +337,12 @@ func (w *joinWorld) newJobs() *Joins {
 			w.copies = append(w.copies, addr)
 			return false, nil
 		},
+		Queues: func(_ context.Context, node string) error {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.grown = append(w.grown, node)
+			return w.queuesErr
+		},
 		Announce: func(context.Context) error {
 			w.mu.Lock()
 			defer w.mu.Unlock()
@@ -391,9 +400,15 @@ func (w *joinWorld) size(s platform.Sizing) {
 
 func (w *joinWorld) appliance() *v1alpha1.Appliance {
 	w.t.Helper()
-	a, err := appliance(context.Background(), w.c)
+	return readAppliance(w.t, w.c)
+}
+
+// readAppliance reads the Appliance with c.
+func readAppliance(t *testing.T, c client.Client) *v1alpha1.Appliance {
+	t.Helper()
+	a, err := appliance(context.Background(), c)
 	if err != nil {
-		w.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return a
 }
@@ -1110,6 +1125,31 @@ func TestSizingAfterTheThirdVotingNode(t *testing.T) {
 		if n.Step != v1alpha1.JoinStepDone || n.Failure != "" {
 			t.Errorf("node %+v, want it done", n)
 		}
+	}
+	// Only the third voting node's broker member joins ILM's quorum queues; below three there are none to join.
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !slices.Equal(w.grown, []string{"ilm3.example.com"}) {
+		t.Errorf("queues grown onto %v, want the third voting node's member", w.grown)
+	}
+}
+
+// TestQueuesNotGrown: the third voting node fails its join when its broker member does not join ILM's quorum queues.
+func TestQueuesNotGrown(t *testing.T) {
+	w := newJoinWorld(t, joinedAppliance())
+	w.queuesErr = errors.New("no ready broker member runs on the node")
+	var nodes []NewNode
+	for i := 2; i <= 3; i++ {
+		n := newJoinNode(t, clusterRelease, false, nil)
+		w.boot(n)
+		nodes = append(nodes, w.probe(n, fmt.Sprintf("ilm%d.example.com", i), fmt.Sprintf("10.0.1.1%d/24", i)))
+	}
+	if err := w.jobs.Start(context.Background(), nodes, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	j := w.wait()
+	if got := nodeOf(j, "ilm3.example.com"); got.Step != v1alpha1.JoinStepSizing || got.Failure != ReasonPlatformNotSized {
+		t.Errorf("third voting node %+v, want it failed at the sizing", got)
 	}
 }
 

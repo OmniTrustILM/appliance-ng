@@ -128,15 +128,19 @@ const (
 	AuditEntryActionCertificateSigned      AuditEntryAction = "certificate-signed"
 	AuditEntryActionCertificateUpload      AuditEntryAction = "certificate-upload"
 	AuditEntryActionClusterAddress         AuditEntryAction = "cluster-address"
+	AuditEntryActionClusterNodeAction      AuditEntryAction = "cluster-node-action"
 	AuditEntryActionClusterNodeAdd         AuditEntryAction = "cluster-node-add"
 	AuditEntryActionClusterNodeFingerprint AuditEntryAction = "cluster-node-fingerprint"
 	AuditEntryActionClusterNodeProbe       AuditEntryAction = "cluster-node-probe"
+	AuditEntryActionClusterNodeTags        AuditEntryAction = "cluster-node-tags"
+	AuditEntryActionClusterShutdown        AuditEntryAction = "cluster-shutdown"
 	AuditEntryActionDependencyTest         AuditEntryAction = "dependency-test"
 	AuditEntryActionKubeconfigIssue        AuditEntryAction = "kubeconfig-issue"
 	AuditEntryActionKubeconfigRevoke       AuditEntryAction = "kubeconfig-revoke"
 	AuditEntryActionMailRemove             AuditEntryAction = "mail-remove"
 	AuditEntryActionMailSettings           AuditEntryAction = "mail-settings"
 	AuditEntryActionMailTest               AuditEntryAction = "mail-test"
+	AuditEntryActionNodeAction             AuditEntryAction = "node-action"
 	AuditEntryActionNodeJoin               AuditEntryAction = "node-join"
 	AuditEntryActionNodeSettings           AuditEntryAction = "node-settings"
 	AuditEntryActionPlatformRollbackStart  AuditEntryAction = "platform-rollback-start"
@@ -206,11 +210,17 @@ func (e AuditEntryAction) Valid() bool {
 		return true
 	case AuditEntryActionClusterAddress:
 		return true
+	case AuditEntryActionClusterNodeAction:
+		return true
 	case AuditEntryActionClusterNodeAdd:
 		return true
 	case AuditEntryActionClusterNodeFingerprint:
 		return true
 	case AuditEntryActionClusterNodeProbe:
+		return true
+	case AuditEntryActionClusterNodeTags:
+		return true
+	case AuditEntryActionClusterShutdown:
 		return true
 	case AuditEntryActionDependencyTest:
 		return true
@@ -223,6 +233,8 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionMailSettings:
 		return true
 	case AuditEntryActionMailTest:
+		return true
+	case AuditEntryActionNodeAction:
 		return true
 	case AuditEntryActionNodeJoin:
 		return true
@@ -824,6 +836,111 @@ func (e NFSSettingsVersion) Valid() bool {
 	}
 }
 
+// Defines values for NodeActionAction.
+const (
+	NodeActionActionDrain           NodeActionAction = "drain"
+	NodeActionActionReboot          NodeActionAction = "reboot"
+	NodeActionActionRemove          NodeActionAction = "remove"
+	NodeActionActionReplace         NodeActionAction = "replace"
+	NodeActionActionShutdown        NodeActionAction = "shutdown"
+	NodeActionActionShutdownCluster NodeActionAction = "shutdownCluster"
+	NodeActionActionUndrain         NodeActionAction = "undrain"
+)
+
+// Valid indicates whether the value is a known member of the NodeActionAction enum.
+func (e NodeActionAction) Valid() bool {
+	switch e {
+	case NodeActionActionDrain:
+		return true
+	case NodeActionActionReboot:
+		return true
+	case NodeActionActionRemove:
+		return true
+	case NodeActionActionReplace:
+		return true
+	case NodeActionActionShutdown:
+		return true
+	case NodeActionActionShutdownCluster:
+		return true
+	case NodeActionActionUndrain:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeActionRole.
+const (
+	NodeActionRoleVoting NodeActionRole = "voting"
+	NodeActionRoleWorker NodeActionRole = "worker"
+)
+
+// Valid indicates whether the value is a known member of the NodeActionRole enum.
+func (e NodeActionRole) Valid() bool {
+	switch e {
+	case NodeActionRoleVoting:
+		return true
+	case NodeActionRoleWorker:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeActionStep.
+const (
+	NodeActionStepCopies     NodeActionStep = "copies"
+	NodeActionStepCordon     NodeActionStep = "cordon"
+	NodeActionStepDone       NodeActionStep = "done"
+	NodeActionStepEntry      NodeActionStep = "entry"
+	NodeActionStepEtcd       NodeActionStep = "etcd"
+	NodeActionStepEvict      NodeActionStep = "evict"
+	NodeActionStepNode       NodeActionStep = "node"
+	NodeActionStepReboot     NodeActionStep = "reboot"
+	NodeActionStepReset      NodeActionStep = "reset"
+	NodeActionStepShutdown   NodeActionStep = "shutdown"
+	NodeActionStepSwitchover NodeActionStep = "switchover"
+	NodeActionStepUncordon   NodeActionStep = "uncordon"
+	NodeActionStepVoting     NodeActionStep = "voting"
+	NodeActionStepWorkers    NodeActionStep = "workers"
+)
+
+// Valid indicates whether the value is a known member of the NodeActionStep enum.
+func (e NodeActionStep) Valid() bool {
+	switch e {
+	case NodeActionStepCopies:
+		return true
+	case NodeActionStepCordon:
+		return true
+	case NodeActionStepDone:
+		return true
+	case NodeActionStepEntry:
+		return true
+	case NodeActionStepEtcd:
+		return true
+	case NodeActionStepEvict:
+		return true
+	case NodeActionStepNode:
+		return true
+	case NodeActionStepReboot:
+		return true
+	case NodeActionStepReset:
+		return true
+	case NodeActionStepShutdown:
+		return true
+	case NodeActionStepSwitchover:
+		return true
+	case NodeActionStepUncordon:
+		return true
+	case NodeActionStepVoting:
+		return true
+	case NodeActionStepWorkers:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PlatformComponentState.
 const (
 	PlatformComponentStateFailed  PlatformComponentState = "failed"
@@ -998,6 +1115,24 @@ func (e StatusSetup) Valid() bool {
 	}
 }
 
+// Defines values for TagWarning.
+const (
+	TagMatchesNoNode  TagWarning = "tagMatchesNoNode"
+	TagMatchesOneNode TagWarning = "tagMatchesOneNode"
+)
+
+// Valid indicates whether the value is a known member of the TagWarning enum.
+func (e TagWarning) Valid() bool {
+	switch e {
+	case TagMatchesNoNode:
+		return true
+	case TagMatchesOneNode:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TalosconfigRequestRole.
 const (
 	OsAdmin  TalosconfigRequestRole = "os:admin"
@@ -1115,6 +1250,36 @@ const (
 func (e GetClusterParamsXBackgroundRefresh) Valid() bool {
 	switch e {
 	case GetClusterParamsXBackgroundRefreshN1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PostClusterNodeActionParamsAction.
+const (
+	PostClusterNodeActionParamsActionDrain    PostClusterNodeActionParamsAction = "drain"
+	PostClusterNodeActionParamsActionReboot   PostClusterNodeActionParamsAction = "reboot"
+	PostClusterNodeActionParamsActionRemove   PostClusterNodeActionParamsAction = "remove"
+	PostClusterNodeActionParamsActionReplace  PostClusterNodeActionParamsAction = "replace"
+	PostClusterNodeActionParamsActionShutdown PostClusterNodeActionParamsAction = "shutdown"
+	PostClusterNodeActionParamsActionUndrain  PostClusterNodeActionParamsAction = "undrain"
+)
+
+// Valid indicates whether the value is a known member of the PostClusterNodeActionParamsAction enum.
+func (e PostClusterNodeActionParamsAction) Valid() bool {
+	switch e {
+	case PostClusterNodeActionParamsActionDrain:
+		return true
+	case PostClusterNodeActionParamsActionReboot:
+		return true
+	case PostClusterNodeActionParamsActionRemove:
+		return true
+	case PostClusterNodeActionParamsActionReplace:
+		return true
+	case PostClusterNodeActionParamsActionShutdown:
+		return true
+	case PostClusterNodeActionParamsActionUndrain:
 		return true
 	default:
 		return false
@@ -1686,7 +1851,10 @@ type ClusterNodeState struct {
 	EtcdHealthy bool    `json:"etcdHealthy"`
 	HostName    string  `json:"hostName"`
 	Kubernetes  *string `json:"kubernetes,omitempty"`
-	MemoryBytes *int64  `json:"memoryBytes,omitempty"`
+
+	// Maintenance The node is drained for maintenance; absent while it is in service.
+	Maintenance *bool  `json:"maintenance,omitempty"`
+	MemoryBytes *int64 `json:"memoryBytes,omitempty"`
 
 	// Ready The node's Kubernetes Ready condition.
 	Ready bool                 `json:"ready"`
@@ -1709,6 +1877,9 @@ type ClusterSettings struct {
 
 // ClusterState defines model for ClusterState.
 type ClusterState struct {
+	// Action The latest action on a node or on the whole cluster, resumed by the next leader after a leader change.
+	Action *NodeAction `json:"action,omitempty"`
+
 	// Address The address the cluster is reached at; neither set is the address of the first node.
 	Address *ClusterAddress `json:"address,omitempty"`
 
@@ -1739,6 +1910,18 @@ type ClusterState struct {
 
 	// Release The appliance release the cluster runs, the one to boot a new node from.
 	Release *string `json:"release,omitempty"`
+
+	// Replacing The host name of the replaced voting node whose replacement has not joined yet; absent while no replacement is pending.
+	Replacing *string `json:"replacing,omitempty"`
+}
+
+// ComponentTagWarning defines model for ComponentTagWarning.
+type ComponentTagWarning struct {
+	Component string `json:"component"`
+	Tag       string `json:"tag"`
+
+	// Warning `tagMatchesNoNode` when no node has the connector's node tag, so that the connector cannot start; `tagMatchesOneNode` when only one node of a cluster of several has it, so that the connector stops with that node.
+	Warning TagWarning `json:"warning"`
 }
 
 // Condition defines model for Condition.
@@ -2075,6 +2258,40 @@ type NFSSettings struct {
 // NFSSettingsVersion 4.1 when left out.
 type NFSSettingsVersion string
 
+// NodeAction The latest action on a node or on the whole cluster, resumed by the next leader after a leader change.
+type NodeAction struct {
+	Action NodeActionAction `json:"action"`
+
+	// Address The node address in CIDR notation when the action started; absent with DHCP.
+	Address *string `json:"address,omitempty"`
+
+	// Failure Why the action stopped at its step: `majorityAtRisk` when another voting node went down meanwhile, `switchoverFailed` when the database primary did not move to a replica in time, `drainTimedOut` when pods were not evicted within 10 minutes (the node stays cordoned), `nodeUnreachable`, `notReady` when a rebooted node did not come back in time, `resetFailed` when the node could not be reset (replace it), `copiesFailed`, or `failed`.
+	Failure *string `json:"failure,omitempty"`
+	Gateway *string `json:"gateway,omitempty"`
+
+	// Node The host name of the node; absent for `shutdownCluster`.
+	Node      *string         `json:"node,omitempty"`
+	Role      *NodeActionRole `json:"role,omitempty"`
+	StartedAt time.Time       `json:"startedAt"`
+	StartedBy *string         `json:"startedBy,omitempty"`
+
+	// Step The step that runs, or failed with `failure`.
+	Step NodeActionStep `json:"step"`
+
+	// Stray The node is an etcd member or Kubernetes node that was no node of the cluster.
+	Stray *bool     `json:"stray,omitempty"`
+	Tags  *[]string `json:"tags,omitempty"`
+}
+
+// NodeActionAction defines model for NodeAction.Action.
+type NodeActionAction string
+
+// NodeActionRole defines model for NodeAction.Role.
+type NodeActionRole string
+
+// NodeActionStep The step that runs, or failed with `failure`.
+type NodeActionStep string
+
 // NodeAdd defines model for NodeAdd.
 type NodeAdd struct {
 	// Address The setup address of the node.
@@ -2127,6 +2344,21 @@ type NodeProbeResult struct {
 	Info        JoinInfo `json:"info"`
 }
 
+// NodeTagCount defines model for NodeTagCount.
+type NodeTagCount struct {
+	// Nodes How many nodes have the tag.
+	Nodes int    `json:"nodes"`
+	Tag   string `json:"tag"`
+
+	// Warning `tagMatchesNoNode` when no node has the connector's node tag, so that the connector cannot start; `tagMatchesOneNode` when only one node of a cluster of several has it, so that the connector stops with that node.
+	Warning *TagWarning `json:"warning,omitempty"`
+}
+
+// NodeTags defines model for NodeTags.
+type NodeTags struct {
+	Tags []string `json:"tags"`
+}
+
 // NodeUpdate defines model for NodeUpdate.
 type NodeUpdate struct {
 	// Address Not accepted; the node address is fixed at setup. A request with it is answered with 400.
@@ -2158,6 +2390,9 @@ type PlatformComponent struct {
 	// NeedsMail A component that sends mail while no mail server is set.
 	NeedsMail bool `json:"needsMail"`
 
+	// NodeTag The tag of the nodes a chosen connector runs on; absent when it runs on any node.
+	NodeTag *string `json:"nodeTag,omitempty"`
+
 	// Private Whether the component's image comes from a registry that needs credentials.
 	Private bool `json:"private"`
 
@@ -2170,7 +2405,10 @@ type PlatformComponent struct {
 
 	// State Set for a chosen component the manager reports on.
 	State *PlatformComponentState `json:"state,omitempty"`
-	Title string                  `json:"title"`
+
+	// TagWarning `tagMatchesNoNode` when no node has the connector's node tag, so that the connector cannot start; `tagMatchesOneNode` when only one node of a cluster of several has it, so that the connector stops with that node.
+	TagWarning *TagWarning `json:"tagWarning,omitempty"`
+	Title      string      `json:"title"`
 
 	// Url The in-cluster address the appliance registers a component that speaks only interface v1 with.
 	Url *string `json:"url,omitempty"`
@@ -2201,6 +2439,9 @@ type PlatformState struct {
 	HostName     string              `json:"hostName"`
 	IlmVersion   string              `json:"ilmVersion"`
 
+	// NodeTags The tags of the cluster's nodes, sorted, with how many nodes have each.
+	NodeTags []NodeTagCount `json:"nodeTags"`
+
 	// SetupComplete Once setup is complete a dependency no longer switches between managed and external.
 	SetupComplete bool `json:"setupComplete"`
 	Utils         bool `json:"utils"`
@@ -2218,6 +2459,9 @@ type PlatformUpdate struct {
 
 	// IlmVersion Optional; must be the installed version, which cannot be changed.
 	IlmVersion *string `json:"ilmVersion,omitempty"`
+
+	// NodeTags The node tag of each chosen connector by name: the connector runs only on the nodes with the tag. A chosen connector left out or given an empty tag runs on any node. Left out, every chosen connector keeps its tag. Refused with 400 for a name that is not a chosen connector or a tag that is not valid.
+	NodeTags *map[string]string `json:"nodeTags,omitempty"`
 
 	// Utils Install the utils service; left out keeps the current choice.
 	Utils *bool `json:"utils,omitempty"`
@@ -2493,7 +2737,7 @@ type RestoreTargetRequest struct {
 type RollbackOffer struct {
 	Available bool `json:"available"`
 
-	// Reason Why it cannot, a fixed reason: `noPreUpdateBackup`, `noPreviousBundle`, `operatorChanged`, `notNeeded`, `externalDatabase`, `upgradeInProgress`, `updateRunning`, `restoreRunning` or `failed`; absent when it can.
+	// Reason Why it cannot, a fixed reason: `noPreUpdateBackup`, `noPreviousBundle`, `operatorChanged`, `notNeeded`, `externalDatabase`, `upgradeInProgress`, `updateRunning`, `restoreRunning`, `addressChanging`, `joining`, `nodeAction` or `failed`; absent when it can.
 	Reason *string `json:"reason,omitempty"`
 }
 
@@ -2615,8 +2859,20 @@ type StatusCluster struct {
 	Nodes int `json:"nodes"`
 	Ready int `json:"ready"`
 
+	// TagWarnings The chosen connectors whose node tag matches no node or only one node; absent when there are none.
+	TagWarnings *[]ComponentTagWarning `json:"tagWarnings,omitempty"`
+
 	// Voting With two voting nodes, losing either stops the cluster.
 	Voting int `json:"voting"`
+}
+
+// SystemPower defines model for SystemPower.
+type SystemPower struct {
+	// Confirm Must be true.
+	Confirm bool `json:"confirm"`
+
+	// Node The host name of the node; required on a cluster of several voting nodes.
+	Node *string `json:"node,omitempty"`
 }
 
 // SystemUpdateStart defines model for SystemUpdateStart.
@@ -2627,6 +2883,9 @@ type SystemUpdateStart struct {
 	// Version The version of the system bundle, X.Y.Z.
 	Version string `json:"version"`
 }
+
+// TagWarning `tagMatchesNoNode` when no node has the connector's node tag, so that the connector cannot start; `tagMatchesOneNode` when only one node of a cluster of several has it, so that the connector stops with that node.
+type TagWarning string
 
 // TalosconfigRequest defines model for TalosconfigRequest.
 type TalosconfigRequest struct {
@@ -2833,6 +3092,9 @@ type GetClusterParams struct {
 // GetClusterParamsXBackgroundRefresh defines parameters for GetCluster.
 type GetClusterParamsXBackgroundRefresh string
 
+// PostClusterNodeActionParamsAction defines parameters for PostClusterNodeAction.
+type PostClusterNodeActionParamsAction string
+
 // GetRestoreParams defines parameters for GetRestore.
 type GetRestoreParams struct {
 	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
@@ -2906,6 +3168,15 @@ type PostClusterNodesFingerprintJSONRequestBody = NodeAddress
 // PostClusterNodesProbeJSONRequestBody defines body for PostClusterNodesProbe for application/json ContentType.
 type PostClusterNodesProbeJSONRequestBody = NodeProbe
 
+// PutClusterNodeTagsJSONRequestBody defines body for PutClusterNodeTags for application/json ContentType.
+type PutClusterNodeTagsJSONRequestBody = NodeTags
+
+// PostClusterNodeActionJSONRequestBody defines body for PostClusterNodeAction for application/json ContentType.
+type PostClusterNodeActionJSONRequestBody = Confirmation
+
+// PostClusterShutdownJSONRequestBody defines body for PostClusterShutdown for application/json ContentType.
+type PostClusterShutdownJSONRequestBody = Confirmation
+
 // PutMailJSONRequestBody defines body for PutMail for application/json ContentType.
 type PutMailJSONRequestBody = Mail
 
@@ -2961,10 +3232,10 @@ type PostRestoreStartJSONRequestBody = RestoreStart
 type PostSessionJSONRequestBody = SignIn
 
 // PostSystemRebootJSONRequestBody defines body for PostSystemReboot for application/json ContentType.
-type PostSystemRebootJSONRequestBody = Confirmation
+type PostSystemRebootJSONRequestBody = SystemPower
 
 // PostSystemShutdownJSONRequestBody defines body for PostSystemShutdown for application/json ContentType.
-type PostSystemShutdownJSONRequestBody = Confirmation
+type PostSystemShutdownJSONRequestBody = SystemPower
 
 // PostTrustJSONRequestBody defines body for PostTrust for application/json ContentType.
 type PostTrustJSONRequestBody = TrustUpload
@@ -3164,6 +3435,15 @@ type ServerInterface interface {
 	// PostClusterNodesProbe Sign in at a fresh appliance that is to join the cluster
 	// (POST /cluster/nodes/probe)
 	PostClusterNodesProbe(w http.ResponseWriter, r *http.Request)
+	// PutClusterNodeTags Set the tags of a node
+	// (PUT /cluster/nodes/{name}/tags)
+	PutClusterNodeTags(w http.ResponseWriter, r *http.Request, name string)
+	// PostClusterNodeAction Drain, undrain, reboot, shut down, remove or replace a node
+	// (POST /cluster/nodes/{name}/{action})
+	PostClusterNodeAction(w http.ResponseWriter, r *http.Request, name string, action PostClusterNodeActionParamsAction)
+	// PostClusterShutdown Shut the whole cluster down
+	// (POST /cluster/shutdown)
+	PostClusterShutdown(w http.ResponseWriter, r *http.Request)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(w http.ResponseWriter, r *http.Request)
@@ -3874,6 +4154,81 @@ func (siw *ServerInterfaceWrapper) PostClusterNodesProbe(w http.ResponseWriter, 
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PostClusterNodesProbe(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutClusterNodeTags operation middleware
+func (siw *ServerInterfaceWrapper) PutClusterNodeTags(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutClusterNodeTags(w, r, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostClusterNodeAction operation middleware
+func (siw *ServerInterfaceWrapper) PostClusterNodeAction(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "action" -------------
+	var action PostClusterNodeActionParamsAction
+
+	err = runtime.BindStyledParameterWithOptions("simple", "action", r.PathValue("action"), &action, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "action", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostClusterNodeAction(w, r, name, action)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostClusterShutdown operation middleware
+func (siw *ServerInterfaceWrapper) PostClusterShutdown(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostClusterShutdown(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4890,6 +5245,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/cluster/nodes/fingerprint", wrapper.PostClusterNodesFingerprint)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/cluster/nodes/probe", wrapper.PostClusterNodesProbe)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/cluster/nodes", wrapper.PostClusterNodes)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/cluster/nodes/{name}/{action}", wrapper.PostClusterNodeAction)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/cluster/nodes/{name}/tags", wrapper.PutClusterNodeTags)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/cluster/shutdown", wrapper.PostClusterShutdown)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/system/reboot", wrapper.PostSystemReboot)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/system/shutdown", wrapper.PostSystemShutdown)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/trust", wrapper.GetTrust)
@@ -6909,6 +7267,281 @@ func (response PostClusterNodesProbe409JSONResponse) VisitPostClusterNodesProbeR
 type PostClusterNodesProbe503JSONResponse struct{ ServiceUnavailableJSONResponse }
 
 func (response PostClusterNodesProbe503JSONResponse) VisitPostClusterNodesProbeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterNodeTagsRequestObject struct {
+	Name string `json:"name"`
+	Body *PutClusterNodeTagsJSONRequestBody
+}
+
+type PutClusterNodeTagsResponseObject interface {
+	VisitPutClusterNodeTagsResponse(w http.ResponseWriter) error
+}
+
+type PutClusterNodeTags202Response struct {
+}
+
+func (response PutClusterNodeTags202Response) VisitPutClusterNodeTagsResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PutClusterNodeTags400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PutClusterNodeTags400JSONResponse) VisitPutClusterNodeTagsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterNodeTags401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PutClusterNodeTags401JSONResponse) VisitPutClusterNodeTagsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterNodeTags403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PutClusterNodeTags403JSONResponse) VisitPutClusterNodeTagsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterNodeTags404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response PutClusterNodeTags404JSONResponse) VisitPutClusterNodeTagsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClusterNodeTags409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PutClusterNodeTags409JSONResponse) VisitPutClusterNodeTagsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodeActionRequestObject struct {
+	Name   string                            `json:"name"`
+	Action PostClusterNodeActionParamsAction `json:"action"`
+	Body   *PostClusterNodeActionJSONRequestBody
+}
+
+type PostClusterNodeActionResponseObject interface {
+	VisitPostClusterNodeActionResponse(w http.ResponseWriter) error
+}
+
+type PostClusterNodeAction202Response struct {
+}
+
+func (response PostClusterNodeAction202Response) VisitPostClusterNodeActionResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PostClusterNodeAction400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostClusterNodeAction400JSONResponse) VisitPostClusterNodeActionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodeAction401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostClusterNodeAction401JSONResponse) VisitPostClusterNodeActionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodeAction403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostClusterNodeAction403JSONResponse) VisitPostClusterNodeActionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodeAction404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response PostClusterNodeAction404JSONResponse) VisitPostClusterNodeActionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodeAction409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostClusterNodeAction409JSONResponse) VisitPostClusterNodeActionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterNodeAction503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response PostClusterNodeAction503JSONResponse) VisitPostClusterNodeActionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterShutdownRequestObject struct {
+	Body *PostClusterShutdownJSONRequestBody
+}
+
+type PostClusterShutdownResponseObject interface {
+	VisitPostClusterShutdownResponse(w http.ResponseWriter) error
+}
+
+type PostClusterShutdown202Response struct {
+}
+
+func (response PostClusterShutdown202Response) VisitPostClusterShutdownResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PostClusterShutdown400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostClusterShutdown400JSONResponse) VisitPostClusterShutdownResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterShutdown401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostClusterShutdown401JSONResponse) VisitPostClusterShutdownResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterShutdown403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostClusterShutdown403JSONResponse) VisitPostClusterShutdownResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterShutdown409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostClusterShutdown409JSONResponse) VisitPostClusterShutdownResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostClusterShutdown503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response PostClusterShutdown503JSONResponse) VisitPostClusterShutdownResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -9315,6 +9948,34 @@ func (response PostSystemReboot403JSONResponse) VisitPostSystemRebootResponse(w 
 	return err
 }
 
+type PostSystemReboot404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response PostSystemReboot404JSONResponse) VisitPostSystemRebootResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSystemReboot409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostSystemReboot409JSONResponse) VisitPostSystemRebootResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type PostSystemReboot503JSONResponse struct{ ServiceUnavailableJSONResponse }
 
 func (response PostSystemReboot503JSONResponse) VisitPostSystemRebootResponse(w http.ResponseWriter) error {
@@ -9383,6 +10044,34 @@ func (response PostSystemShutdown403JSONResponse) VisitPostSystemShutdownRespons
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSystemShutdown404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response PostSystemShutdown404JSONResponse) VisitPostSystemShutdownResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSystemShutdown409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostSystemShutdown409JSONResponse) VisitPostSystemShutdownResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -10476,6 +11165,15 @@ type StrictServerInterface interface {
 	// PostClusterNodesProbe Sign in at a fresh appliance that is to join the cluster
 	// (POST /cluster/nodes/probe)
 	PostClusterNodesProbe(ctx context.Context, request PostClusterNodesProbeRequestObject) (PostClusterNodesProbeResponseObject, error)
+	// PutClusterNodeTags Set the tags of a node
+	// (PUT /cluster/nodes/{name}/tags)
+	PutClusterNodeTags(ctx context.Context, request PutClusterNodeTagsRequestObject) (PutClusterNodeTagsResponseObject, error)
+	// PostClusterNodeAction Drain, undrain, reboot, shut down, remove or replace a node
+	// (POST /cluster/nodes/{name}/{action})
+	PostClusterNodeAction(ctx context.Context, request PostClusterNodeActionRequestObject) (PostClusterNodeActionResponseObject, error)
+	// PostClusterShutdown Shut the whole cluster down
+	// (POST /cluster/shutdown)
+	PostClusterShutdown(ctx context.Context, request PostClusterShutdownRequestObject) (PostClusterShutdownResponseObject, error)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(ctx context.Context, request DeleteMailRequestObject) (DeleteMailResponseObject, error)
@@ -11445,6 +12143,104 @@ func (sh *strictHandler) PostClusterNodesProbe(w http.ResponseWriter, r *http.Re
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PostClusterNodesProbeResponseObject); ok {
 		if err := validResponse.VisitPostClusterNodesProbeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutClusterNodeTags operation middleware
+func (sh *strictHandler) PutClusterNodeTags(w http.ResponseWriter, r *http.Request, name string) {
+	var request PutClusterNodeTagsRequestObject
+
+	request.Name = name
+
+	var body PutClusterNodeTagsJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutClusterNodeTags(ctx, request.(PutClusterNodeTagsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutClusterNodeTags")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutClusterNodeTagsResponseObject); ok {
+		if err := validResponse.VisitPutClusterNodeTagsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostClusterNodeAction operation middleware
+func (sh *strictHandler) PostClusterNodeAction(w http.ResponseWriter, r *http.Request, name string, action PostClusterNodeActionParamsAction) {
+	var request PostClusterNodeActionRequestObject
+
+	request.Name = name
+	request.Action = action
+
+	var body PostClusterNodeActionJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostClusterNodeAction(ctx, request.(PostClusterNodeActionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostClusterNodeAction")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostClusterNodeActionResponseObject); ok {
+		if err := validResponse.VisitPostClusterNodeActionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostClusterShutdown operation middleware
+func (sh *strictHandler) PostClusterShutdown(w http.ResponseWriter, r *http.Request) {
+	var request PostClusterShutdownRequestObject
+
+	var body PostClusterShutdownJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostClusterShutdown(ctx, request.(PostClusterShutdownRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostClusterShutdown")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostClusterShutdownResponseObject); ok {
+		if err := validResponse.VisitPostClusterShutdownResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

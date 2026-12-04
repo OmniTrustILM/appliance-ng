@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -34,12 +35,14 @@ var addressRefusals = map[string]struct {
 	code, message string
 }{
 	cluster.ReasonNotBootstrapped:  {true, "not_bootstrapped", "The cluster address can be set once setup is complete."},
-	cluster.ReasonBusy:             {true, "busy", "Another operation is running; try again once it ends."},
-	cluster.ReasonAddressChanging:  {true, "address_changing", "The cluster address is being changed; wait until the change ends."},
-	cluster.ReasonJoining:          {true, "joining", "Nodes are being added; wait until they joined."},
+	cluster.ReasonBusy:             {true, "busy", msgBusy},
+	cluster.ReasonAddressChanging:  {true, "address_changing", msgAddressChanging},
+	cluster.ReasonJoining:          {true, "joining", msgJoining},
+	cluster.ReasonActing:           {true, "node_action", msgActing},
 	cluster.ReasonAddressTaken:     {false, "address_taken", "The address is a node's own address; choose a free one."},
 	cluster.ReasonNotInSegment:     {false, "not_in_segment", "Choose a free address in the network of the voting nodes."},
 	cluster.ReasonNoConsoleAddress: {false, "no_console_address", "Enter the console address, a second free address in the network of the voting nodes."},
+	cluster.ReasonClusterUnhealthy: {true, "cluster_unhealthy", "The cluster address can be changed while every voting node is ready and its etcd member healthy."},
 }
 
 // GetClusterAddress returns the cluster address, the nodes that announce a virtual one and its console address, and
@@ -90,8 +93,8 @@ func (s *Server) GetCluster(ctx context.Context, _ GetClusterRequestObject) (Get
 	out := ClusterState{
 		Address: clusterAddress(a.Spec.Cluster.Address), Holder: optional(st.AddressHolder),
 		ConsoleHolder: optional(st.ConsoleAddressHolder), AddressChange: addressChange(st.AddressChange),
-		Leader: optional(st.Leader), DatabasePrimary: optional(st.DatabasePrimary), Join: nodeJoin(st.Join),
-		Release: optional(a.Status.Versions.Appliance), Nodes: make([]ClusterNodeState, 0, len(a.Spec.Cluster.Nodes)),
+		Leader: optional(st.Leader), DatabasePrimary: optional(st.DatabasePrimary), Join: nodeJoin(st.Join), Action: nodeAction(st.Action),
+		Replacing: optional(st.Replacing), Release: optional(a.Status.Versions.Appliance), Nodes: make([]ClusterNodeState, 0, len(a.Spec.Cluster.Nodes)),
 	}
 	for _, entry := range a.Spec.Cluster.Nodes {
 		out.Nodes = append(out.Nodes, clusterNodeState(entry, st))
@@ -118,6 +121,9 @@ func clusterNodeState(entry v1alpha1.ClusterNode, st *v1alpha1.ClusterStatus) Cl
 	}
 	if out.Tags == nil {
 		out.Tags = []string{}
+	}
+	if entry.Maintenance {
+		out.Maintenance = &entry.Maintenance
 	}
 	i := slices.IndexFunc(st.Nodes, func(n v1alpha1.NodeStatus) bool { return n.HostName == entry.HostName })
 	if i < 0 {
@@ -185,24 +191,37 @@ func (s *Server) PutClusterAddress(ctx context.Context, req PutClusterAddressReq
 	}
 	recordPaths(ctx, []string{"spec.cluster.address"})
 	err := s.deps.Address.Start(ctx, address, requestFrom(ctx).user)
-	var refused *cluster.Error
-	if errors.As(err, &refused) {
-		if r, ok := addressRefusals[refused.Reason]; ok {
-			if r.conflict {
-				return PutClusterAddress409JSONResponse{ConflictJSONResponse: ConflictJSONResponse{Code: r.code, Message: r.message}}, nil
-			}
-			field := "virtual"
-			if refused.Console {
-				field = "console"
-			}
-			return PutClusterAddress400JSONResponse{BadRequestJSONResponse: BadRequestJSONResponse{Code: r.code, Message: r.message, Field: &field}}, nil
-		}
+	if answer := addressRefusal(err); answer != nil {
+		return answer, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	s.deps.Log.Info("cluster address change requested", "virtual", address.Virtual, "console", address.Console, "external", address.External)
 	return PutClusterAddress202Response{}, nil
+}
+
+// addressRefusal is the answer to err, a refusal of an address change; nil for another error.
+func addressRefusal(err error) PutClusterAddressResponseObject {
+	var refused *cluster.Error
+	if !errors.As(err, &refused) {
+		return nil
+	}
+	r, ok := addressRefusals[refused.Reason]
+	if !ok {
+		return nil
+	}
+	if refused.Node != "" {
+		r.message = "Node " + refused.Node + ": " + r.message
+	}
+	if r.conflict {
+		return PutClusterAddress409JSONResponse{ConflictJSONResponse: ConflictJSONResponse{Code: r.code, Message: r.message}}
+	}
+	field := "virtual"
+	if refused.Console {
+		field = "console"
+	}
+	return PutClusterAddress400JSONResponse{BadRequestJSONResponse: BadRequestJSONResponse{Code: r.code, Message: r.message, Field: &field}}
 }
 
 // parseClusterAddress validates body: a virtual IPv4 address with a console address, or an external DNS name with an
@@ -290,10 +309,11 @@ var joinRefusals = map[string]struct {
 	code, message string
 }{
 	cluster.ReasonNotBootstrapped:        {true, "not_bootstrapped", "Nodes can be added once setup is complete."},
-	cluster.ReasonBusy:                   {true, "busy", "Another operation is running; try again once it ends."},
-	cluster.ReasonAddressChanging:        {true, "address_changing", "The cluster address is being changed; wait until the change ends."},
+	cluster.ReasonBusy:                   {true, "busy", msgBusy},
+	cluster.ReasonAddressChanging:        {true, "address_changing", msgAddressChanging},
 	cluster.ReasonNoClusterAddress:       {true, "no_cluster_address", "Set the cluster address before adding nodes."},
-	cluster.ReasonJoining:                {true, "joining", "Nodes are being added; wait until they joined."},
+	cluster.ReasonJoining:                {true, "joining", msgJoining},
+	cluster.ReasonActing:                 {true, "node_action", msgActing},
 	cluster.ReasonTooManyNodes:           {true, "too_many_nodes", "A cluster has at most 7 nodes."},
 	cluster.ReasonClusterUnhealthy:       {true, "cluster_unhealthy", "Nodes can be added while every voting node is ready and every etcd member is a healthy voting node of the cluster."},
 	cluster.ReasonInvalidCode:            {false, "invalid_code", "The setup code is not valid; take it from the node's console."},
@@ -414,7 +434,7 @@ func (s *Server) PostClusterNodes(ctx context.Context, req PostClusterNodesReque
 	if s.deps.Joins == nil {
 		return PostClusterNodes503JSONResponse{ServiceUnavailableJSONResponse: ServiceUnavailableJSONResponse{Code: codeUnavailable, Message: messageUnavailable}}, nil
 	}
-	recordPaths(ctx, []string{"spec.cluster.nodes"})
+	recordPaths(ctx, []string{specClusterNodes})
 	err := s.deps.Joins.Start(ctx, nodes, requestFrom(ctx).user)
 	if conflict, refusal, ok := joinRefusal(err, "nodes"); ok {
 		if conflict {
@@ -455,8 +475,8 @@ func parseNewNode(n NodeAdd) (cluster.NewNode, *fieldError) {
 		return out, &fieldError{"fingerprint", msgFingerprintHint}
 	case len(out.HostName) > 253 || !externalName.MatchString(out.HostName):
 		return out, &fieldError{"hostName", "Enter a fully qualified host name such as ilm2.example.com."}
-	case len(out.Tags) > maxNodeTags || slices.ContainsFunc(out.Tags, func(t string) bool { return !nodeTag.MatchString(t) }):
-		return out, &fieldError{"tags", "Enter up to 8 tags of lowercase letters, digits and dashes."}
+	case invalidTags(out.Tags):
+		return out, &fieldError{"tags", msgInvalidTags}
 	}
 	return out, parseStaticAddress(out.Address, out.Gateway)
 }
@@ -484,4 +504,143 @@ func parseStaticAddress(address, gateway string) *fieldError {
 func setupAddress(s string) bool {
 	addr, err := netip.ParseAddr(strings.TrimSpace(s))
 	return err == nil && addr.Is4() && !addr.IsUnspecified()
+}
+
+// msgActing answers a request refused while a node action runs.
+const msgActing = "A node action is running; wait until it ends."
+
+// The answers to a long operation that holds the admission.
+const (
+	msgBusy            = "Another operation is running; try again once it ends."
+	msgAddressChanging = "The cluster address is being changed; wait until the change ends."
+	msgJoining         = "Nodes are being added; wait until they joined."
+)
+
+// NodeActor runs the actions on nodes and on the whole cluster in the background.
+type NodeActor interface {
+	// Start runs action on the node with host name node, "" for the whole cluster, started by user; it refuses with a
+	// *cluster.Error.
+	Start(ctx context.Context, action, node, user string) error
+}
+
+// msgStrayUp answers the removal of a running node that is not in the cluster, which goes without reaching it.
+const msgStrayUp = "The node is running, and a node that is not in the cluster is removed without reaching it; shut it down first."
+
+// actionRefusals are the answers to the refusals of a node action.
+var actionRefusals = map[string]struct {
+	status        int
+	code, message string
+}{
+	cluster.ReasonNotBootstrapped: {http.StatusConflict, "not_bootstrapped", "Nodes can be acted on once setup is complete."},
+	cluster.ReasonBusy:            {http.StatusConflict, "busy", msgBusy},
+	cluster.ReasonAddressChanging: {http.StatusConflict, "address_changing", msgAddressChanging},
+	cluster.ReasonJoining:         {http.StatusConflict, "joining", msgJoining},
+	cluster.ReasonActing:          {http.StatusConflict, "node_action", msgActing},
+	cluster.ReasonMajority: {http.StatusConflict, "majority_at_risk",
+		"The cluster would be left with fewer healthy voting nodes than its majority; bring the other voting nodes back into service first."},
+	cluster.ReasonDatabaseOnNode: {http.StatusConflict, "database_on_node",
+		"The node holds the only database instance, which cannot move off it; remove the other node instead, or, if the node is lost, restore a backup onto a fresh appliance."},
+	cluster.ReasonCBOMStoreOnNode: {http.StatusConflict, "cbom_store_on_node",
+		"The node holds the volume of the appliance's CBOM store, which would be lost with it and which the appliance cannot move; take a backup and switch the CBOM repository to external storage first."},
+	cluster.ReasonNodeUp: {http.StatusConflict, "node_up", "The node is running; remove it instead of replacing it."},
+	cluster.ReasonReplacing: {http.StatusConflict, "replacement_pending",
+		"The voting node was replaced and its replacement has not joined; add the replacement before any other action on the nodes."},
+	cluster.ReasonUnknownNode: {http.StatusNotFound, "unknown_node", "The cluster has no such node."},
+	// The nodes cannot be read without the Talos API.
+	cluster.ReasonTalosUnavailable: {http.StatusServiceUnavailable, codeUnavailable, messageUnavailable},
+}
+
+// startAction starts action on node and returns the status of the answer, with the error to answer a refusal with.
+func (s *Server) startAction(ctx context.Context, action, node string) (int, Error, error) {
+	if s.deps.Actions == nil {
+		return http.StatusServiceUnavailable, Error{Code: codeUnavailable, Message: messageUnavailable}, nil
+	}
+	details := map[string]string{"action": action}
+	if node != "" {
+		details["node"] = node
+	}
+	recordDetails(ctx, details)
+	err := s.deps.Actions.Start(ctx, action, node, requestFrom(ctx).user)
+	var refused *cluster.Error
+	if errors.As(err, &refused) {
+		if r, ok := actionRefusals[refused.Reason]; ok {
+			out := Error{Code: r.code, Message: r.message}
+			if refused.Reason == cluster.ReasonNodeUp && action == v1alpha1.NodeActionRemove {
+				out.Message = msgStrayUp
+			}
+			if refused.Node != "" {
+				out.Message = "Node " + refused.Node + ": " + out.Message
+			}
+			return r.status, out, nil
+		}
+	}
+	if err != nil {
+		return 0, Error{}, err
+	}
+	s.deps.Log.Info("node action requested", "action", action, "node", node)
+	return http.StatusAccepted, Error{}, nil
+}
+
+// PostClusterNodeAction starts an action on a node once the request confirms it.
+func (s *Server) PostClusterNodeAction(ctx context.Context, req PostClusterNodeActionRequestObject) (PostClusterNodeActionResponseObject, error) {
+	switch {
+	case !req.Action.Valid():
+		return PostClusterNodeAction400JSONResponse{BadRequestJSONResponse: badRequestField("action", "Choose drain, undrain, reboot, shutdown, remove or replace.")}, nil
+	case req.Body == nil || !req.Body.Confirm:
+		return PostClusterNodeAction400JSONResponse{BadRequestJSONResponse: badRequestField("confirm", "Confirm the action.")}, nil
+	}
+	recordPaths(ctx, []string{specClusterNodes})
+	status, refusal, err := s.startAction(ctx, string(req.Action), req.Name)
+	switch status {
+	case http.StatusServiceUnavailable:
+		return PostClusterNodeAction503JSONResponse{ServiceUnavailableJSONResponse: ServiceUnavailableJSONResponse(refusal)}, nil
+	case http.StatusNotFound:
+		return PostClusterNodeAction404JSONResponse{NotFoundJSONResponse: NotFoundJSONResponse(refusal)}, nil
+	case http.StatusConflict:
+		return PostClusterNodeAction409JSONResponse{ConflictJSONResponse: ConflictJSONResponse(refusal)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return PostClusterNodeAction202Response{}, nil
+}
+
+// PostClusterShutdown shuts the whole cluster down once the request confirms it.
+func (s *Server) PostClusterShutdown(ctx context.Context, req PostClusterShutdownRequestObject) (PostClusterShutdownResponseObject, error) {
+	if req.Body == nil || !req.Body.Confirm {
+		return PostClusterShutdown400JSONResponse{BadRequestJSONResponse: badRequestField("confirm", "Confirm the shutdown of the cluster.")}, nil
+	}
+	status, refusal, err := s.startAction(ctx, v1alpha1.NodeActionShutdownCluster, "")
+	switch status {
+	case http.StatusServiceUnavailable:
+		return PostClusterShutdown503JSONResponse{ServiceUnavailableJSONResponse: ServiceUnavailableJSONResponse(refusal)}, nil
+	case http.StatusConflict:
+		return PostClusterShutdown409JSONResponse{ConflictJSONResponse: ConflictJSONResponse(refusal)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return PostClusterShutdown202Response{}, nil
+}
+
+// nodeAction is act as the API shows it, without what only the job needs; nil without one.
+func nodeAction(act *v1alpha1.NodeAction) *NodeAction {
+	if act == nil {
+		return nil
+	}
+	out := &NodeAction{
+		Action: NodeActionAction(act.Action), Node: optional(act.Node), Address: optional(act.Address), Gateway: optional(act.Gateway),
+		Step: NodeActionStep(act.Step), Failure: optional(act.Failure), StartedAt: act.StartedAt.Time, StartedBy: optional(act.StartedBy),
+	}
+	if act.Role != "" {
+		role := NodeActionRole(act.Role)
+		out.Role = &role
+	}
+	if len(act.Tags) > 0 {
+		out.Tags = &act.Tags
+	}
+	if act.Stray {
+		out.Stray = &act.Stray
+	}
+	return out
 }

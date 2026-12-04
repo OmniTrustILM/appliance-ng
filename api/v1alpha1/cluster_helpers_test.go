@@ -71,8 +71,13 @@ func TestClusterStatusAddressInUse(t *testing.T) {
 	}{
 		{"nil status", nil, ""},
 		{"no change", &v1alpha1.ClusterStatus{}, ""},
-		{"change running", &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: address, Step: v1alpha1.AddressStepEndpoint}}, ""},
+		{"first change running", &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: address, Step: v1alpha1.AddressStepEndpoint}}, ""},
 		{"change done", &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: address, Step: v1alpha1.AddressStepDone}}, "10.0.0.9"},
+		{"later change running", &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: address, Step: v1alpha1.AddressStepEndpoint, InUse: "10.0.0.8"}}, "10.0.0.8"},
+		{"later change failed", &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: address, Step: v1alpha1.AddressStepReady, Failure: "notReady", InUse: "10.0.0.8"}}, "10.0.0.8"},
+		{"change away from the virtual address in use", &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: address, Previous: v1alpha1.ClusterAddress{Virtual: "10.0.0.8"}, Step: v1alpha1.AddressStepEndpoint, InUse: "10.0.0.8"}}, ""},
+		{"failed change away from the virtual address in use", &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: v1alpha1.ClusterAddress{External: "ilm.example.com"}, Previous: v1alpha1.ClusterAddress{Virtual: "10.0.0.8"}, Step: v1alpha1.AddressStepReady, Failure: "notReady", InUse: "10.0.0.8"}}, ""},
+		{"change that keeps the virtual address in use", &v1alpha1.ClusterStatus{AddressChange: &v1alpha1.AddressChange{Address: v1alpha1.ClusterAddress{Virtual: "10.0.0.8", Console: "10.0.0.7"}, Previous: v1alpha1.ClusterAddress{Virtual: "10.0.0.8"}, Step: v1alpha1.AddressStepEndpoint, InUse: "10.0.0.8"}}, "10.0.0.8"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

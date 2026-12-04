@@ -66,7 +66,7 @@ func bundleLoad(ctx context.Context, o options) error {
 	if err := c.signIn(ctx, o); err != nil {
 		return err
 	}
-	return c.loadBundle(ctx, o, k.Kubeconfig, forwarded{o.kubeAddr, o.apid})
+	return c.loadBundle(ctx, o, k.Kubeconfig, o.forwarded())
 }
 
 // loadBundle uploads the platform bundle file and waits until it is loaded, runs a pod from o.image, which only the

@@ -23,6 +23,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
+	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/hostname"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
 	"github.com/OmniTrustILM/appliance-ng/internal/restore"
@@ -188,6 +189,21 @@ func restoreRefusal(err error) (restoreAnswer, bool) {
 		if errors.Is(err, r.err) {
 			return r.answer, true
 		}
+	}
+	var running *cluster.Error
+	if errors.As(err, &running) {
+		return clusterJobRefusal(running.Reason)
+	}
+	return restoreAnswer{}, false
+}
+
+// clusterJobRefusal is the answer to a refusal with reason because an address change, an addition of nodes or a node
+// action runs; false for any other reason.
+func clusterJobRefusal(reason string) (restoreAnswer, bool) {
+	switch reason {
+	case cluster.ReasonAddressChanging, cluster.ReasonJoining, cluster.ReasonActing:
+		r := actionRefusals[reason]
+		return refused(r.status, r.code, r.message), true
 	}
 	return restoreAnswer{}, false
 }

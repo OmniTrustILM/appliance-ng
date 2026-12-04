@@ -494,3 +494,117 @@ func TestSyncStaysBehindWhenARemovalFails(t *testing.T) {
 		t.Errorf("sync: behind %v, %v; want behind and fenced", behind, err)
 	}
 }
+
+// TestCopiesAreFencedWrites: every copy and removal reaches a follower inside the leader's fence, which counts it in
+// flight, so that a leader stepping down waits for it before another manager could lead.
+func TestCopiesAreFencedWrites(t *testing.T) {
+	c := newCluster(t)
+	removed := "backups/ilm-20261127T020000Z-0.4.0.ilmbackup"
+	write(t, c.leader, removed, "old")
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	c.copier.round(context.Background())
+	write(t, c.leader, "audit.log", "{\"n\":1}\n{\"n\":2}\n")
+	if err := os.Remove(filepath.Join(c.leader, removed)); err != nil {
+		t.Fatal(err)
+	}
+	c.copier.round(context.Background())
+	if len(c.net.calls) == 0 || c.net.unfenced != 0 {
+		t.Errorf("%d of %d writes reached a follower outside the fence", c.net.unfenced, len(c.net.calls))
+	}
+}
+
+// TestBehindCopiesNow: Behind copies what the leader wrote since the last round to every follower at once, without
+// reporting, and returns which followers are still behind; a follower that does not answer is.
+func TestBehindCopiesNow(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	c.copier.round(context.Background())
+	write(t, c.leader, "audit.log", "{\"n\":1}\n{\"n\":2}\n")
+	c.net.setDown(secondAddr, true)
+	behind, err := c.copier.Behind(context.Background())
+	if err != nil || !maps.Equal(behind, map[string]bool{firstHost: false, secondHost: true}) {
+		t.Fatalf("Behind = %v, %v; want the unreachable follower only", behind, err)
+	}
+	if got := contents(t, c.first); got["audit.log"] != "{\"n\":1}\n{\"n\":2}\n" {
+		t.Errorf("first follower holds %v, want the entry written since the last round", got)
+	}
+	if len(c.reportsSeen()) != 1 {
+		t.Errorf("reports %v, want none from Behind", c.reportsSeen())
+	}
+
+	c.copier.Nodes = func(context.Context) ([]peer.Node, error) { return nil, errors.New("cache not synced") }
+	if _, err := c.copier.Behind(context.Background()); err == nil {
+		t.Error("Behind without the voting nodes succeeded")
+	}
+}
+
+// TestBehindStopsWaitingForABusyFollower: Behind, which runs while the lead is renewed, stops waiting for a follower
+// another copy holds once its context ends, and returns that follower behind, while the other followers are synced.
+func TestBehindStopsWaitingForABusyFollower(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	release, err := c.copier.lock(context.Background(), firstAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	type result struct {
+		behind map[string]bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		behind, err := c.copier.Behind(ctx)
+		done <- result{behind, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil || !maps.Equal(r.behind, map[string]bool{firstHost: true, secondHost: false}) {
+			t.Errorf("Behind = %v, %v; want the busy follower only", r.behind, r.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Behind still waits for the busy follower after its context ended")
+	}
+}
+
+// TestBehindStopsListingOnceItsContextEnds: Behind, which runs while the lead is renewed, stops hashing the files it
+// lists, which takes long for a large backup not hashed yet, once its context ends, and sends nothing.
+func TestBehindStopsListingOnceItsContextEnds(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, backupFile, "backup")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.copier.Behind(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Behind = %v, want the context's end", err)
+	}
+	if len(c.net.calls) != 0 {
+		t.Errorf("Behind sent %v after its context ended", c.net.calls)
+	}
+}
+
+// TestStaleListingKeepsALongerAuditCopy: a round that listed the files before Behind copied newer audit entries, and
+// takes the follower after it, leaves the follower's longer copy of the audit file as it is.
+func TestStaleListingKeepsALongerAuditCopy(t *testing.T) {
+	c := newCluster(t)
+	write(t, c.leader, "audit.log", "{\"n\":1}\n")
+	stale, err := c.copier.Files.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, c.leader, "audit.log", "{\"n\":1}\n{\"n\":2}\n")
+	if behind, err := c.copier.Behind(context.Background()); err != nil || behind[firstHost] {
+		t.Fatalf("Behind = %v, %v; want the first follower caught up", behind, err)
+	}
+	behind, err := c.copier.sync(context.Background(), firstAddr, stale, nil)
+	if err != nil || behind {
+		t.Errorf("sync: behind %v, %v; want caught up", behind, err)
+	}
+	if got := contents(t, c.first); got["audit.log"] != "{\"n\":1}\n{\"n\":2}\n" {
+		t.Errorf("follower holds %v, want the newer audit entries kept", got)
+	}
+	if kept := keptFiles(t, c.first); len(kept) != 0 {
+		t.Errorf("follower kept %v aside, want nothing", kept)
+	}
+}

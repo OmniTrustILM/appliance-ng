@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -143,6 +144,13 @@ func EnsurePeer(ctx context.Context, c client.Client, name, commonName, host str
 		return fmt.Errorf("apply Certificate %s/%s: %w", Namespace, name, err)
 	}
 	return nil
+}
+
+// RemovePeer deletes the peer Certificate name, as EnsurePeer requested it, and its Secret.
+func RemovePeer(ctx context.Context, c client.Client, name string) error {
+	return deleteAll(ctx, c, []client.Object{
+		object("Certificate", Namespace, name, nil), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: name}},
+	})
 }
 
 // Ready reports whether cert-manager reports the leaf Certificate Ready for its current generation.

@@ -15,8 +15,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,6 +26,8 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
+	"github.com/OmniTrustILM/appliance-ng/internal/peer"
+	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -45,6 +49,19 @@ func ciliumCRD(kind, plural, version string) *apiextensionsv1.CustomResourceDefi
 	}
 }
 
+// namespacedCRD is a CustomResourceDefinition of a namespaced kind with a status subresource that takes any spec.
+func namespacedCRD(group, kind, plural string) *apiextensionsv1.CustomResourceDefinition {
+	return versionedCRD(group, "v1", kind, plural)
+}
+
+// versionedCRD is namespacedCRD at version.
+func versionedCRD(group, version, kind, plural string) *apiextensionsv1.CustomResourceDefinition {
+	crd := ciliumCRD(kind, plural, version)
+	crd.Name, crd.Spec.Group, crd.Spec.Scope = plural+"."+group, group, apiextensionsv1.NamespaceScoped
+	crd.Spec.Versions[0].Subresources = &apiextensionsv1.CustomResourceSubresources{Status: &apiextensionsv1.CustomResourceSubresourceStatus{}}
+	return crd
+}
+
 // managerRBAC creates the RBAC objects of the manager's manifest with c.
 func managerRBAC(t *testing.T, c client.Client) {
 	t.Helper()
@@ -61,7 +78,7 @@ func managerRBAC(t *testing.T, c client.Client) {
 			}
 			t.Fatal(err)
 		}
-		if obj.GroupVersionKind().Group != rbacv1.GroupName || !slices.Contains([]string{"", kube.SystemNamespace, apiServerNamespace}, obj.GetNamespace()) {
+		if obj.GroupVersionKind().Group != rbacv1.GroupName || !slices.Contains([]string{"", kube.SystemNamespace, apiServerNamespace, platform.Namespace}, obj.GetNamespace()) {
 			continue
 		}
 		if err := c.Create(context.Background(), obj); err != nil {
@@ -74,6 +91,13 @@ func managerRBAC(t *testing.T, c client.Client) {
 // ServiceAccount.
 func managerEnv(t *testing.T, a *v1alpha1.Appliance, objs ...client.Object) client.Client {
 	t.Helper()
+	c, _ := managerEnvs(t, a, objs...)
+	return c
+}
+
+// managerEnvs is managerEnv that also returns a client of the cluster's administrator.
+func managerEnvs(t *testing.T, a *v1alpha1.Appliance, objs ...client.Object) (client.WithWatch, client.Client) {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("KUBEBUILDER_ASSETS is not set; run the tests with make test")
 	}
@@ -82,6 +106,10 @@ func managerEnv(t *testing.T, a *v1alpha1.Appliance, objs ...client.Object) clie
 		CRDs: []*apiextensionsv1.CustomResourceDefinition{
 			ciliumCRD("CiliumLoadBalancerIPPool", "ciliumloadbalancerippools", "v2"),
 			ciliumCRD("CiliumL2AnnouncementPolicy", "ciliuml2announcementpolicies", "v2alpha1"),
+			namespacedCRD("postgresql.cnpg.io", "Cluster", "clusters"),
+			namespacedCRD("cert-manager.io", "Certificate", "certificates"),
+			versionedCRD("rabbitmq.com", "v1beta1", "RabbitmqCluster", "rabbitmqclusters"),
+			versionedCRD("otilm.com", "v1alpha1", "Platform", "platforms"),
 		},
 	}
 	cfg, err := env.Start()
@@ -94,7 +122,7 @@ func managerEnv(t *testing.T, a *v1alpha1.Appliance, objs ...client.Object) clie
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	for _, ns := range []string{"traefik", kube.SystemNamespace} {
+	for _, ns := range []string{"traefik", kube.SystemNamespace, platform.Namespace, topologyNamespace} {
 		if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -112,11 +140,11 @@ func managerEnv(t *testing.T, a *v1alpha1.Appliance, objs ...client.Object) clie
 	managerRBAC(t, admin)
 	as := rest.CopyConfig(cfg)
 	as.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + kube.SystemNamespace + ":appliance-manager"}
-	c, err := client.New(as, client.Options{Scheme: newScheme(t)})
+	c, err := client.NewWithWatch(as, client.Options{Scheme: newScheme(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c
+	return c, admin
 }
 
 func TestAddressRunsWithTheManagerRBAC(t *testing.T) {
@@ -174,5 +202,51 @@ func TestJoinRunsWithTheManagerRBAC(t *testing.T) {
 	}
 	if err := c.Delete(ctx, kn); err != nil {
 		t.Errorf("delete the node of an undone join as the manager: %v", err)
+	}
+}
+
+func TestActionsRunWithTheManagerRBAC(t *testing.T) {
+	ctx := context.Background()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: "core"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "core", Image: "core"}}},
+	}
+	c := managerEnv(t, actionAppliance(), bootedNode("ilm3", "10.0.1.13", true), dbCluster("ilm-db-2"), peerCertObject("ilm3"),
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: kube.SystemNamespace, Name: peer.SecretName("ilm3")}}, pod)
+	j := NewActions(ActionDeps{
+		Client: c, Admission: &fakeAdmission{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DrainTimeout: time.Millisecond,
+		Announce: func(context.Context) error { return nil },
+	})
+	act := &v1alpha1.NodeAction{
+		Action: v1alpha1.NodeActionRemove, Node: "ilm3.example.com", Address: "10.0.1.13/24", Role: v1alpha1.NodeRoleVoting,
+		Step: v1alpha1.ActionStepNode, StartedAt: metav1.Now(),
+	}
+
+	if _, err := j.evictable(ctx, "ilm3"); err != nil {
+		t.Errorf("list the pods as the manager: %v", err)
+	}
+	if err := j.evictPod(ctx, pod); err != nil {
+		t.Errorf("evict a pod as the manager: %v", err)
+	}
+	if err := j.cordon(ctx, act); err != nil {
+		t.Errorf("cordon the node as the manager: %v", err)
+	}
+	// The API server drops the status of a new object; the database cluster reports its instances ready first.
+	db := dbCluster("ilm-db-2")
+	ready := client.RawPatch(types.MergePatchType, []byte(`{"status":{"currentPrimary":"ilm-db-2","readyInstances":3}}`))
+	if err := c.Status().Patch(ctx, db, ready); err != nil {
+		t.Fatalf("patch the database cluster's status as the manager: %v", err)
+	}
+	if err := j.promote(ctx, act, "ilm-db-3"); Reason(err) != ReasonSwitchoverFailed || apierrors.IsForbidden(err) {
+		t.Errorf("switch the database primary over as the manager: %v", err)
+	}
+	if err := j.record(ctx, act); err != nil {
+		t.Errorf("record the action as the manager: %v", err)
+	}
+	if err := j.node(ctx, act); err != nil {
+		t.Errorf("delete the node and its peer certificate as the manager: %v", err)
+	}
+	if err := j.entry(ctx, act); err != nil {
+		t.Errorf("remove the node from the spec as the manager: %v", err)
 	}
 }

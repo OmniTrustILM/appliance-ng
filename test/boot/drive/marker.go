@@ -73,7 +73,7 @@ func directMarker(ctx context.Context, o options, cert tls.Certificate) error {
 	}
 	ui := coreClient(cert)
 	return waitUntil(ctx, registerTimeout, func() error {
-		base, stop, err := forwarded{o.kubeAddr, o.apid}.forwardCore(ctx, k.Kubeconfig)
+		base, stop, err := o.forwarded().forwardCore(ctx, k.Kubeconfig)
 		if err != nil {
 			return err
 		}
@@ -123,7 +123,7 @@ func checkAfterRestore(ctx context.Context, ui *http.Client, o options, password
 	if err != nil {
 		return err
 	}
-	cl := forwarded{o.kubeAddr, o.apid}
+	cl := o.forwarded()
 	step("read the ILM client's secret")
 	secret, err := cl.secretValue(ctx, k.Kubeconfig, oidcNamespace, oidcSecret, oidcSecretKey)
 	if err != nil {

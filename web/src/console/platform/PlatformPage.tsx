@@ -19,6 +19,7 @@ import { dependenciesRequest, dependencyAnswersOf, sentDependencies, type Depend
 import { attempt, unreachable } from '../../setup/failure';
 import { useLoaded } from '../shared/useLoaded';
 import { CBOMFields, cbomAnswersOf, cbomRequest, type CBOMAnswers } from './CBOMFields';
+import { NodeTagFields, type ComponentTags } from './NodeTagFields';
 
 type Platform = components['schemas']['PlatformState'];
 type Component = Platform['components'][number];
@@ -66,18 +67,25 @@ function choiceOf(component: Component): ComponentChoice {
   };
 }
 
-type Edits = { base?: Platform; hostName?: string; chosen?: string[]; dependencies?: DependenciesAnswers; utils?: boolean; cbom?: CBOMAnswers };
+type Edits = {
+  base?: Platform; hostName?: string; chosen?: string[]; dependencies?: DependenciesAnswers; utils?: boolean; cbom?: CBOMAnswers; tags?: ComponentTags;
+};
 type Change = Omit<Edits, 'base'> & { hostName: string; chosen: string[] };
 
-/** The request body: the dependencies, utils and the CBOM repository only when they were edited, so that the others
- * stay as they are. */
-function updateOf({ hostName, chosen, dependencies, utils, cbom }: Change): components['schemas']['PlatformUpdate'] {
+/** The node tags of the chosen connectors that have one. */
+const chosenTags = (tags: ComponentTags, chosen: readonly string[]): ComponentTags =>
+  Object.fromEntries(chosen.filter((name) => tags[name]).map((name) => [name, tags[name]]));
+
+/** The request body: the dependencies, utils, the CBOM repository and the node tags only when they were edited, so that
+ * the others stay as they are. */
+function updateOf({ hostName, chosen, dependencies, utils, cbom, tags }: Change): components['schemas']['PlatformUpdate'] {
   return {
     hostName: hostName.trim(),
     components: chosen,
     ...(dependencies && { dependencies: dependenciesRequest(dependencies) }),
     ...(utils !== undefined && { utils }),
     ...(cbom && { cbom: cbomRequest(cbom) }),
+    ...(tags && { nodeTags: chosenTags(tags, chosen) }),
   };
 }
 
@@ -150,6 +158,7 @@ export function PlatformPage() {
     const failure = result.error;
     const message = failure?.message ?? 'The appliance could not process the request.';
     if (failure?.field === 'hostName') return setHostError(message);
+    if (failure?.field === 'nodeTags') return setFieldErrors({ nodeTags: message });
     if (failure?.field?.startsWith('dependencies.') || failure?.field?.startsWith('cbom.')) return setFieldErrors({ [failure.field]: message });
     setError(message);
   }
@@ -169,10 +178,11 @@ export function PlatformPage() {
   const dependencies = current.dependencies ?? dependencyAnswersOf(data.dependencies);
   const utils = current.utils ?? data.utils;
   const cbom = current.cbom ?? cbomAnswersOf(data.cbom);
+  const tags = current.tags ?? Object.fromEntries(data.components.flatMap((c) => (c.chosen && c.nodeTag ? [[c.name, c.nodeTag]] : [])));
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    void save({ hostName, chosen, dependencies: current.dependencies, utils: current.utils, cbom: current.cbom });
+    void save({ hostName, chosen, dependencies: current.dependencies, utils: current.utils, cbom: current.cbom, tags: current.tags });
   }
 
   return (
@@ -196,6 +206,8 @@ export function PlatformPage() {
               chosen={chosen}
               onToggle={(name, checked) => edit({ chosen: toggled(chosen, name, checked) })}
             />
+            <NodeTagFields chosen={data.components.filter((c) => chosen.includes(c.name))} tags={tags} nodeTags={data.nodeTags}
+              error={fieldErrors.nodeTags} onChange={(next) => edit({ tags: next })} />
             <ChoiceField type="checkbox" label="Utils service" description="Installs the utils service with the ILM."
               checked={utils} onChange={(e) => edit({ utils: e.target.checked })} />
             <CBOMFields answers={cbom} errors={fieldErrors} onChange={(answers) => edit({ cbom: answers })} />

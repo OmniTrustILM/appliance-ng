@@ -178,8 +178,8 @@ func TestResetWipesTheNamedNode(t *testing.T) {
 		wiped = append(wiped, p.GetLabel())
 	}
 	if r.GetGraceful() || !r.GetReboot() || r.GetMode() != machineapi.ResetRequest_ALL ||
-		!slices.Equal(wiped, []string{constants.StatePartitionLabel, constants.EphemeralPartitionLabel}) {
-		t.Errorf("reset request %v, want a forced reboot wiping STATE and EPHEMERAL", r)
+		!slices.Equal(wiped, []string{constants.StatePartitionLabel, constants.EphemeralPartitionLabel, "u-data"}) {
+		t.Errorf("reset request %v, want a forced reboot wiping STATE, EPHEMERAL and the data volume", r)
 	}
 	fake.resetErr = errors.New("boom")
 	if err := c.Reset(ctx, "ilm3"); err == nil {

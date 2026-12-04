@@ -265,6 +265,43 @@ func TestDriveRestoreNeverPrintsSecrets(t *testing.T) {
 	}
 }
 
+func TestDriveRestoreInPlace(t *testing.T) {
+	fastPolls(t)
+	rc, o, secrets := newRestoreConsole(t)
+	rc.complete.Store(true)
+	srv := rc.serve(t)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(rc.rootPEM)
+	var err error
+	out := captureStdout(t, func() { err = newClient(srv.URL, roots, testRestoreHost).restoreInPlace(context.Background(), o) })
+	if err != nil {
+		t.Fatalf("restore in place = %v\n%s", err, out)
+	}
+	for _, secret := range secrets {
+		if strings.Contains(out, secret) {
+			t.Errorf("drive printed a secret:\n%s", out)
+		}
+	}
+	if rc.uploaded != "" {
+		t.Error("a restore in place uploaded the backup")
+	}
+	if rc.inspected["source"] != "local" || rc.inspected["name"] != testBackup || rc.inspected["kit"] != string(rc.kit) {
+		t.Errorf("inspected with %q %q, want the local backup %s with the kit", rc.inspected["source"], rc.inspected["name"], testBackup)
+	}
+	if rc.started["inPlace"] != true || rc.started["confirm"] != true || rc.started["inspection"] != "check-1" {
+		t.Errorf("started with %v, want a confirmed restore in place", rc.started)
+	}
+	if _, renamed := rc.started["ilmHostName"]; renamed {
+		t.Error("a restore in place named an ILM host name")
+	}
+	if rc.resumed["kit"] != string(rc.kit) || !strings.Contains(out, "done") {
+		t.Errorf("the restore was not resumed with the kit and followed until done:\n%s", out)
+	}
+	if rc.reissued != nil {
+		t.Error("a restore in place issued the kit again")
+	}
+}
+
 func TestDriveRestoreFails(t *testing.T) {
 	fastPolls(t)
 	for name, tc := range map[string]struct {
@@ -313,5 +350,14 @@ func TestValidateRequiresTheRestoreFlags(t *testing.T) {
 	}
 	if err := signedIn.validate("restore"); err == nil {
 		t.Error("restore without its flags passed validation")
+	}
+	o = signedIn
+	o.backupFile, o.kitFile, o.passphraseFile, o.inPlace = "b", "k", "p", true
+	if err := o.validate("restore"); err != nil {
+		t.Errorf("restore --in-place with its flags = %v", err)
+	}
+	o.kitFile = ""
+	if err := o.validate("restore"); err == nil {
+		t.Error("restore --in-place without --kit passed validation")
 	}
 }

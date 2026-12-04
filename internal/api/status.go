@@ -83,9 +83,13 @@ func condition(c metav1.Condition) Condition {
 	}
 }
 
-// statusCluster counts the nodes of a's spec, the voting ones and the ready ones.
+// statusCluster counts the nodes of a's spec, the voting ones and the ready ones, and warns of connectors placed on
+// too few nodes.
 func statusCluster(a *v1alpha1.Appliance) *StatusCluster {
 	out := &StatusCluster{Nodes: len(a.Spec.Cluster.Nodes)}
+	if warnings := tagWarnings(a); len(warnings) > 0 {
+		out.TagWarnings = &warnings
+	}
 	for _, n := range a.Spec.Cluster.Nodes {
 		if n.Voting() {
 			out.Voting++

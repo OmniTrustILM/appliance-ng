@@ -21,11 +21,24 @@ const (
 	restoreStepPause = "waitingForKit"
 	partPassphrase   = "passphrase"
 	partKit          = "kit"
+	// The backup an inspection checks: one uploaded for a fresh restore, or a local one for a restore in place.
+	sourceUpload = "upload"
+	sourceLocal  = "local"
 )
 
 // restoreBackup signs in to an appliance set up to restore and restores the backup of o onto it. Until the restore
 // completes the setup, the console serves the setup certificate of --ca-file.
 func restoreBackup(ctx context.Context, o options) error {
+	if o.inPlace {
+		c, err := managerClient(ctx, o)
+		if err != nil {
+			return err
+		}
+		if err := c.signIn(ctx, o); err != nil {
+			return err
+		}
+		return c.restoreInPlace(ctx, o)
+	}
 	c, err := setupClient(ctx, o)
 	if err != nil {
 		return err
@@ -33,7 +46,7 @@ func restoreBackup(ctx context.Context, o options) error {
 	if err := c.signIn(ctx, o); err != nil {
 		return err
 	}
-	return c.restore(ctx, o, forwarded{o.kubeAddr, o.apid})
+	return c.restore(ctx, o, o.forwarded())
 }
 
 // restore uploads, checks and restores the backup, then checks the restore test and issues the kit again.
@@ -54,7 +67,7 @@ func (c *client) restore(ctx context.Context, o options, cl cluster) error {
 	if err := c.upload(ctx, o.backupFile, name); err != nil {
 		return err
 	}
-	inspection, err := c.inspect(ctx, name, kit, passphrase)
+	inspection, err := c.inspect(ctx, sourceUpload, name, kit, passphrase)
 	if err != nil {
 		return err
 	}
@@ -73,6 +86,29 @@ func (c *client) restore(ctx context.Context, o options, cl cluster) error {
 		return err
 	}
 	return c.reissueKit(ctx, o, kit, passphrase, cl)
+}
+
+// restoreInPlace restores the appliance's local copy of the backup o.backupFile onto the appliance itself and waits
+// until the restore is done.
+func (c *client) restoreInPlace(ctx context.Context, o options) error {
+	passphrase, err := readSecret(o.passphraseFile)
+	if err != nil {
+		return err
+	}
+	kit, err := os.ReadFile(o.kitFile)
+	if err != nil {
+		return err
+	}
+	inspection, err := c.inspect(ctx, sourceLocal, filepath.Base(o.backupFile), kit, passphrase)
+	if err != nil {
+		return err
+	}
+	step("start the restore in place")
+	start := map[string]any{"inspection": inspection, "inPlace": true, "confirm": true}
+	if err := c.call(ctx, http.MethodPost, restorePath+"/start", start, nil); err != nil {
+		return err
+	}
+	return c.waitRestored(ctx, o, kit, passphrase)
 }
 
 type restoreState struct {
@@ -126,14 +162,14 @@ func (c *client) upload(ctx context.Context, file, name string) error {
 
 // inspect checks the uploaded backup with the kit, prints what the restore would change and returns the check's
 // inspection, which the start names.
-func (c *client) inspect(ctx context.Context, name string, kit []byte, passphrase string) (string, error) {
+func (c *client) inspect(ctx context.Context, source, name string, kit []byte, passphrase string) (string, error) {
 	step("check the backup with the recovery kit")
 	var sum struct {
 		Inspection, Backup, HostName, IlmHostName, Ilm, Operator, Appliance, Database string
 		DatabaseIncluded                                                              bool
 		Accounts, Clashes, Components                                                 []string
 	}
-	fields := map[string]string{"source": "upload", "name": name, partPassphrase: passphrase}
+	fields := map[string]string{"source": source, "name": name, partPassphrase: passphrase}
 	if err := c.multipart(ctx, restorePath+"/inspect", fields, kit, &sum); err != nil {
 		return "", err
 	}
