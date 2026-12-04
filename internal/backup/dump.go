@@ -193,7 +193,7 @@ func (d *managedDumper) Load(ctx context.Context, r io.Reader) error {
 }
 
 // follow waits until at least the t.replicas ready replicas have replayed the primary's WAL up to its current position.
-// After a failover, the new primary holding that position is enough.
+// After a failover, the new primary holding that position is enough, whether or not the former primary still answers.
 func (d *managedDumper) follow(ctx context.Context, t managedTarget) error {
 	if t.replicas <= 0 {
 		return nil
@@ -212,10 +212,8 @@ func (d *managedDumper) follow(ctx context.Context, t managedTarget) error {
 		if caught, err = d.query(ctx, t, fmt.Sprintf(replicasCaughtUpSQL, out)); err == nil && atLeast(caught, t.replicas) {
 			return nil
 		}
-		if err != nil {
-			if moved, failed := d.failedOver(ctx, t, out); moved {
-				return failed
-			}
+		if moved, failed := d.failedOver(ctx, t, out); moved {
+			return failed
 		}
 		select {
 		case <-ctx.Done():

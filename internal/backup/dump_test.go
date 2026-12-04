@@ -255,16 +255,19 @@ func TestLoadWaitsForReplicas(t *testing.T) {
 	}
 }
 
-// TestLoadFollowsAFailover: once the primary that took the load stops answering after a failover, the load is replayed
-// when the new primary holds its WAL position, and fails when it does not.
+// TestLoadFollowsAFailover: once the primary that took the load fails over, whether it stops answering or answers as a
+// demoted instance without replicas, the load is replayed when the new primary holds its WAL position, and fails when
+// it does not.
 func TestLoadFollowsAFailover(t *testing.T) {
 	for holds, ok := range map[string]bool{"t": true, "f": false} {
-		t.Run("new primary holds "+holds, func(t *testing.T) { loadThroughFailover(t, holds, ok) })
+		t.Run("new primary holds "+holds, func(t *testing.T) { loadThroughFailover(t, holds, ok, false) })
+		t.Run("demoted primary answers, new primary holds "+holds, func(t *testing.T) { loadThroughFailover(t, holds, ok, true) })
 	}
 }
 
-// loadThroughFailover loads while the primary fails over to ilm-db-1, whose WAL position check answers holds.
-func loadThroughFailover(t *testing.T, holds string, ok bool) {
+// loadThroughFailover loads while the primary fails over to ilm-db-1, whose WAL position check answers holds. The
+// former primary then answers that no replica follows it when answers is set, and fails otherwise.
+func loadThroughFailover(t *testing.T, holds string, ok, answers bool) {
 	cnpgClusterWithStatus(t, "ilm-db", map[string]any{"database": "ilmdb", "owner": "ilm"},
 		map[string]any{"currentPrimary": "ilm-db-3", "targetPrimary": "ilm-db-3", "readyInstances": int64(3)})
 	failover := func() error {
@@ -287,6 +290,10 @@ func loadThroughFailover(t *testing.T, holds string, ok bool) {
 			return err
 		case strings.Contains(c.stdin, "pg_stat_replication"):
 			if err := failover(); err != nil {
+				return err
+			}
+			if answers {
+				_, err := io.WriteString(stdout, "0\n")
 				return err
 			}
 			return errors.New("the former primary does not answer")
