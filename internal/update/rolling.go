@@ -320,8 +320,8 @@ func (j *Jobs) clusterReady(ctx context.Context, a *v1alpha1.Appliance, live []c
 	return nil
 }
 
-// pinnedPodsReady tells whether every database instance and messaging member the platform is sized for as a exists and
-// is ready, as after the previous node's undrain they are again: the messaging members have no disruption budget, so
+// pinnedPodsReady tells whether every database instance and messaging member the platform is sized for as a, of the data
+// the appliance runs itself, exists and is ready, as after the previous node's undrain they are again: the messaging members have no disruption budget, so
 // draining the next node before would take two of them down. Only those of the node of a with host name node, whose
 // drain may have begun and keeps them pending, need not be ready: the pods of a node in maintenance are pending too
 // and count. A member missing, as before its pod is recreated, is not ready.
@@ -346,9 +346,7 @@ func (j *Jobs) pinnedPodsReady(ctx context.Context, a *v1alpha1.Appliance, live 
 			return false, nil
 		}
 	}
-	sized := cluster.SizingOf(a)
-	database, messaging := cluster.PinnedCounts(pods.Items)
-	return database >= sized.Database && messaging >= sized.Messaging, nil
+	return cluster.PinnedPodsSized(a, pods.Items), nil
 }
 
 // unsettled tells whether p is a database instance or messaging member that is not ready, or going away.

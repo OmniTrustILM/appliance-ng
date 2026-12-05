@@ -180,8 +180,13 @@ func (c *Copies) managed(ctx context.Context) (managedData, error) {
 	if err != nil {
 		return managedData{}, err
 	}
+	return managedOf(a), nil
+}
+
+// managedOf returns the platform data the appliance a runs itself.
+func managedOf(a *v1alpha1.Appliance) managedData {
 	p := a.Spec.Platform
-	return managedData{database: p == nil || p.Database == nil, messaging: p == nil || p.Messaging == nil}, nil
+	return managedData{database: p == nil || p.Database == nil, messaging: p == nil || p.Messaging == nil}
 }
 
 // kubeNames are the names the Kubernetes node of the host may have: that of its node, when it has one, the host name
@@ -216,8 +221,10 @@ func PinnedPod(p *corev1.Pod) bool {
 	return isDatabasePod(p) || isBrokerPod(p)
 }
 
-// PinnedCounts is the number of database instances and of messaging members among pods.
-func PinnedCounts(pods []corev1.Pod) (database, messaging int32) {
+// PinnedPodsSized tells whether pods hold as many database instances and messaging members as a is sized for, of the
+// data the appliance runs itself.
+func PinnedPodsSized(a *v1alpha1.Appliance, pods []corev1.Pod) bool {
+	var database, messaging int32
 	for i := range pods {
 		switch {
 		case isDatabasePod(&pods[i]):
@@ -226,7 +233,8 @@ func PinnedCounts(pods []corev1.Pod) (database, messaging int32) {
 			messaging++
 		}
 	}
-	return database, messaging
+	sized, use := SizingOf(a), managedOf(a)
+	return (!use.database || database >= sized.Database) && (!use.messaging || messaging >= sized.Messaging)
 }
 
 // PinnedNode is the Kubernetes node the pinned pod p belongs to: the node it runs on, else, while it is not scheduled,

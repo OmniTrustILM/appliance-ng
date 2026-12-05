@@ -335,9 +335,9 @@ func windowVerdict(samples []sample, windows []window, end int64) error {
 	return nil
 }
 
-// windowFailures is the count of failing seconds of target in w and its longest run of failing seconds in a row: a
-// run lasts from its first failing sample until the next answered one, or the end of w while none answered, whatever
-// seconds no sample was taken at.
+// windowFailures is the number of failing seconds of target in w, the length of all its runs of failure, and its
+// longest run: a run lasts from its first failing sample until the next answered one, or the end of w while none
+// answered, whatever seconds no sample was taken at.
 func windowFailures(samples []sample, target string, w window) (failing, longest int64) {
 	runStart := int64(-1)
 	for _, s := range samples {
@@ -346,18 +346,17 @@ func windowFailures(samples []sample, target string, w window) (failing, longest
 		}
 		if s.ok() {
 			if runStart >= 0 {
-				longest = max(longest, s.at-runStart)
+				failing, longest = failing+s.at-runStart, max(longest, s.at-runStart)
 			}
 			runStart = -1
 			continue
 		}
-		failing++
 		if runStart < 0 {
 			runStart = s.at
 		}
 	}
 	if runStart >= 0 {
-		longest = max(longest, w.to-runStart+1)
+		failing, longest = failing+w.to-runStart+1, max(longest, w.to-runStart+1)
 	}
 	return failing, longest
 }

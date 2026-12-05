@@ -1525,3 +1525,32 @@ func TestPinnedPod(t *testing.T) {
 		t.Error("PinnedPod does not tell the database instances and messaging members from other pods")
 	}
 }
+
+// TestPinnedPodsSized: the platform's database instances and messaging members must all exist, at the count of its
+// sizing, except those of data the appliance does not run itself.
+func TestPinnedPodsSized(t *testing.T) {
+	var pods []corev1.Pod
+	for i, node := range []string{"ilm", "ilm2", "ilm3"} {
+		pods = append(pods, *instancePod("ilm-db-"+string(rune('1'+i)), node, true))
+		if i < 2 {
+			pods = append(pods, *brokerPod("ilm-messaging-server-"+string(rune('0'+i)), node, true))
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		platform *v1alpha1.PlatformSpec
+		want     bool
+	}{
+		{"a broker member missing", nil, false},
+		{"an external broker", &v1alpha1.PlatformSpec{Messaging: &v1alpha1.ExternalMessaging{}}, true},
+		{"an external database", &v1alpha1.PlatformSpec{Database: &v1alpha1.ExternalDatabase{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := actionAppliance()
+			a.Spec.Platform = tc.platform
+			if got := PinnedPodsSized(a, pods); got != tc.want {
+				t.Errorf("PinnedPodsSized = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
