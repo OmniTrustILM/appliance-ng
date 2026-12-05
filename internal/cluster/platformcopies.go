@@ -216,6 +216,19 @@ func PinnedPod(p *corev1.Pod) bool {
 	return isDatabasePod(p) || isBrokerPod(p)
 }
 
+// PinnedCounts is the number of database instances and of messaging members among pods.
+func PinnedCounts(pods []corev1.Pod) (database, messaging int32) {
+	for i := range pods {
+		switch {
+		case isDatabasePod(&pods[i]):
+			database++
+		case isBrokerPod(&pods[i]):
+			messaging++
+		}
+	}
+	return database, messaging
+}
+
 // PinnedNode is the Kubernetes node the pinned pod p belongs to: the node it runs on, else, while it is not scheduled,
 // the node the scheduler bound one of its volume claims, among claims, to; empty when neither is known.
 func PinnedNode(p *corev1.Pod, claims []corev1.PersistentVolumeClaim) string {

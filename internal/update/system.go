@@ -159,8 +159,9 @@ func Retryable(st *v1alpha1.UpdateStatus, version string) bool {
 
 // retried is the failed system update u of a run again from its recorded step: a node that waited in vain for the
 // cluster to be ready for its drain or its rollback waits again. The nodes of a cluster follow its spec: a node no
-// longer in it is left out, one not yet in the update is updated after the others, and, before every node passed its
-// gate, a node done that does not run the new Talos, such as one replaced since, is updated again.
+// longer in it is left out, one not yet in the update is updated after the others, or counted done once the Talos step
+// is over, and, before every node passed its gate, a node done that does not run the new Talos, such as one replaced
+// since, is updated again.
 func (j *Jobs) retried(ctx context.Context, a *v1alpha1.Appliance, u *v1alpha1.UpdateStatus) (v1alpha1.UpdateStatus, error) {
 	st := *u
 	st.Message, st.Nodes = "", nil
@@ -181,16 +182,26 @@ func (j *Jobs) retried(ctx context.Context, a *v1alpha1.Appliance, u *v1alpha1.U
 	if err := j.deps.Client.List(ctx, live); err != nil {
 		return v1alpha1.UpdateStatus{}, fail("list the nodes", err)
 	}
-	for _, n := range rollingOrder(a, live.Items, j.deps.Self) {
-		if !slices.ContainsFunc(st.Nodes, func(m v1alpha1.NodeUpdate) bool { return m.Name == n.Name }) {
-			j.deps.Log.Info("the node joined the cluster; the update updates it too", "node", n.Name)
-			st.Nodes = append(st.Nodes, n)
-		}
-	}
+	j.addJoined(&st, rollingOrder(a, live.Items, j.deps.Self))
 	if st.Step != StepTalos {
 		return st, nil
 	}
 	return st, j.updateAgain(ctx, &st)
+}
+
+// addJoined appends to the nodes of st each of order it does not have yet. Past the Talos step a node joins on the
+// installer already set: nothing is left to update on it, so it counts done.
+func (j *Jobs) addJoined(st *v1alpha1.UpdateStatus, order []v1alpha1.NodeUpdate) {
+	for _, n := range order {
+		if slices.ContainsFunc(st.Nodes, func(m v1alpha1.NodeUpdate) bool { return m.Name == n.Name }) {
+			continue
+		}
+		j.deps.Log.Info("the node joined the cluster; the update updates it too", "node", n.Name)
+		if st.Step != StepTalos {
+			n.Step, n.Done = nodeOrder[len(nodeOrder)-1], true
+		}
+		st.Nodes = append(st.Nodes, n)
+	}
 }
 
 // updateAgain marks for its update again each node of st done that does not run the new Talos. A node that cannot be

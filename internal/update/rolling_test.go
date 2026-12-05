@@ -213,12 +213,37 @@ func newClusterEnv(t *testing.T, voting []string, workers ...string) (*systemEnv
 		e.createDaemonSetPod(ds, name)
 	}
 	e.setSpec(func(a *v1alpha1.Appliance) { a.Spec.Cluster.Nodes = entries })
+	e.createPinnedPods(cluster.SizingOf(e.appliance()), voting)
 	t.Cleanup(func() {
 		for _, name := range append(slices.Clone(voting), workers...) {
 			_ = e.c.Delete(context.Background(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 		}
 	})
 	return e, c
+}
+
+// createPinnedPods runs the ready database instances and messaging members the platform is sized for as s, on the
+// nodes named nodes in turn, and again on the manager's node when nodes run out.
+func (e *systemEnv) createPinnedPods(s platform.Sizing, nodes []string) {
+	e.t.Helper()
+	nodes = append([]string{nodeName}, nodes...)
+	for i := range s.Database {
+		e.createReadyPinnedPod(fmt.Sprintf("ready-%s-%d", platform.DatabaseCluster, i), databaseLabels, nodes[int(i)%len(nodes)])
+	}
+	for i := range s.Messaging {
+		e.createReadyPinnedPod(fmt.Sprintf("%s-messaging-server-ready-%d", platform.Name, i), messagingLabels, nodes[int(i)%len(nodes)])
+	}
+}
+
+// createReadyPinnedPod runs the ready pod name of a database instance or messaging member, by labels, on node.
+func (e *systemEnv) createReadyPinnedPod(name string, labels map[string]string, node string) {
+	e.t.Helper()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: name, Labels: labels},
+		Spec:       corev1.PodSpec{NodeName: node, Containers: []corev1.Container{{Name: "main", Image: "main"}}},
+	}
+	e.createReadyPod(pod)
+	e.t.Cleanup(func() { _ = e.c.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
 }
 
 // createDaemonSet creates the DaemonSet of the network agent, an appliance's DaemonSet in kube-system.
@@ -682,6 +707,33 @@ func TestRollingWaitsForThePinnedPods(t *testing.T) {
 	}
 }
 
+// TestRollingWaitsForAMissingPinnedPod drains the next node only once every database instance and messaging member the
+// platform is sized for exists, ready: one that is missing, as when its pod is not yet recreated, holds the update.
+func TestRollingWaitsForAMissingPinnedPod(t *testing.T) {
+	for _, name := range []string{"ready-" + platform.DatabaseCluster + "-1", platform.Name + "-messaging-server-ready-1"} {
+		t.Run(name, func(t *testing.T) {
+			e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+			e.atNodes(v1alpha1.NodeUpdate{Name: nodeWorker + domain, Step: update.NodeStepUndrain, Done: true}, nodeB, nodeC, nodeName)
+			c.nodes[nodeWorker].runs(newTalos, systemTo)
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: name}}
+			if err := e.c.Get(t.Context(), client.ObjectKeyFromObject(pod), pod); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.c.Delete(t.Context(), pod, client.GracePeriodSeconds(0)); err != nil {
+				t.Fatal(err)
+			}
+			e.wantWaitingBefore(c, nodeB)
+			e.createReadyPod(&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: pod.Name, Labels: pod.Labels},
+				Spec:       corev1.PodSpec{NodeName: nodeC, Containers: []corev1.Container{{Name: "main", Image: "main"}}},
+			})
+			if u := e.takeOver(); u.Step != update.StepDone || u.Message != "" {
+				t.Errorf("update %+v", u)
+			}
+		})
+	}
+}
+
 // TestRollbackPowerCyclesAFrozenNode power-cycles a node that keeps its boot after its rollback, as when the
 // rollback's kexec froze, and goes on once it booted the old Talos.
 func TestRollbackPowerCyclesAFrozenNode(t *testing.T) {
@@ -946,6 +998,23 @@ func TestNodeFailuresUndoTheUpdate(t *testing.T) {
 			c.wantBackInService(t, tc.reason)
 			e.wantHoldFree()
 		})
+	}
+}
+
+// TestRollbackThatDoesNotTakeIsIssuedTwice rolls a node back once more before it fails the update as a rollback that
+// did not take, no more.
+func TestRollbackThatDoesNotTakeIsIssuedTwice(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.nodeHealth = 500 * time.Millisecond
+	c.set(func(c *fakeCluster) {
+		c.consoleDown[nodeB] = true
+		c.nodes[nodeWorker].rollbackBootsNew = true
+	})
+	if u := e.updateInTheNewManager(); u.Message != update.TalosRollbackFailed {
+		t.Errorf("update %+v, want failed with %s", u, update.TalosRollbackFailed)
+	}
+	if got := c.nodes[nodeWorker].count("rollback"); got != 2 {
+		t.Errorf("%d rollbacks of the node, want 2", got)
 	}
 }
 
@@ -1258,9 +1327,14 @@ func TestRetryFollowsTheClusterSpec(t *testing.T) {
 			st.Update.Nodes, st.Update.Message, st.Update.Deadline = nodes, update.Failed, nil
 		})
 		e.leave(nodeC)
-		if u := e.retried(); u.Step != update.StepDone || u.Message != "" || len(u.Nodes) != 3 {
+		c.join("node-x")
+		c.nodes["node-x"].runs(newTalos, systemTo)
+		// A node joined since runs the installer already set, so it is done as the others.
+		u := e.retried()
+		if u.Step != update.StepDone || u.Message != "" {
 			t.Errorf("update %+v", u)
 		}
+		wantNodesDone(t, u, []string{nodeWorker, nodeB, nodeName, "node-x"})
 		if got := c.of(nodeC); len(got) != 0 {
 			t.Errorf("calls of the removed node %q", got)
 		}
@@ -1422,6 +1496,57 @@ func TestRollbackCallLostBeforeTheNode(t *testing.T) {
 	c.wantRolledBack(t, u, nodeWorker, nodeB)
 }
 
+// TestRollbackResumedAfterAPowerCycle rolls a node back once more when the manager that waited for its rollback is gone
+// and the node booted the new Talos, as after the power cycle of the manager's own node: the new manager does not know
+// the node was power-cycled.
+func TestRollbackResumedAfterAPowerCycle(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.crashedAtSystem(update.StepRolledBack, 3)
+	node := c.nodes[nodeWorker]
+	node.installed = true
+	node.runs(newTalos, systemTo)
+	node.reboot()
+	deadline := metav1.NewTime(time.Now().Add(time.Minute))
+	e.updateStatus(func(st *v1alpha1.ApplianceStatus) {
+		st.Update.HandBack = update.HealthCheckFailed
+		st.Update.Nodes = []v1alpha1.NodeUpdate{{Name: nodeWorker + domain, Step: update.NodeStepRollback, Boot: bootID(0), Deadline: &deadline}}
+	})
+	if u := e.takeOver(); u.Message != update.HealthCheckFailed {
+		t.Errorf("update %+v, want it handed back and failed with %s", u, update.HealthCheckFailed)
+	}
+	if got := node.count("rollback"); got != 1 {
+		t.Errorf("%d rollbacks, want the node rolled back once more", got)
+	}
+}
+
+// TestRollbackAgainKeepsTheMajority does not roll a voting node back once more while another voting node's etcd member
+// is unhealthy, which taking this node down again would leave without a majority: the rollback that never took ends
+// at the node's deadline.
+func TestRollbackAgainKeepsTheMajority(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.nodeHealth, e.rebootRetry = time.Second, 50*time.Millisecond
+	rollbackCalled := false
+	c.set(func(c *fakeCluster) {
+		c.consoleDown[nodeC] = true
+		c.nodes[nodeC].rollbackLost = 1
+		c.onEvent = func(event string) {
+			switch {
+			case event == nodeC+" rollback":
+				rollbackCalled = true
+			case event == nodeC+" reboot" && rollbackCalled:
+				c.set(func(c *fakeCluster) { c.unhealthy[nodeB] = true })
+			}
+		}
+	})
+	u := e.updateInTheNewManager()
+	if u.Message != update.TalosRollbackFailed {
+		t.Errorf("update %+v, want failed with %s", u, update.TalosRollbackFailed)
+	}
+	if got := c.nodes[nodeC].count("rollback"); got != 1 {
+		t.Errorf("%d rollbacks of node-c, want only the first", got)
+	}
+}
+
 // TestGateRollsBackANodeKubernetesSeesOnItsOldBoot rolls back a node that runs the new Talos while Kubernetes still
 // shows its old boot, as when its kubelet never started, with the nodes updated before it.
 func TestGateRollsBackANodeKubernetesSeesOnItsOldBoot(t *testing.T) {
@@ -1480,6 +1605,38 @@ func TestInstallResumedAfterTheNodeBootedTheNewTalos(t *testing.T) {
 	}
 	if got := c.of(nodeName); slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "upgrade") || c == "reboot" }) {
 		t.Errorf("calls of the node %q, want no install or reboot again", got)
+	}
+}
+
+// TestInstallResumedWhileTheNodeCannotBeRead keeps the boot recorded before the install, and installs nothing, when
+// the node booted since but the Talos it runs cannot be read: the node may have booted the new Talos, and its install
+// would replace the Talos its rollback boots. Past the deadline of its step the gate decides instead.
+func TestInstallResumedWhileTheNodeCannotBeRead(t *testing.T) {
+	for name, deadline := range map[string]time.Duration{"before the deadline": time.Minute, "past the deadline": -time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+			e.crashedAtNode(c, update.NodeStepInstall)
+			due := metav1.NewTime(time.Now().Add(deadline))
+			e.updateStatus(func(st *v1alpha1.ApplianceStatus) {
+				st.Update.Nodes[3].Boot, st.Update.Nodes[3].Deadline = bootID(0), &due
+			})
+			e.node.installed = true
+			e.node.reboot()
+			e.node.readErr = status.Error(codes.Unavailable, "no route to host")
+			e.self = nodeB
+			jobs := e.newManager()
+			if err := jobs.Resume(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			e.waitStopped(jobs)
+			u := e.appliance().Status.Update
+			if n := u.Nodes[3]; u.Message != "" || n.Step != update.NodeStepInstall || n.Boot != bootID(0) {
+				t.Errorf("update %+v, want the node kept at its install with its recorded boot", u)
+			}
+			if got := c.of(nodeName); slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "upgrade") || strings.HasPrefix(c, "pull") }) {
+				t.Errorf("calls of the node %q, want no install", got)
+			}
+		})
 	}
 }
 

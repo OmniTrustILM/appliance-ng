@@ -386,3 +386,29 @@ func TestWindowFailuresAcrossMissingSamples(t *testing.T) {
 		t.Errorf("failing %d, longest %d, want 5 failing samples in a run of 6 s", failing, longest)
 	}
 }
+
+// TestWindowFailuresRunEnds measures a run of failures until the answered sample that ends it, or the window's end
+// while none did, not only up to its last failing sample.
+func TestWindowFailuresRunEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		log              string
+		to               int64
+		failing, longest int64
+	}{
+		{"answered later", "1000 console 0\n1005 console 0\n1040 console 200\n", 1100, 2, 40},
+		{"unanswered to the window's end", "1000 console 0\n", 1010, 1, 11},
+		{"answered next second", "1000 console 0\n1001 console 200\n", 1010, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			samples, err := parseProbeLog(strings.NewReader(tc.log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			failing, longest := windowFailures(samples, probeConsole, window{node: "ilm", from: 1000, to: tc.to})
+			if failing != tc.failing || longest != tc.longest {
+				t.Errorf("failing %d, longest %d, want %d and %d", failing, longest, tc.failing, tc.longest)
+			}
+		})
+	}
+}

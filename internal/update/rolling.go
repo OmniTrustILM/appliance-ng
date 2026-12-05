@@ -320,10 +320,11 @@ func (j *Jobs) clusterReady(ctx context.Context, a *v1alpha1.Appliance, live []c
 	return nil
 }
 
-// pinnedPodsReady tells whether every database instance and messaging member is ready, as after the previous node's
-// undrain they are again: the messaging members have no disruption budget, so draining the next node before would
-// take two of them down. Only those of the node of a with host name node, whose drain may have begun and keeps them
-// pending, do not count: the pods of a node in maintenance are pending too and count.
+// pinnedPodsReady tells whether every database instance and messaging member the platform is sized for as a exists and
+// is ready, as after the previous node's undrain they are again: the messaging members have no disruption budget, so
+// draining the next node before would take two of them down. Only those of the node of a with host name node, whose
+// drain may have begun and keeps them pending, need not be ready: the pods of a node in maintenance are pending too
+// and count. A member missing, as before its pod is recreated, is not ready.
 func (j *Jobs) pinnedPodsReady(ctx context.Context, a *v1alpha1.Appliance, live []corev1.Node, node string) (bool, error) {
 	var skip string
 	if n := a.Spec.NodeNamed(node); n != nil {
@@ -345,7 +346,9 @@ func (j *Jobs) pinnedPodsReady(ctx context.Context, a *v1alpha1.Appliance, live 
 			return false, nil
 		}
 	}
-	return true, nil
+	sized := cluster.SizingOf(a)
+	database, messaging := cluster.PinnedCounts(pods.Items)
+	return database >= sized.Database && messaging >= sized.Messaging, nil
 }
 
 // unsettled tells whether p is a database instance or messaging member that is not ready, or going away.
@@ -445,7 +448,8 @@ func (j *Jobs) installNode(ctx context.Context, jb *job, i int) error {
 
 // installedBefore records the boot of the i-th node, reached as nd, before its install, and tells whether the node
 // booted the new Talos of the bundle md since a boot recorded before, which needs no install: its gate is then
-// waited for from now. A node that booted again on the old Talos is installed from its new boot.
+// waited for from now. A node that booted again on the old Talos is installed from its new boot; one whose Talos cannot
+// be read keeps its recorded boot, and is not installed, until it can.
 func (j *Jobs) installedBefore(ctx context.Context, jb *job, i int, nd nodeAccess, md *bundle.Metadata) (bool, error) {
 	n := &jb.status.Nodes[i]
 	boot := nd.kube.Status.NodeInfo.BootID
@@ -453,7 +457,11 @@ func (j *Jobs) installedBefore(ctx context.Context, jb *job, i int, nd nodeAcces
 		return false, nil
 	}
 	if n.Boot != "" {
-		if isNew, err := j.runsNew(ctx, nd.talos, md); err == nil && isNew {
+		isNew, err := j.runsNew(ctx, nd.talos, md)
+		if err != nil {
+			return false, j.beforeDeadline(ctx, jb, i, TalosNotRebooted, err)
+		}
+		if isNew {
 			j.deps.Log.Info("the node booted the new Talos since its install; not installing it again", "node", n.Name)
 			n.Deadline = j.nodeDeadline()
 			return true, nil
@@ -788,18 +796,19 @@ func (j *Jobs) rollbackKeepsMajority(ctx context.Context, nd nodeAccess) error {
 	return nil
 }
 
-// rollbackWait is the wait for the rollback of a node: when the node was last power-cycled, whether it was, and
-// whether its rollback was issued again.
+// rollbackWait is the wait for the rollback of a node: when the node was last power-cycled, and whether its rollback
+// was issued again.
 type rollbackWait struct {
-	issued        time.Time
-	cycled, again bool
+	issued time.Time
+	again  bool
 }
 
 // nodeRolledBack tells whether the k-th node booted since its recorded boot into the old Talos and serves: ready, with
-// its etcd member healthy on a voting node. The Talos of the bundle md is a rollback that did not take, unless the node
-// booted it from a power cycle while it kept its boot since the rollback: the rollback call never reached it then, and
-// it is rolled back once more. A node that keeps its boot, as when the rollback's kexec froze, is power-cycled every
-// RebootRetry, as long as the etcd members keep their majority without it.
+// its etcd member healthy on a voting node. The Talos of the bundle md is a rollback that did not take, unless this
+// manager did not roll the node back once more yet: the node may have booted it from a power cycle, by this manager or
+// by one before it, while it kept its boot since the rollback, so that the rollback call never reached it. A node that
+// keeps its boot, as when the rollback's kexec froze, is power-cycled every RebootRetry, as long as the etcd members
+// keep their majority without it.
 func (j *Jobs) nodeRolledBack(ctx context.Context, jb *job, k int, md *bundle.Metadata, w *rollbackWait) (bool, error) {
 	n := jb.status.Nodes[k]
 	nd, err := j.reach(ctx, n.Name)
@@ -808,14 +817,12 @@ func (j *Jobs) nodeRolledBack(ctx context.Context, jb *job, k int, md *bundle.Me
 	}
 	if nd.kube.Status.NodeInfo.BootID == n.Boot {
 		if err := j.majorityKept(ctx, nd); err == nil {
-			last := w.issued
 			j.rebootAgain(ctx, nd.talos, &w.issued)
-			w.cycled = w.cycled || w.issued != last
 		}
 		return false, nil
 	}
 	old, err := j.bootedOld(ctx, nd.talos, md, StepRolledBack)
-	if Reason(err) == TalosRollbackFailed && w.cycled && !w.again {
+	if Reason(err) == TalosRollbackFailed && !w.again {
 		return false, j.rollBackAgain(ctx, jb, k, nd, w)
 	}
 	if err != nil || !old {
@@ -826,9 +833,14 @@ func (j *Jobs) nodeRolledBack(ctx context.Context, jb *job, k int, md *bundle.Me
 }
 
 // rollBackAgain rolls back once more the k-th node, reached as nd, that a power cycle booted into the new Talos: its
-// rollback was never carried out, as when the call was cut off before it reached the node.
+// rollback was never carried out, as when the call was cut off before it reached the node. It waits, as long as the etcd
+// members would lose their majority without the node, for the node's deadline to decide.
 func (j *Jobs) rollBackAgain(ctx context.Context, jb *job, k int, nd nodeAccess, w *rollbackWait) error {
 	n := &jb.status.Nodes[k]
+	if err := j.majorityKept(ctx, nd); err != nil {
+		j.deps.Log.Warn("not rolling Talos back once more while the etcd members would lose their majority", "node", n.Name, "error", err)
+		return nil
+	}
 	boot := n.Boot
 	n.Boot = nd.kube.Status.NodeInfo.BootID
 	if err := j.record(ctx, jb.status); err != nil {
