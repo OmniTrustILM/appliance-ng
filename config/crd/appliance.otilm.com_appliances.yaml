@@ -1701,6 +1701,47 @@ spec:
                     description: Message is a fixed text, never an error text of a
                       component.
                     type: string
+                  nodes:
+                    description: |-
+                      Nodes are the nodes of a cluster that a system update updates one at a time, in the order it updates them:
+                      workers, voting nodes, the leader's node last. Empty on a single node.
+                    items:
+                      description: NodeUpdate is the progress of a system update on
+                        one node of a cluster.
+                      properties:
+                        boot:
+                          description: |-
+                            Boot is the boot ID of the node before the reboot the update waits for: into the new Talos, or back into the
+                            old one.
+                          type: string
+                        deadline:
+                          description: |-
+                            Deadline is when the wait at the node's step gives up: for the cluster to be ready for its drain, for the node
+                            to come back healthy on the new Talos, or on the old one after its rollback.
+                          format: date-time
+                          type: string
+                        done:
+                          description: Done is set once the node runs the new Talos,
+                            passed its health gate and is back in service.
+                          type: boolean
+                        maintenance:
+                          description: Maintenance is set when the node was in maintenance
+                            before the update, which leaves it there.
+                          type: boolean
+                        name:
+                          description: Name is the host name of the node.
+                          type: string
+                        step:
+                          description: |-
+                            Step is the node's step: drain, install, reboot, gate and undrain, or rollback and rolledBack once a failed
+                            health gate rolls the updated nodes back.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 7
+                    type: array
+                    x-kubernetes-list-type: atomic
                   pointOfNoReturn:
                     description: |-
                       PointOfNoReturn is set once the update has asked for the new ILM version, or the health check of a system update

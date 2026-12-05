@@ -1677,7 +1677,8 @@ export interface paths {
          *     being admitted, `address_changing`, `joining` or `node_action` while that job runs on the cluster,
          *     `upgrade_in_progress` while the ILM operator upgrades the platform, `not_installed` before the
          *     platform is installed, `last_update_failed` while the last platform update failed past its point of no return
-         *     and can be rolled back, `blocked` when the bundle cannot be installed on what runs,
+         *     and can be rolled back, `system_update_failed` while a system update failed on the cluster before its point
+         *     of no return, `blocked` when the bundle cannot be installed on what runs,
          *     `operator_older_than_running` when the bundle's ILM operator is older than the one that runs, and `no_space`
          *     when the data volume has less than twice the bundle's size free; with 404 `not_found` when the bundle is
          *     neither loaded nor found online.
@@ -1702,19 +1703,22 @@ export interface paths {
          * Install a system bundle
          * @description Installs the loaded system bundle `version` for the appliance's architecture in the background: a backup to
          *     every target first, then the bundle's images and manager, Talos and Kubernetes. The
-         *     manager restarts and the node reboots once, so the API and the console are gone for about 10 minutes.
+         *     manager restarts and the node reboots once, so the API and the console are gone for about 10 minutes. On a
+         *     cluster the nodes are updated one at a time, workers first, the leader's node last.
          *     `update` in GET /updates shows its progress. Needs `confirm` set to true; otherwise it is answered with 400.
          *     Refused with 409: `update_running`, `backup_running`, `restore_running`, `bundle_loading`, `busy` while another
          *     operation is being admitted, `address_changing`, `joining` or `node_action` while that job runs on the cluster,
          *     `upgrade_in_progress` while the ILM operator upgrades the platform,
          *     `last_update_failed` while the last platform update failed past its point of no return and can be rolled back,
-         *     `not_installed` while the platform is not installed, `blocked` when the bundle cannot be installed on what
+         *     `system_update_failed` while a system update failed on the cluster before its point of no return, unless the
+         *     same system bundle is installed again, `not_installed` while the platform is not installed, `blocked` when the bundle cannot be installed on what
          *     runs, `bundle_unavailable` when the bundle's files are no longer on the appliance, `invalid_bundle` when the
          *     bundle carries no installer, manager or etcd image, `unmirrored_registry` when one of them comes from a
          *     registry the appliance does not mirror, `kubernetes_older_than_running` when the bundle's Kubernetes is
          *     older than the one that runs, which is never downgraded, `kubernetes_minor_skip` when it is more than one minor
-         *     version above the one that runs, and `no_space` when the data volume has less than
-         *     twice the bundle's size free; with 404 `not_found` when the bundle is not loaded. A system update that failed
+         *     version above the one that runs, `cluster_not_ready` while a node of the cluster is not ready, a voting
+         *     node's etcd member is unhealthy, or a database instance or messaging member is not ready, and `no_space` when the data volume
+         *     has less than twice the bundle's size free; with 404 `not_found` when the bundle is not loaded. A system update that failed
          *     past its point of no return runs again from the step it failed at, in the manager of its version.
          */
         post: operations["postUpdatesSystem"];
@@ -1810,6 +1814,8 @@ export interface components {
             operator?: string;
             /** @description Whether the platform uses an external database. A platform update then cannot be rolled back; the way back is a restore onto a fresh appliance. */
             externalDatabase: boolean;
+            /** @description The number of voting nodes. With two, a system update stops etcd, and with it the cluster, while each of them reboots. */
+            votingNodes?: number;
         };
         /** @description Whether the last platform update can be rolled back now; absent where updates cannot be installed. */
         RollbackOffer: {
@@ -1855,6 +1861,17 @@ export interface components {
             startedAt: string;
             /** @description Set once the update has asked for the new ILM version, or the health check of a system update passed; from then on only a rollback, or a restore onto a fresh appliance, undoes it. */
             pointOfNoReturn: boolean;
+            /** @description The nodes of a cluster a system update updates one at a time, in the order it updates them: workers, voting nodes, the leader's node last. Absent on a single node. */
+            nodes?: components["schemas"]["NodeUpdateProgress"][];
+        };
+        /** @description The progress of a system update on one node of a cluster. */
+        NodeUpdateProgress: {
+            /** @description The host name of the node. */
+            name: string;
+            /** @description The node's step: `drain`, `install`, `reboot`, `gate` and `undrain`; `rollback` and `rolledBack` once a node that failed its drain, install, reboot or health gate rolls the updated nodes back. Absent before the node's update starts. */
+            step?: string;
+            /** @description Set once the node runs the new Talos, passed its health gate and is back in service. */
+            done: boolean;
         };
         UpdateBundle: {
             kind: components["schemas"]["BundleKind"];

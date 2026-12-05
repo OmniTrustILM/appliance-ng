@@ -307,6 +307,20 @@ func restoreRefusal(err error) error {
 	return fail(stepRollback, err)
 }
 
+// refuseHeldUpdate refuses an update of kind to to while a failed system update holds the add-on pass, unless it runs
+// that update again: another would replace its record, with the progress of its nodes, while they may run different
+// Talos versions.
+func (j *Jobs) refuseHeldUpdate(a *v1alpha1.Appliance, kind, to string) error {
+	u := a.Status.Update
+	if u == nil || u.Message == "" || !u.HoldsAddons() {
+		return nil
+	}
+	if kind == release.BundleSystem && Retryable(u, to) && j.deps.Version == to {
+		return nil
+	}
+	return &Error{Reason: SystemUpdateFailed, err: errors.New("the failed system update holds the add-ons: " + u.Message)}
+}
+
 // refuseFailedUpdate refuses an update while the last platform update failed past its point of no return, or a
 // rollback of it was abandoned after it began to uninstall the platform, and the backup taken before it is still
 // pinned: a new update would back up the half-updated platform and release that backup, the only way back.

@@ -220,7 +220,7 @@ func renderPlatform(a *v1alpha1.Appliance, m *release.Manifest, secrets SecretNa
 	}
 
 	p := defaultPlatform(version, hostName)
-	size(&p.Spec, sizing)
+	Resize(p, sizing)
 	p.Spec.Edge.TLS = tls
 	if secrets.Trust != "" {
 		p.Spec.Common.TrustedCertificates = otilm.TrustedCertificatesSpec{SecretRef: secrets.Trust, CAKey: TrustKey}
@@ -358,16 +358,29 @@ type Sizing struct {
 	Database, Messaging, Keycloak, Pooler int32
 }
 
-// size sizes the managed parts of spec as s.
-func size(spec *otilm.PlatformSpec, s Sizing) {
+// Resize sizes the managed parts of p as s, and reports whether that changed them.
+func Resize(p *otilm.Platform, s Sizing) bool {
+	spec := &p.Spec
+	if sizedAs(spec, s) {
+		return false
+	}
+	spec.HighAvailability = nil
 	if s.HighAvailability {
 		spec.HighAvailability = &otilm.HighAvailabilitySpec{Enabled: true}
-		spec.Database.Managed.Overrides = databaseOverrides(true)
 	}
-	spec.Database.Managed.Instances = s.Database
-	spec.Messaging.Managed.Replicas = s.Messaging
-	spec.Keycloak.Managed.Instances = s.Keycloak
-	spec.Database.PgBouncer.Instances = s.Pooler
+	if db := spec.Database.Managed; db != nil {
+		db.Instances, db.Overrides = s.Database, databaseOverrides(s.HighAvailability)
+	}
+	if pb := spec.Database.PgBouncer; pb != nil {
+		pb.Instances = s.Pooler
+	}
+	if mq := spec.Messaging.Managed; mq != nil {
+		mq.Replicas = s.Messaging
+	}
+	if kc := spec.Keycloak; kc != nil && kc.Managed != nil {
+		kc.Managed.Instances = s.Keycloak
+	}
+	return true
 }
 
 // Applied reports whether p carries s in each of its managed parts and the operator made that generation available.

@@ -43,7 +43,7 @@
 //	drive kubeconfig --kit <file> --passphrase-file <file> --out <file>
 //	drive probe start|stop|report --dir <dir> [--url <console> --host-name <fqdn> --credential <p12>
 //	            --credential-password-file <file> --ui-url <url> --ui-addr <host:port>] [--event <unix seconds>]
-//	            [--baseline-from <unix seconds>]
+//	            [--baseline-from <unix seconds>] [--nodes-log <file>]
 //
 // part1 answers wizard part 1 of the first-boot service: the setup code, the administrator, the TOTP enrolment
 // (the seed goes to --seed-file, mode 0600) and the node, with the address DHCP delivered as a static one and the
@@ -122,7 +122,9 @@
 // target's failures from --baseline-from to --event and, after it, its longest failing run, failing seconds, time to
 // the first success and time until it is back for good, and the acknowledged writes ILM does not list. It fails
 // outside the planned-work bar (plannedBars in probe.go) or the hard-loss bar (probeBars), when an acknowledged write
-// is lost, and when more than baselineFailureLimit of a target's baseline requests failed.
+// is lost, and when more than baselineFailureLimit of a target's baseline requests failed. With --nodes-log, the output
+// of drive update --kind system on a cluster, it also judges against nodeBars each node's window, from the previous
+// node's done or the update's start to its own done, and the console over the whole update.
 // kubeconfig writes the kubeconfig of the kit in --kit to --out, mode 0600, for kubectl to gather the state of a
 // failed step; it does not sign in.
 //
@@ -254,6 +256,7 @@ func main() {
 	fs.Func("via", "address of a node's API server, repeated (cluster proxy)", appendTo(&o.vias))
 	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
 	fs.Int64Var(&o.baselineFrom, "baseline-from", 0, "unix second the baseline starts at; earlier requests are planned work (probe report)")
+	fs.StringVar(&o.nodesLog, "nodes-log", "", "output of drive update --kind system whose node steps are judged per node (probe report)")
 	args := os.Args[2:]
 	switch cmd {
 	case "api":
@@ -290,7 +293,7 @@ func main() {
 	case cmdBundleLoad:
 		timeout = 2*bundleLoadTimeout + podTimeout
 	case cmdUpdate:
-		timeout = bundleLoadTimeout + systemUpdateTimeout + versionsTimeout
+		timeout = bundleLoadTimeout + systemUpdateTimeout + 2*versionsTimeout
 	case cmdRollback:
 		timeout = updateTimeout + waitTimeout
 	case cmdReboot:
@@ -334,6 +337,7 @@ type options struct {
 	credential, credentialPasswordFile, clientSecretOut     string
 	bundleFile, image, ilmVersion                           string
 	kind, talosVersion, kubernetesVersion, managerImage     string
+	nodesLog                                                string
 	action, virtual, console, to, name                      string
 	nodes, codeFiles, joinHosts, vias                       []string
 	nodeCount                                               int

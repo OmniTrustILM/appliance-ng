@@ -505,6 +505,7 @@ func TestPlatformUpdateRefusals(t *testing.T) {
 		{update.PlatformUpgrading, http.StatusConflict, "upgrade_in_progress"},
 		{update.NotInstalled, http.StatusConflict, "not_installed"},
 		{update.LastUpdateFailed, http.StatusConflict, "last_update_failed"},
+		{update.SystemUpdateFailed, http.StatusConflict, "system_update_failed"},
 		{update.OperatorOlderThanRunning, http.StatusConflict, "operator_older_than_running"},
 		{update.NotFound, http.StatusNotFound, codeNotFound},
 		{update.NoSpace, http.StatusConflict, "no_space"},
@@ -598,6 +599,7 @@ func TestSystemUpdateRefusals(t *testing.T) {
 		{update.Busy, http.StatusConflict, codeUpdateBusy},
 		{update.PlatformUpgrading, http.StatusConflict, "upgrade_in_progress"},
 		{update.LastUpdateFailed, http.StatusConflict, "last_update_failed"},
+		{update.SystemUpdateFailed, http.StatusConflict, "system_update_failed"},
 		{update.KubernetesOlderThanRunning, http.StatusConflict, "kubernetes_older_than_running"},
 		{update.NotFound, http.StatusNotFound, codeNotFound},
 		{update.NoSpace, http.StatusConflict, "no_space"},
@@ -605,6 +607,7 @@ func TestSystemUpdateRefusals(t *testing.T) {
 		{update.BundleUnavailable, http.StatusConflict, "bundle_unavailable"},
 		{update.InvalidBundle, http.StatusConflict, "invalid_bundle"},
 		{update.KubernetesMinorSkip, http.StatusConflict, "kubernetes_minor_skip"},
+		{update.ClusterNotReady, http.StatusConflict, "cluster_not_ready"},
 		{update.UnmirroredRegistry, http.StatusConflict, "unmirrored_registry"},
 		{update.SameVersion, http.StatusConflict, "blocked"},
 		{update.NeedsAppliance, http.StatusConflict, "blocked"},
@@ -664,6 +667,46 @@ func TestUpdatesShowTheUpdate(t *testing.T) {
 	}
 }
 
+// TestUpdatesShowEachNode answers the progress of a system update on each node of a cluster, without its boot IDs,
+// and the number of voting nodes.
+func TestUpdatesShowEachNode(t *testing.T) {
+	h := newHarness(t)
+	a := createAppliance(t, v1alpha1.SetupComplete)
+	h.withPlatform()
+	s := h.signIn()
+	if u := updatesOf(t, h, s); u.VotingNodes == nil || *u.VotingNodes != 1 {
+		t.Errorf("voting nodes %v, want 1", u.VotingNodes)
+	}
+	a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes,
+		v1alpha1.ClusterNode{HostName: "node-b.example.com", Role: v1alpha1.NodeRoleVoting},
+		v1alpha1.ClusterNode{HostName: "node-w.example.com", Role: v1alpha1.NodeRoleWorker})
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	setStatus(t, func(st *v1alpha1.ApplianceStatus) {
+		st.Update = &v1alpha1.UpdateStatus{
+			Kind: "system", From: "1.0.0", To: "1.1.0", Step: update.StepTalos, StartedAt: metav1.Now(),
+			Nodes: []v1alpha1.NodeUpdate{
+				{Name: "node-w.example.com", Step: update.NodeStepUndrain, Boot: "boot-1", Done: true},
+				{Name: "node-b.example.com", Step: update.NodeStepGate, Boot: "boot-2"},
+				{Name: "appliance.example.com"},
+			},
+		}
+	})
+	u := updatesOf(t, h, s)
+	want := []NodeUpdateProgress{
+		{Name: "node-w.example.com", Step: optional(update.NodeStepUndrain), Done: true},
+		{Name: "node-b.example.com", Step: optional(update.NodeStepGate)},
+		{Name: "appliance.example.com"},
+	}
+	if u.Update == nil || u.Update.Nodes == nil || !reflect.DeepEqual(*u.Update.Nodes, want) {
+		t.Errorf("update %+v, want the nodes %+v", u.Update, want)
+	}
+	if u.VotingNodes == nil || *u.VotingNodes != 2 {
+		t.Errorf("voting nodes %v, want 2", u.VotingNodes)
+	}
+}
+
 // TestUpdatesTellAnExternalDatabase answers whether the platform uses an external database, from which a platform
 // update cannot be rolled back.
 func TestUpdatesTellAnExternalDatabase(t *testing.T) {
@@ -680,5 +723,15 @@ func TestUpdatesTellAnExternalDatabase(t *testing.T) {
 	}
 	if u := updatesOf(t, h, s); !u.ExternalDatabase {
 		t.Error("the external database is not reported")
+	}
+}
+
+// TestClusterNotReadyText names what refuses a system update of a cluster: a node not ready, an unhealthy etcd
+// member or a pinned platform pod not ready, never a voting node in maintenance, which counts as in service.
+func TestClusterNotReadyText(t *testing.T) {
+	e, ok := systemRefusals[update.ClusterNotReady].body.(Error)
+	if !ok || !strings.Contains(e.Message, "database instance or messaging member is not ready") ||
+		strings.Contains(e.Message, "maintenance") {
+		t.Errorf("refusal %+v", systemRefusals[update.ClusterNotReady])
 	}
 }

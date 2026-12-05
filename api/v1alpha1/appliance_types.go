@@ -1085,6 +1085,36 @@ type UpdateStatus struct {
 	// of the new release runs the previous manager again, which records the update failed with it.
 	// +optional
 	HandBack string `json:"handBack,omitempty"`
+	// Nodes are the nodes of a cluster that a system update updates one at a time, in the order it updates them:
+	// workers, voting nodes, the leader's node last. Empty on a single node.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=7
+	Nodes []NodeUpdate `json:"nodes,omitempty"`
+}
+
+// NodeUpdate is the progress of a system update on one node of a cluster.
+type NodeUpdate struct {
+	// Name is the host name of the node.
+	Name string `json:"name"`
+	// Step is the node's step: drain, install, reboot, gate and undrain, or rollback and rolledBack once a failed
+	// health gate rolls the updated nodes back.
+	// +optional
+	Step string `json:"step,omitempty"`
+	// Boot is the boot ID of the node before the reboot the update waits for: into the new Talos, or back into the
+	// old one.
+	// +optional
+	Boot string `json:"boot,omitempty"`
+	// Done is set once the node runs the new Talos, passed its health gate and is back in service.
+	// +optional
+	Done bool `json:"done,omitempty"`
+	// Deadline is when the wait at the node's step gives up: for the cluster to be ready for its drain, for the node
+	// to come back healthy on the new Talos, or on the old one after its rollback.
+	// +optional
+	Deadline *metav1.Time `json:"deadline,omitempty"`
+	// Maintenance is set when the node was in maintenance before the update, which leaves it there.
+	// +optional
+	Maintenance bool `json:"maintenance,omitempty"`
 }
 
 // The system and rollback kinds of UpdateStatus, a rollback's progress being that of its restore; the step of a
@@ -1106,17 +1136,22 @@ func (u *UpdateStatus) Unfinished() bool {
 }
 
 // HoldsAddons tells whether u is a system update that holds the add-on pass: unfinished and not yet at its addons
-// step, so that nothing changes the add-ons from its backup on.
+// step, so that nothing changes the add-ons from its backup on; or, on a cluster, failed before its point of no return
+// without being handed back, while its nodes may run different Talos versions.
 func (u *UpdateStatus) HoldsAddons() bool {
-	return u.Unfinished() && u.Kind == UpdateKindSystem && u.Step != UpdateStepAddons
+	if u == nil || u.Kind != UpdateKindSystem {
+		return false
+	}
+	failedMidway := len(u.Nodes) > 0 && !u.PointOfNoReturn && u.Message != "" && u.Message != u.HandBack
+	return u.Unfinished() && u.Step != UpdateStepAddons || failedMidway
 }
 
 // HandOverOverdue tells whether u is a system update that, at now, is past the deadline by which the manager of the
-// new release had to take it over: unfinished at its manager step, or at its talos step before the boot was recorded,
-// not handed back, with the previous manager recorded. The previous manager fails such an update.
+// new release had to take it over: unfinished at its manager step, or at its talos step before the boot or the nodes
+// were recorded, not handed back, with the previous manager recorded. The previous manager fails such an update.
 func (u *UpdateStatus) HandOverOverdue(now time.Time) bool {
 	return u.Unfinished() && u.Kind == UpdateKindSystem && u.PreviousManager != "" && u.HandBack == "" &&
-		u.BootID == "" && (u.Step == UpdateStepManager || u.Step == UpdateStepTalos) && u.Deadline != nil &&
+		u.BootID == "" && len(u.Nodes) == 0 && (u.Step == UpdateStepManager || u.Step == UpdateStepTalos) && u.Deadline != nil &&
 		!now.Before(u.Deadline.Time)
 }
 

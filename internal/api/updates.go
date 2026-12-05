@@ -90,6 +90,8 @@ var updateRefusals = map[string]restoreAnswer{
 	update.NotInstalled: refused(http.StatusConflict, "not_installed", "The platform is not installed yet."),
 	update.LastUpdateFailed: refused(http.StatusConflict, "last_update_failed",
 		"The last platform update failed; roll it back before installing another."),
+	update.SystemUpdateFailed: refused(http.StatusConflict, "system_update_failed",
+		"The last system update failed on the cluster; install the same system bundle again to go on with it."),
 	update.OperatorOlderThanRunning: refused(http.StatusConflict, "operator_older_than_running",
 		"The bundle's ILM operator is older than the one that runs, which is never downgraded."),
 	update.NotFound: refused(http.StatusNotFound, codeNotFound, "The bundle is neither loaded nor found online."),
@@ -110,6 +112,8 @@ var systemRefusals = map[string]restoreAnswer{
 		"The bundle's installer, manager or etcd image comes from a registry this appliance does not mirror."),
 	update.KubernetesMinorSkip: refused(http.StatusConflict, "kubernetes_minor_skip",
 		"The bundle's Kubernetes is more than one minor version above the one that runs; install the system releases in between first."),
+	update.ClusterNotReady: refused(http.StatusConflict, "cluster_not_ready",
+		"A node of the cluster is not ready, a voting node's etcd member is unhealthy, or a database instance or messaging member is not ready; update once every node is back."),
 }
 
 // blockedReasons are the reasons a bundle cannot be installed on what runs.
@@ -318,7 +322,7 @@ func (s *Server) updates(ctx context.Context) (Updates, error) {
 	}
 	out := Updates{
 		Available: []UpdateBundle{}, Loaded: []UpdateBundle{}, Operator: optional(a.Status.Versions.Operator),
-		ExternalDatabase: a.Spec.Platform != nil && a.Spec.Platform.Database != nil,
+		ExternalDatabase: a.Spec.Platform != nil && a.Spec.Platform.Database != nil, VotingNodes: votingNodes(a),
 	}
 	if u := a.Status.Updates; u != nil {
 		if u.LastCheck != nil {
@@ -334,6 +338,7 @@ func (s *Server) updates(ctx context.Context) (Updates, error) {
 		out.Update = &UpdateProgress{
 			Kind: UpdateProgressKind(u.Kind), From: u.From, To: u.To, Step: optional(u.Step), Message: optional(u.Message),
 			Backup: optional(u.Backup), StartedAt: u.StartedAt.Time, PointOfNoReturn: u.PointOfNoReturn,
+			Nodes: nodeProgress(u.Nodes),
 		}
 		// A rollback is done by a restore, whose step and failure are those of the rollback.
 		if r := a.Status.Restore; u.Kind == update.KindRollback && r != nil && r.Rollback != nil {
@@ -347,6 +352,29 @@ func (s *Server) updates(ctx context.Context) (Updates, error) {
 		}
 	}
 	return out, nil
+}
+
+// votingNodes is the number of voting nodes of a.
+func votingNodes(a *v1alpha1.Appliance) *int {
+	n := 0
+	for _, node := range a.Spec.Cluster.Nodes {
+		if node.Voting() {
+			n++
+		}
+	}
+	return &n
+}
+
+// nodeProgress is the progress of a system update on each node of a cluster; nil on a single node.
+func nodeProgress(nodes []v1alpha1.NodeUpdate) *[]NodeUpdateProgress {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]NodeUpdateProgress, 0, len(nodes))
+	for _, n := range nodes {
+		out = append(out, NodeUpdateProgress{Name: n.Name, Step: optional(n.Step), Done: n.Done})
+	}
+	return &out
 }
 
 func updateBundles(infos []v1alpha1.BundleInfo) []UpdateBundle {

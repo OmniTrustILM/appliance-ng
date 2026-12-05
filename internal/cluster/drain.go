@@ -126,6 +126,26 @@ func startSwitchover(ctx context.Context, c client.Client, key client.ObjectKey,
 	return nil
 }
 
+// Drain takes node out of service as the drain action does: the database primary moves off it, it is put in
+// maintenance and cordoned, and its pods are evicted. With stay, for a reboot of a cluster whose database has a single
+// instance, the database instance and the pods whose disruption budget refuses their eviction stay on the node and
+// stop with it, instead of failing the drain.
+func (j *Actions) Drain(ctx context.Context, node v1alpha1.ClusterNode, stay bool) error {
+	act := &v1alpha1.NodeAction{Action: v1alpha1.NodeActionDrain, Node: node.HostName, Address: node.Address}
+	evict := func(ctx context.Context, act *v1alpha1.NodeAction) error { return j.evictPods(ctx, act, stay) }
+	for _, step := range []func(context.Context, *v1alpha1.NodeAction) error{j.switchover, j.cordon, evict} {
+		if err := step(ctx, act); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Undrain returns node to service as the undrain action does.
+func (j *Actions) Undrain(ctx context.Context, node v1alpha1.ClusterNode) error {
+	return j.uncordon(ctx, &v1alpha1.NodeAction{Action: v1alpha1.NodeActionUndrain, Node: node.HostName, Address: node.Address})
+}
+
 // cordon puts the node in maintenance and makes it unschedulable.
 func (j *Actions) cordon(ctx context.Context, act *v1alpha1.NodeAction) error {
 	if err := j.setMaintenance(ctx, act, true); err != nil {
@@ -179,6 +199,12 @@ func (j *Actions) setUnschedulable(ctx context.Context, act *v1alpha1.NodeAction
 // evict evicts the node's pods until none is left, respecting their disruption budgets: an eviction a budget refuses
 // is tried again every poll interval, for at most DrainTimeout.
 func (j *Actions) evict(ctx context.Context, act *v1alpha1.NodeAction) error {
+	return j.evictPods(ctx, act, false)
+}
+
+// evictPods evicts the node's pods as evict does; with stay, the database instance and the pods whose disruption
+// budget refuses their eviction are left on the node.
+func (j *Actions) evictPods(ctx context.Context, act *v1alpha1.NodeAction, stay bool) error {
 	kn, err := j.kubeNode(ctx, act)
 	if err != nil || kn == nil {
 		return err
@@ -190,19 +216,53 @@ func (j *Actions) evict(ctx context.Context, act *v1alpha1.NodeAction) error {
 			last = err
 			return false
 		}
-		for i := range pods {
-			if pods[i].DeletionTimestamp == nil {
-				if err := j.evictPod(ctx, &pods[i]); err != nil {
-					last = err
-				}
-			}
+		left, err := j.evictAll(ctx, pods, stay)
+		if err != nil {
+			last = err
 		}
-		return len(pods) == 0
+		return left == 0
 	})
 	if err != nil {
 		return &Error{Reason: ReasonDrainTimedOut, Node: act.Node, err: errors.Join(err, last)}
 	}
+	if stay {
+		j.deps.Log.Warn("the node's single database instance and pods its disruption budgets keep stop with its reboot",
+			"node", act.Node)
+	}
 	return nil
+}
+
+// evictAll asks for the eviction of each of pods not yet going away and returns how many are still to go, with the
+// last error. With stay, the database instance and a pod whose disruption budget refuses its eviction are not.
+func (j *Actions) evictAll(ctx context.Context, pods []corev1.Pod, stay bool) (int, error) {
+	left := 0
+	var last error
+	for i := range pods {
+		p := &pods[i]
+		switch {
+		case stay && databaseInstance(p):
+			continue
+		case p.DeletionTimestamp != nil:
+			left++
+			continue
+		}
+		err := j.evictPod(ctx, p)
+		switch {
+		case err == nil:
+			left++
+		case stay && apierrors.IsTooManyRequests(err):
+		default:
+			left++
+			last = err
+		}
+	}
+	return left, last
+}
+
+// databaseInstance reports whether p is an instance of the managed database.
+func databaseInstance(p *corev1.Pod) bool {
+	return p.Namespace == platform.Namespace && p.Labels["cnpg.io/cluster"] == platform.DatabaseCluster &&
+		p.Labels["cnpg.io/podRole"] == "instance"
 }
 
 // evictable returns the pods on the Kubernetes node node that a drain evicts: neither DaemonSet nor static pods,
@@ -216,14 +276,15 @@ func (j *Actions) evictable(ctx context.Context, node string) ([]corev1.Pod, err
 	for _, p := range list.Items {
 		ended := p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
 		_, mirror := p.Annotations[mirrorAnnotation]
-		if p.Spec.NodeName == node && !ended && !mirror && !daemonSetPod(&p) {
+		if p.Spec.NodeName == node && !ended && !mirror && !DaemonSetPod(&p) {
 			pods = append(pods, p)
 		}
 	}
 	return pods, nil
 }
 
-func daemonSetPod(p *corev1.Pod) bool {
+// DaemonSetPod reports whether a DaemonSet runs p, which stays with its node.
+func DaemonSetPod(p *corev1.Pod) bool {
 	owner := metav1.GetControllerOfNoCopy(p)
 	if owner == nil && len(p.OwnerReferences) > 0 {
 		owner = &p.OwnerReferences[0]

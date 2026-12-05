@@ -187,3 +187,49 @@ func TestHeldPassOnlyObservesThePlatform(t *testing.T) {
 		t.Errorf("the Platform was not applied once the hold was released: %v", err)
 	}
 }
+
+// TestHeldAddonPassSizesThePlatform lowers the Platform's sizing for a voting node a removal takes away while a system
+// update that failed midway holds the add-on pass, and applies nothing else.
+func TestHeldAddonPassSizesThePlatform(t *testing.T) {
+	cleanCertificates(t)
+	createAppliance(t, v1alpha1.ApplianceSpec{Platform: platformSpec(), Cluster: v1alpha1.ClusterSpec{Nodes: []v1alpha1.ClusterNode{
+		{HostName: "ilm.example.com"}, {HostName: "ilm2.example.com"}, {HostName: "ilm3.example.com"},
+	}}})
+	cluster := &fakeCluster{}
+	r, _ := newReconciler(testClient, cluster)
+	runReconcile(t, r)
+	p := &otilm.Platform{}
+	key := client.ObjectKey{Namespace: platform.Namespace, Name: platform.Name}
+	if err := testClient.Get(context.Background(), key, p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Spec.Messaging.Managed.Replicas != 3 {
+		t.Fatalf("broker with %d members before the removal, want three", p.Spec.Messaging.Managed.Replicas)
+	}
+
+	a := getAppliance(t)
+	a.Status.Update = &v1alpha1.UpdateStatus{
+		Kind: v1alpha1.UpdateKindSystem, From: "1.0.0", To: "1.1.0", Step: "talos", Message: "clusterNotReady",
+		StartedAt: metav1.Now(), Nodes: []v1alpha1.NodeUpdate{{Name: "ilm.example.com", Step: "drain"}},
+	}
+	a.Status.Cluster = &v1alpha1.ClusterStatus{Action: &v1alpha1.NodeAction{
+		Action: v1alpha1.NodeActionRemove, Node: "ilm3.example.com", Step: v1alpha1.ActionStepCopies, StartedAt: metav1.Now(),
+	}}
+	if err := testClient.Status().Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	applies := cluster.applies
+	runReconcile(t, r)
+	if cluster.applies != applies {
+		t.Errorf("%d applies while held", cluster.applies-applies)
+	}
+	if err := testClient.Get(context.Background(), key, p); err != nil {
+		t.Fatal(err)
+	}
+	s := p.Spec
+	if s.HighAvailability != nil || s.Database.Managed.Instances != 1 || s.Messaging.Managed.Replicas != 1 ||
+		s.Database.PgBouncer.Instances != 1 || s.Keycloak.Managed.Instances != 1 {
+		t.Errorf("Platform sized with %d database instances and %d broker members, high availability %v, want one copy of "+
+			"each and no high availability", s.Database.Managed.Instances, s.Messaging.Managed.Replicas, s.HighAvailability != nil)
+	}
+}

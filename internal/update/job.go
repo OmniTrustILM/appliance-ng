@@ -55,6 +55,9 @@ const (
 	// LastUpdateFailed refuses an update while the last platform update failed past its point of no return and its
 	// backup is kept for the rollback.
 	LastUpdateFailed = "lastUpdateFailed"
+	// SystemUpdateFailed refuses an update other than running it again while a system update failed on a cluster
+	// before its point of no return, its nodes possibly on different Talos versions.
+	SystemUpdateFailed = "systemUpdateFailed"
 )
 
 // Audit actions of an update: its start, and its end with success or a failure at a step.
@@ -151,7 +154,8 @@ type BundleFetcher interface {
 }
 
 // JobDeps is what Jobs need. Left unset, Arch, Now, Space, Poll, OperatorTimeout, WaitTimeout, HealthTimeout,
-// ComponentTimeout and HandOverTimeout take the manager's arch, time.Now, storage.Check and the defaults above.
+// ComponentTimeout, HandOverTimeout and NodeHealthTimeout take the manager's arch, time.Now, storage.Check and the
+// defaults.
 type JobDeps struct {
 	// Client reads and writes the Appliance and reads the Platform and the ILM operator's Deployment.
 	Client  client.Client
@@ -201,6 +205,16 @@ type JobDeps struct {
 	// are asked; they default to those of a load.
 	Peers                 func(ctx context.Context) ([]Peer, error)
 	PeerTimeout, PeerPoll time.Duration
+
+	// Cluster returns the Talos API of every node, which the system update of a cluster of several nodes drives;
+	// Drains drains each node before its update and returns it to service after, and NodeConsole tells whether the
+	// console answers on the Kubernetes node name. NodeHealthTimeout bounds a node's install, reboot and health gate,
+	// and its rollback. Self is the Kubernetes node this manager runs on, whose update comes last.
+	Cluster           func(ctx context.Context) (ClusterNodes, error)
+	Drains            Drainer
+	NodeConsole       func(ctx context.Context, name string) error
+	NodeHealthTimeout time.Duration
+	Self              string
 }
 
 func (d *JobDeps) defaults() {
@@ -228,6 +242,9 @@ func (d *JobDeps) defaults() {
 	}
 	if d.RebootRetry == 0 {
 		d.RebootRetry = RebootRetry
+	}
+	if d.NodeHealthTimeout == 0 {
+		d.NodeHealthTimeout = NodeHealthTimeout
 	}
 	if d.Upstreams == nil && d.Release != nil {
 		d.Upstreams = d.Release.RegistryHosts()
@@ -358,6 +375,9 @@ func (j *Jobs) admit(ctx context.Context, to string) (v1alpha1.UpdateStatus, err
 		return v1alpha1.UpdateStatus{}, err
 	}
 	if err := j.refuseFailedUpdate(a); err != nil {
+		return v1alpha1.UpdateStatus{}, err
+	}
+	if err := j.refuseHeldUpdate(a, release.BundlePlatform, to); err != nil {
 		return v1alpha1.UpdateStatus{}, err
 	}
 	cur := current(a, j.deps.Release, j.deps.Arch)

@@ -23,7 +23,8 @@ import (
 // platformConsole models the updates API through an update and its rollback: the uploaded bundle is loaded, an
 // update steps to done, a rollback waits for its kit once, is resumed and steps to done, and the status shows the ILM
 // version that runs. A system bundle, uploaded as one, is loaded as system bundle 0.1.0; once its update is done the
-// status shows the versions of that release.
+// status shows the versions of that release. On a cluster the update shows the next of rolling as its nodes' progress
+// on each poll, keeping the last, and the cluster lists clusterNodes.
 type platformConsole struct {
 	mu                  sync.Mutex
 	started             map[string]any
@@ -35,6 +36,8 @@ type platformConsole struct {
 	kind, from, to      string
 	uploadKind          string
 	versions            map[string]string
+	rolling             [][]map[string]any
+	clusterNodes        []map[string]any
 }
 
 // systemVersions are the versions of system bundle 0.1.0.
@@ -67,6 +70,12 @@ func (pc *platformConsole) serve(t *testing.T) *httptest.Server {
 			u := map[string]any{"kind": pc.kind, "from": pc.from, "to": pc.to, "step": pc.steps[0]}
 			if pc.steps[0] == pc.failAt {
 				u["message"] = "timeout"
+			}
+			if pc.kind == kindSystem && len(pc.rolling) > 0 {
+				u["nodes"] = pc.rolling[0]
+				if len(pc.rolling) > 1 {
+					pc.rolling = pc.rolling[1:]
+				}
 			}
 			if len(pc.steps) > 1 && pc.steps[0] != restoreStepPause {
 				pc.steps = pc.steps[1:]
@@ -113,6 +122,9 @@ func (pc *platformConsole) serve(t *testing.T) *httptest.Server {
 		pc.resumed = fields
 		pc.steps = []string{"reinstall", "database", "start", restoreStepDone}
 		w.WriteHeader(http.StatusAccepted)
+	})
+	mux.HandleFunc("GET "+clusterPath, func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, map[string]any{"nodes": pc.clusterNodes})
 	})
 	mux.HandleFunc("GET /appliance/api/v1/status", func(w http.ResponseWriter, _ *http.Request) {
 		pc.mu.Lock()
@@ -223,6 +235,80 @@ func TestDriveSystemUpdateNeverPrintsSecrets(t *testing.T) {
 	}
 	if pc.started["version"] != "0.1.0" || pc.started["confirm"] != true {
 		t.Errorf("system update started with %v, want the loaded bundle confirmed", pc.started)
+	}
+}
+
+// rollingConsole is a console whose system update rolls over the nodes ilm and ilm2 of a cluster that lists the nodes
+// with the Talos versions talos.
+func rollingConsole(talos map[string]string) *platformConsole {
+	node := func(name, step string, done bool) map[string]any {
+		return map[string]any{"name": name, "step": step, "done": done}
+	}
+	pc := &platformConsole{rolling: [][]map[string]any{
+		{node("ilm2", "", false), node("ilm", "", false)},
+		{node("ilm2", "drain", false), node("ilm", "", false)},
+		{node("ilm2", "undrain", true), node("ilm", "reboot", false)},
+		{node("ilm2", "undrain", true), node("ilm", "undrain", true)},
+	}}
+	for _, name := range []string{"ilm", "ilm2"} {
+		pc.clusterNodes = append(pc.clusterNodes, map[string]any{
+			"hostName": name, "talos": talos[name], "kubernetes": systemVersions["kubernetes"],
+		})
+	}
+	return pc
+}
+
+func TestDriveRollingSystemUpdate(t *testing.T) {
+	fastPolls(t)
+	o, _, _ := updateSecrets(t)
+	o.kind, o.talosVersion, o.kubernetesVersion = kindSystem, systemVersions["talos"], systemVersions["kubernetes"]
+	pc := rollingConsole(map[string]string{"ilm": systemVersions["talos"], "ilm2": systemVersions["talos"]})
+	c := newClient(pc.serve(t).URL, nil, "")
+	var err error
+	out := captureStdout(t, func() { err = c.update(context.Background(), o) })
+	if err != nil {
+		t.Fatalf("rolling system update = %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"system update started at ", "node ilm2 at step drain at ", "node ilm2 at step done at ", "node ilm at step reboot at ", "node ilm at step done at ",
+		"versions on every node", "ilm runs Talos v1.14.5, Kubernetes v1.37.1", "ilm2 runs Talos v1.14.5, Kubernetes v1.37.1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("drive printed no %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "node ilm2 at step done") != 1 {
+		t.Errorf("drive printed a node's unchanged step again:\n%s", out)
+	}
+}
+
+func TestDriveRollingSystemUpdateFails(t *testing.T) {
+	fastPolls(t)
+	old := map[string]string{"ilm": systemVersions["talos"], "ilm2": "v1.14.4"}
+	notDone := rollingConsole(old)
+	notDone.rolling = notDone.rolling[:3]
+	for name, tc := range map[string]struct {
+		pc   *platformConsole
+		want string
+	}{
+		"a node not done":       {notDone, "node ilm is not, at step \"reboot\""},
+		"a node on old Talos":   {rollingConsole(old), `node ilm2 runs Talos "v1.14.4"`},
+		"a node not recorded":   {func() *platformConsole { pc := rollingConsole(old); pc.clusterNodes[1]["hostName"] = "ilm3"; return pc }(), "did not record node ilm3"},
+		"a node fewer recorded": {func() *platformConsole { pc := rollingConsole(old); pc.clusterNodes = pc.clusterNodes[:1]; return pc }(), "has 1 nodes, the update recorded 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, _, _ := updateSecrets(t)
+			o.kind, o.talosVersion, o.kubernetesVersion = kindSystem, systemVersions["talos"], systemVersions["kubernetes"]
+			saved := versionsTimeout
+			versionsTimeout = 50 * time.Millisecond
+			t.Cleanup(func() { versionsTimeout = saved })
+			c := newClient(tc.pc.serve(t).URL, nil, "")
+			var err error
+			out := captureStdout(t, func() { err = c.update(context.Background(), o) })
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want one naming %q\n%s", err, tc.want, out)
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package update_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,6 +74,9 @@ func componentImages(version string) map[string]string {
 // image moves its static pod or the kubelet to it.
 type fakeNode struct {
 	e *systemEnv
+	// name is the Kubernetes node's name, the manager's own when empty; log, when set, records each call with it.
+	name string
+	log  func(call string)
 
 	mu    sync.Mutex
 	calls []string
@@ -89,6 +93,14 @@ type fakeNode struct {
 	// Talos again.
 	rollbackCutOff   bool
 	rollbackBootsNew bool
+	// rollbackKeepsBoot switches to the old Talos without a new boot ID; rollbackLost is how many rollback calls are cut
+	// off before they reach the node.
+	rollbackKeepsBoot bool
+	rollbackLost      int
+	// unseenBoots is how many boots Kubernetes does not see, as when the kubelet does not start; pullErr fails the
+	// pulls of boot images.
+	unseenBoots int
+	pullErr     error
 	// installed is the new Talos installed as the next boot entry.
 	installed bool
 	// installTime is how long an install takes; deadlineAtInstall the deadline the status showed when it began.
@@ -104,9 +116,16 @@ type fakeNode struct {
 }
 
 func (f *fakeNode) record(call string) {
+	if f.log != nil {
+		f.log(f.kubeName() + " " + call)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
+}
+
+func (f *fakeNode) kubeName() string {
+	return cmp.Or(f.name, nodeName)
 }
 
 func (f *fakeNode) called() []string {
@@ -144,7 +163,9 @@ func (f *fakeNode) Upgrade(_ context.Context, image string) error {
 
 func (f *fakeNode) PullSystemImage(_ context.Context, image string) error {
 	f.record("pull " + image)
-	return nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pullErr
 }
 
 func (f *fakeNode) SetInstallerImage(_ context.Context, image string) error {
@@ -152,16 +173,16 @@ func (f *fakeNode) SetInstallerImage(_ context.Context, image string) error {
 	return nil
 }
 
-// RebootPowercycle boots the installed Talos, or the old one when it does not boot.
+// RebootPowercycle boots the installed Talos, or the old one when it does not boot; a stuck node keeps its boot.
 func (f *fakeNode) RebootPowercycle(context.Context) error {
 	f.record("reboot")
 	f.mu.Lock()
-	installed, old, err := f.installed, f.oldTalosBoots, f.rebootErr
+	installed, old, stuck, err := f.installed, f.oldTalosBoots, f.stuck, f.rebootErr
 	f.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if installed && !old {
+	if installed && !old && !stuck {
 		f.runs(newTalos, systemTo)
 	}
 	f.reboot()
@@ -187,13 +208,23 @@ func (f *fakeNode) ExtensionVersion(_ context.Context, name string) (string, err
 func (f *fakeNode) Rollback(context.Context) error {
 	f.record("rollback")
 	f.mu.Lock()
-	err, cutOff, bootsNew := f.rollbackErr, f.rollbackCutOff, f.rollbackBootsNew
+	if f.rollbackLost > 0 {
+		f.rollbackLost--
+		f.mu.Unlock()
+		return status.Error(codes.Unavailable, "connection reset")
+	}
+	err, cutOff, bootsNew, keepsBoot := f.rollbackErr, f.rollbackCutOff, f.rollbackBootsNew, f.rollbackKeepsBoot
 	f.mu.Unlock()
 	if err == nil || cutOff {
 		if !bootsNew {
 			f.runs(oldTalos, fromBundle)
+			f.mu.Lock()
+			f.installed = false
+			f.mu.Unlock()
 		}
-		f.reboot()
+		if !keepsBoot {
+			f.reboot()
+		}
 	}
 	return err
 }
@@ -207,8 +238,13 @@ func (f *fakeNode) reboot() {
 	}
 	f.boot++
 	boot := f.boot
+	if f.unseenBoots > 0 {
+		f.unseenBoots--
+		f.mu.Unlock()
+		return
+	}
 	f.mu.Unlock()
-	f.e.setNode(func(n *corev1.Node) { n.Status.NodeInfo.BootID = bootID(boot) })
+	f.e.setNodeNamed(f.kubeName(), func(n *corev1.Node) { n.Status.NodeInfo.BootID = bootID(boot) })
 }
 
 func (f *fakeNode) Versions(context.Context) (string, string, error) {
@@ -230,7 +266,7 @@ func (f *fakeNode) SetKubernetesImages(ctx context.Context, component, image str
 	if err != nil {
 		return err
 	}
-	f.e.moveComponent(component, image)
+	f.e.moveComponentOn(f.kubeName(), component, image)
 	return nil
 }
 
@@ -401,24 +437,34 @@ func (e *systemEnv) resetNode() {
 		n.Status.NodeInfo = corev1.NodeSystemInfo{BootID: bootID(0), KubeletVersion: oldKubernetes}
 		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 	})
+	e.createControlPlane(nodeName)
+}
+
+// createControlPlane runs the control plane of Kubernetes 1.37.1 on the node named node, its static pods ready.
+func (e *systemEnv) createControlPlane(node string) {
 	for component, app := range staticPods {
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: kubeSystem, Name: app + "-" + nodeName, Labels: map[string]string{"k8s-app": app}},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{{
+		e.createReadyPod(&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: kubeSystem, Name: app + "-" + node, Labels: map[string]string{"k8s-app": app}},
+			Spec: corev1.PodSpec{NodeName: node, Containers: []corev1.Container{{
 				Name: app, Image: componentImages(oldKubernetes)[component],
 			}}},
-		}
-		if err := e.c.Create(ctx, pod); err != nil {
-			e.t.Fatal(err)
-		}
-		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-		if err := e.c.Status().Update(ctx, pod); err != nil {
-			e.t.Fatal(err)
-		}
+		})
 	}
 }
 
-// runManager sets the image of the manager's DaemonSet, as an apply or a first boot does.
+// createReadyPod creates pod and reports it ready.
+func (e *systemEnv) createReadyPod(pod *corev1.Pod) {
+	e.t.Helper()
+	if err := e.c.Create(e.t.Context(), pod); err != nil {
+		e.t.Fatal(err)
+	}
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	if err := e.c.Status().Update(e.t.Context(), pod); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// runManager sets the image of the manager's DaemonSet, as an apply or a first boot does, and rolls it out.
 func (e *systemEnv) runManager(image string) {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		d := &appsv1.DaemonSet{}
@@ -426,7 +472,13 @@ func (e *systemEnv) runManager(image string) {
 			return err
 		}
 		d.Spec.Template.Spec.Containers[0].Image = image
-		return e.c.Update(context.Background(), d)
+		if err := e.c.Update(context.Background(), d); err != nil {
+			return err
+		}
+		d.Status = appsv1.DaemonSetStatus{
+			ObservedGeneration: d.Generation, DesiredNumberScheduled: 1, UpdatedNumberScheduled: 1, NumberAvailable: 1,
+		}
+		return e.c.Status().Update(context.Background(), d)
 	})
 	if err != nil {
 		e.t.Error(err)
@@ -451,9 +503,13 @@ type processBackups struct {
 func (p *processBackups) Hold() (func(), error) { return p.lock.Hold() }
 
 func (e *systemEnv) setNode(change func(n *corev1.Node)) {
+	e.setNodeNamed(nodeName, change)
+}
+
+func (e *systemEnv) setNodeNamed(name string, change func(n *corev1.Node)) {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		n := &corev1.Node{}
-		if err := e.c.Get(context.Background(), client.ObjectKey{Name: nodeName}, n); err != nil {
+		if err := e.c.Get(context.Background(), client.ObjectKey{Name: name}, n); err != nil {
 			return err
 		}
 		change(n)
@@ -464,19 +520,25 @@ func (e *systemEnv) setNode(change func(n *corev1.Node)) {
 	}
 }
 
-// moveComponent runs the Kubernetes component at image, as Talos and the kubelet do.
+// moveComponent runs the Kubernetes component at image on the manager's node, as Talos and the kubelet do.
 func (e *systemEnv) moveComponent(component, image string) {
+	e.moveComponentOn(nodeName, component, image)
+}
+
+// moveComponentOn runs the Kubernetes component at image on the node named node.
+func (e *systemEnv) moveComponentOn(node, component, image string) {
 	if component == "kubelet" {
 		version := image[strings.LastIndex(image, ":")+1:]
-		e.node.mu.Lock()
-		e.node.kube = version
-		e.node.mu.Unlock()
-		e.setNode(func(n *corev1.Node) { n.Status.NodeInfo.KubeletVersion = version })
+		f := e.talosNode(node)
+		f.mu.Lock()
+		f.kube = version
+		f.mu.Unlock()
+		e.setNodeNamed(node, func(n *corev1.Node) { n.Status.NodeInfo.KubeletVersion = version })
 		return
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		pod := &corev1.Pod{}
-		key := client.ObjectKey{Namespace: kubeSystem, Name: staticPods[component] + "-" + nodeName}
+		key := client.ObjectKey{Namespace: kubeSystem, Name: staticPods[component] + "-" + node}
 		if err := e.c.Get(context.Background(), key, pod); err != nil {
 			return err
 		}

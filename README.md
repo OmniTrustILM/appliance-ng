@@ -92,7 +92,7 @@ The audit log lists every change with the user, the time, the action and the set
 is kept as `audit.log` in `/var/mnt/data/appliance` on the node, rotated at 10 MB, 10 files kept.
 
 When a change needs a restart, the start page and the system page say so. Restart or shut down the node from the system
-page.
+page; on a cluster with several voting nodes, from the Cluster page (see Clusters).
 
 ## Settings
 
@@ -193,11 +193,127 @@ messaging and identity provider this appliance uses with their credentials. The 
 
 ## Cluster access
 
-The Cluster access page issues a kubeconfig for the cluster's API server on port 6443 of the node, with the `view`
-or `cluster-admin` role, valid for 1 to 24 hours or long-lived with a name for automation, and revokes it. It also
-issues a talosconfig for the Talos API on port 50000 with the `os:reader` or `os:admin` role, valid for 1 to 8 hours;
-a talosconfig cannot be revoked and is listed until it expires. The appliance keeps neither file. Every issue and
-revocation is in the audit log.
+The Cluster access page issues a kubeconfig for the cluster's API server on port 6443 of the node, or of the cluster
+address once one is set, with the `view` or `cluster-admin` role, valid for 1 to 24 hours or long-lived with a name for
+automation, and revokes it. It also issues a talosconfig for the Talos API on port 50000 with the `os:reader` or
+`os:admin` role, valid for 1 to 8 hours, listing every voting node; a talosconfig cannot be revoked and is listed until
+it expires. The appliance keeps neither file. Every issue and revocation is in the audit log.
+
+## Clusters
+
+Several appliances can form one cluster that keeps ILM and the console running when a node fails or is updated. The
+settings are cluster-wide and applied to every node. The Cluster page shows the cluster address and, per node, its
+role, state, versions, size, free space and tags, which node holds the cluster address, the manager leader and the
+database primary, and whether the node's copy of the manager's files is current. Adding nodes, changing the cluster
+address and node actions run one at a time, and not while a backup, a restore or an update runs.
+
+### Cluster address
+
+Set the cluster address on the Cluster page before you add nodes. Clients reach ILM, the console and the Kubernetes API
+through it, whichever node is down. Choose one of:
+
+- **Virtual address**: two free IPv4 addresses in the voting nodes' network, neither a node's own. The cluster address
+  serves ILM on 443 and the API servers on 6443; the console address serves the console on 8443. A voting node
+  announces each and another takes over when it goes down. Point the ILM host name at the cluster address and the
+  console's host name at the console address in DNS; ILM and the console cannot share a host name.
+- **External name**, for routed networks: the DNS name of your load balancer or round-robin DNS, pointed at the voting
+  nodes on 443, 8443 and 6443; workers serve none of them. An IP address is refused as the name. Optionally give the
+  name's address, and the nodes resolve the name to it. How fast clients move off a lost node is up to the load
+  balancer.
+
+The change restarts the API servers once, for about 40 seconds, and is refused while a voting node is down or its etcd
+member is unhealthy. The nodes' own addresses keep answering, so nothing breaks before DNS changes. The built-in
+certificate covers the cluster and console addresses or the name; an uploaded certificate that does not is warned
+about. When the cluster address or the voting nodes change, the Cluster page asks you to issue the recovery kit again,
+so that its break-glass access points at the cluster.
+
+### Adding nodes
+
+1. Boot a fresh appliance on the same network and do not set it up. Its console shows its setup address, certificate
+   fingerprint and setup code.
+2. On the Cluster page choose **Add node** and enter the setup address. Compare the fingerprint the dialog shows with
+   the one on the node's console, confirm it and enter the setup code. The code is sent only over a connection to the
+   confirmed certificate.
+3. Check the node's CPU, memory and disks; the dialog warns when the node is smaller than the smallest voting node.
+   Enter a fully qualified host name, a static address with its gateway (or none, to keep the DHCP address; reserve
+   it in the DHCP server) and the node's tags.
+4. Add more nodes in the same dialog if you like; they join one after another. The dialog follows each join.
+
+Adding is refused without a cluster address, while a voting node is not ready or an etcd member is not a healthy voting
+node, and beyond 7 nodes. The new node must run the cluster's CPU architecture. Its release decides the medium:
+
+- **The cluster's release**: the ISO or the disk image.
+- **Another release**: only the ISO, which installs the cluster's release, and only once a system bundle of the
+  cluster's release has been loaded, which puts its installer in the cluster's registry. A preinstalled disk image of
+  another release is refused. The refusal names the release to boot.
+
+A node whose join failed after it took its configuration no longer waits in setup: reset or reinstall it, then add it
+again.
+
+### Roles
+
+The first node and the next two are **voting nodes**: they run etcd, the API server, the manager and the copies of
+the database, the message broker and Keycloak. Further nodes join as **workers**: they run ILM and connectors, hold
+no platform data and run no manager. A cluster has at most 7 nodes. The role is not chosen: a node that joins while
+the cluster has fewer than three voting nodes is a voting node, so a replacement for a lost voting node is one too.
+
+When the third voting node is ready, the platform is resized to three copies of the database, the broker and its
+connection pooler and two of Keycloak, one per voting node. This interrupts ILM for about a minute; the dialog says
+so. The database then commits each write to a standby on another node before it acknowledges it.
+
+**Two voting nodes are a stopover.** Losing either stops etcd, and with it the cluster, until it is back. The Cluster
+page warns while the cluster has two voting nodes, and the dialog says so before the second one joins. Add the third.
+
+### Tags
+
+Tags are short names that place connectors on nodes: up to 8 per node, of lowercase letters, digits and dashes. Edit
+them on the Cluster page at any time. On the Components page, a connector's tag runs it only on the nodes with that
+tag; without a tag it runs anywhere. The page warns when no node has the tag, so the connector cannot start, and when
+only one node has it, so the connector stops while that node is down. A connector moves when the nodes' tags change.
+The platform's own components cannot be placed.
+
+### Node actions
+
+The Cluster page offers these actions per node, each confirmed and audited. Each is refused while another long
+operation runs and when it would leave fewer healthy voting nodes than the etcd majority.
+
+| Action | What it does |
+|---|---|
+| Drain | Moves the database primary off the node if it is there, stops new pods on the node and evicts its pods. A disruption budget can hold the drain for up to 10 minutes. The node stays in maintenance until **Undrain**. |
+| Reboot, Shut down | A voting node is drained first, unless it is in maintenance or the only voting node. **Shut down cluster** stops the workers, then the voting nodes. |
+| Remove | Drains the node, moves its platform copies away, removes its etcd member, resets the node, which wipes its disks and returns it to setup, and deletes it from the cluster. This cannot be undone. |
+| Replace | For a node that is down and will not come back: removes its etcd member and Kubernetes node without reaching it, deletes its platform copies, then opens Add node with its host name, address and tags. |
+
+- Removing a voting node from three shrinks the platform, which interrupts ILM for a few minutes. Removing down to two
+  voting nodes or one warns that the cluster is no longer fault tolerant.
+- Remove and Replace are refused for the node that holds the only database instance, as with fewer than three voting
+  nodes, since it cannot move; remove the other node instead.
+- Remove and Replace are refused for the node that holds the volume of the CBOM store on the appliance, which would be
+  lost with it. Take a backup and switch the CBOM repository to external storage first.
+- Replace is refused for a node that is running; remove it instead.
+- After a voting node is replaced, every other node action is refused until its replacement has joined, except
+  removing a node that is not part of the cluster, such as a replacement whose join stalled.
+
+### Failures
+
+With three voting nodes, the cluster survives the loss of any one node:
+
+- **Planned work** (drain, reboot, removal of a healthy node, rolling update): no run of failed ILM requests lasts
+  longer than 10 seconds, failures add up to at most 30 seconds per node, and the console is back within 30 seconds of
+  a change of manager leader.
+- **Hard loss of a voting node** (power or network gone): ILM answers again within 60 seconds and the console within
+  30 seconds; no acknowledged ILM write is lost.
+
+The console's sessions live with the manager leader: after the leader changes, sign in again. The lost node's
+database, broker and Keycloak copies wait until it is back or replaced. A connector whose tag only the lost node has
+stops. Bring the node back, or replace it.
+
+With one or two voting nodes, losing a voting node stops the cluster until the node is back.
+
+**Losing the majority** (two of three voting nodes, or one of two) stops the cluster until enough of them are back.
+If they cannot come back, restore the last backup onto a fresh appliance (see Restore), set the cluster address and add
+the nodes again. A restore always lands on one
+node and keeps no cluster address; data changed since the backup is lost.
 
 ## External services
 
@@ -237,8 +353,8 @@ The Updates page lists the releases the appliance can install. **Check for updat
 (see Offline update file under Releases). The manager verifies the signature, the architecture and the compatibility
 with what runs, and loads nothing that fails. Loaded bundles are listed with the reason when one cannot be installed
 yet, for example because an earlier release must be installed first. An upload, a load or an update is refused while
-the data volume has too little free space (twice the bundle's size or more), and while a backup, a restore or another
-update runs.
+the data volume has too little free space (twice the bundle's size or more), and while a backup, a restore, another
+update, an addition of nodes, a cluster address change or a node action runs.
 
 **Platform update** changes the ILM version. It takes a backup to every target first, pins it and then installs the
 bundle's ILM operator and switches ILM to the new version.
@@ -249,11 +365,48 @@ refused when the update installed a newer ILM operator (an operator is never dow
 external database, when the update failed before it asked for the new ILM version, and when the backup or the previous
 bundle is gone. The refusal names the reason; the way back is then to restore the backup onto a fresh appliance.
 
-**System update** changes the manager, Talos, Kubernetes and the add-ons. Expect about 10 minutes of downtime: the
-manager restarts, then the node reboots. The Updates page waits for the appliance and asks to sign in again once it is
-back; ILM needs a few minutes more. After the reboot a health check runs, and if the node is not healthy, Talos is
-rolled back automatically. The passed health check is the point of no return: Kubernetes is upgraded next and never
-downgraded, and the only way back is to restore the backup onto a fresh appliance of the previous release.
+**System update** changes the manager, Talos, Kubernetes and the add-ons. On a single node, expect about 10 minutes of
+downtime: the manager restarts, then the node reboots. The Updates page waits for the appliance and asks to sign in
+again once it is back; ILM needs a few minutes more. After the reboot a health check runs, and if the node is not
+healthy, Talos is rolled back automatically. The passed health check is the point of no return: Kubernetes is upgraded
+next and never downgraded, and the only way back is to restore the backup onto a fresh appliance of the previous
+release.
+
+On a cluster, the update goes node by node, and with three voting nodes ILM stays available within the planned-work
+bar (see Clusters). It is refused while a node is not ready, a voting node's etcd member is unhealthy, or a database
+instance or broker member is not ready, which includes the members pinned to a node in maintenance: the update waits
+for them, then refuses, so take such a node out of maintenance first. After the backup, the bundle is copied to every voting node and the new
+manager rolls out one voting node at a time. Then Talos is updated on the workers first, then on the voting nodes, the
+leader's node last; when it reboots, another manager leads and goes on. For each node, the update:
+
+1. waits until every node serves and every database instance and broker member is ready, and, with three voting
+   nodes, until taking the node out keeps the etcd majority;
+2. drains the node, moving the database primary off it first. Below three voting nodes the database has a single
+   instance: it stays on the node through the drain, with any pod whose disruption budget allows no eviction, and
+   stops with the reboot;
+3. installs the new Talos and, once taking the node out keeps the etcd majority, reboots it, again every 5 minutes
+   while it does not come back;
+4. checks the node within 10 minutes: it runs the new Talos, is ready, its etcd member is healthy, its per-node
+   services are ready, the platform is ready and, on a voting node, the console answers on it;
+5. undrains the node. A node you put in maintenance stays drained.
+
+The Updates page shows each node's step. If a node fails its drain, or is not installed, rebooted and checked within
+its 10 minutes, the nodes updated before it, and the node itself if it runs the new Talos, are rolled back to the
+previous Talos in reverse order, each drained once every database instance and broker member is ready again, checked
+and undrained again; then the previous manager takes the update back and fails it. A rollback stops, without
+rebooting the next node, and fails the update when rolling that node back would leave the etcd members below their
+majority, when a database instance or broker member does not get ready again, or when the node cannot be drained.
+Some nodes then run the new Talos: once every node is back, install the release again from the Updates page and the
+rollback goes on. The point of no return is when every node has passed its check: Kubernetes then moves each
+control-plane component on every voting node, then the kubelets, the workers' last, and the add-ons follow, as on a
+single node. Until then, a failed update that was not taken back keeps the add-ons of the previous release.
+
+If a node is down when its turn comes, the update waits up to 10 minutes for it, then fails without rolling anything
+back. Once the node is back, install the release again from the Updates page: the update goes on from that node. If
+it does not come back, remove or replace it, then install the release again: the update goes on without it, and also
+updates a node added since, or one replaced after its update. With
+two voting nodes, etcd stops while each of them reboots, and with it the cluster, ILM and the console, as on a single
+node; the confirmation says so.
 
 - If the new manager never starts, power-cycle the node. The previous manager comes back and fails the update after
   15 minutes.
@@ -273,8 +426,11 @@ downgraded, and the only way back is to restore the backup onto a fresh applianc
 
 ## Limitations
 
-- The node's host name and address are read-only after setup. To change the public name, change the ILM host name and
-  the certificate. To rename the machine or move it to another address, reinstall it.
+- A node's host name and address are read-only once it is set up or has joined. To change the public name, change the
+  ILM host name and the certificate. To rename a node or move it to another address, reinstall a single appliance, or
+  remove the node from its cluster and add it again.
+- On a cluster, the Node page changes the gateway of the first node only; the other nodes keep the gateway they joined
+  with.
 - Updates are installed one at a time, from a signed bundle; there is no downgrade.
 - Connectors that implement only the v1 connector interface, such as email-notification-provider 1.3.0 and
   x509-compliance-provider 1.3.1, run but do not register with ILM. The Components page marks them as not registered

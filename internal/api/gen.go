@@ -2374,6 +2374,18 @@ type NodeUpdate struct {
 	Proxy    *Proxy   `json:"proxy,omitempty"`
 }
 
+// NodeUpdateProgress The progress of a system update on one node of a cluster.
+type NodeUpdateProgress struct {
+	// Done Set once the node runs the new Talos, passed its health gate and is back in service.
+	Done bool `json:"done"`
+
+	// Name The host name of the node.
+	Name string `json:"name"`
+
+	// Step The node's step: `drain`, `install`, `reboot`, `gate` and `undrain`; `rollback` and `rolledBack` once a node that failed its drain, install, reboot or health gate rolls the updated nodes back. Absent before the node's update starts.
+	Step *string `json:"step,omitempty"`
+}
+
 // NodesAdd defines model for NodesAdd.
 type NodesAdd struct {
 	Nodes []NodeAdd `json:"nodes"`
@@ -2975,6 +2987,9 @@ type UpdateProgress struct {
 	// Message Why the update failed at its step, a fixed reason; absent while it runs and once it completed. A failed rollback has the restore's `message`.
 	Message *string `json:"message,omitempty"`
 
+	// Nodes The nodes of a cluster a system update updates one at a time, in the order it updates them: workers, voting nodes, the leader's node last. Absent on a single node.
+	Nodes *[]NodeUpdateProgress `json:"nodes,omitempty"`
+
 	// PointOfNoReturn Set once the update has asked for the new ILM version, or the health check of a system update passed; from then on only a rollback, or a restore onto a fresh appliance, undoes it.
 	PointOfNoReturn bool      `json:"pointOfNoReturn"`
 	StartedAt       time.Time `json:"startedAt"`
@@ -3015,6 +3030,9 @@ type Updates struct {
 
 	// Update The latest update, while it runs and once it ended.
 	Update *UpdateProgress `json:"update,omitempty"`
+
+	// VotingNodes The number of voting nodes. With two, a system update stops etcd, and with it the cluster, while each of them reboots.
+	VotingNodes *int `json:"votingNodes,omitempty"`
 }
 
 // UpdatesLastCheckError Why the last check failed; absent when it succeeded.
