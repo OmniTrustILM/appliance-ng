@@ -711,19 +711,20 @@ func (c *Copies) recreateBroker(ctx context.Context, replicas int32) error {
 
 // deleteBroker deletes the live broker when it has more members than replicas or the Platform marks it, mark, and
 // returns the UID of the broker whose data is to be dropped: the one deleted, the one marked when broker was made
-// again at its size, "" when there is none. Its claims are deleted first: being deleted, they are not mounted by a
+// again at its size or while the marked broker's StatefulSet lingers, "" when there is none. Its claims are deleted first: being deleted, they are not mounted by a
 // broker made again before the old members are gone.
 func (c *Copies) deleteBroker(ctx context.Context, broker *unstructured.Unstructured, mark string, replicas int32) (string, error) {
 	uid := string(broker.GetUID())
 	if mark != uid {
-		members, found, err := c.brokerMembers(ctx)
+		set, err := c.brokerSet(ctx)
 		if err != nil {
 			return "", err
 		}
+		sized := set == nil || setMembers(set) <= replicas
 		switch {
-		case (!found || members <= replicas) && mark != "":
+		case mark != "" && (sized || !metav1.IsControlledBy(set, broker)):
 			return mark, nil
-		case !found || members <= replicas:
+		case sized:
 			return "", c.forceDeleteMembers(ctx, false)
 		}
 		if err := c.patchPlatform(ctx, map[string]any{recreatingAnnotation: uid}); err != nil {
@@ -903,13 +904,18 @@ func (c *Copies) brokerSet(ctx context.Context) (*appsv1.StatefulSet, error) {
 // brokerMembers returns how many members the broker's StatefulSet has, and whether there is one.
 func (c *Copies) brokerMembers(ctx context.Context) (int32, bool, error) {
 	sts, err := c.brokerSet(ctx)
-	switch {
-	case err != nil || sts == nil:
+	if err != nil || sts == nil {
 		return 0, false, err
-	case sts.Spec.Replicas == nil:
-		return 1, true, nil
 	}
-	return *sts.Spec.Replicas, true, nil
+	return setMembers(sts), true, nil
+}
+
+// setMembers returns how many members a StatefulSet asks for.
+func setMembers(sts *appsv1.StatefulSet) int32 {
+	if sts.Spec.Replicas == nil {
+		return 1
+	}
+	return *sts.Spec.Replicas
 }
 
 // queue is a queue as rabbitmqctl list_queues reports it.

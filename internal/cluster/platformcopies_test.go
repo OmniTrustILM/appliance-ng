@@ -973,6 +973,24 @@ func TestShrinkResumesAMarkedRecreate(t *testing.T) {
 	}
 }
 
+// TestShrinkKeepsABrokerMadeAgainBeforeTheOldSetIsGone: a broker made again while the marked broker's StatefulSet,
+// with its old members, lingers is not deleted for that StatefulSet's size.
+func TestShrinkKeepsABrokerMadeAgainBeforeTheOldSetIsGone(t *testing.T) {
+	ctx := context.Background()
+	w := newCopiesWorld(t, removedNode(v1alpha1.ActionStepCopies), brokerObject(1), brokerSet(3))
+
+	mark, err := w.copies.deleteBroker(ctx, w.broker(ctx), "old-broker", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mark != "old-broker" {
+		t.Errorf("data of broker %q dropped, want the marked one", mark)
+	}
+	if writes, _ := w.snapshot(); slices.Contains(writes, "delete RabbitmqCluster ilm-messaging") {
+		t.Errorf("writes %v, want the broker made again kept", writes)
+	}
+}
+
 // TestShrinkDeletesAMarkedBroker: a shrink resumed after the Platform was marked, before the broker was deleted,
 // deletes the broker it marks and makes it again at its new size; so does a shrink that finds a mark left by an earlier
 // removal on a broker that has grown since.
@@ -981,6 +999,16 @@ func TestShrinkDeletesAMarkedBroker(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := shrinkWorld(t, "ilm-db-1")
 			ctx := context.Background()
+			sts := &appsv1.StatefulSet{}
+			if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: "ilm-messaging-server"}, sts); err != nil {
+				t.Fatal(err)
+			}
+			if err := controllerutil.SetControllerReference(w.broker(ctx), sts, w.admin.Scheme()); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.admin.Update(ctx, sts); err != nil {
+				t.Fatal(err)
+			}
 			uid := string(w.broker(ctx).GetUID())
 			if stale {
 				uid = "deleted-broker"

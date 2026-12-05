@@ -337,11 +337,15 @@ func windowVerdict(samples []sample, windows []window, end int64) error {
 
 // windowFailures is the number of failing seconds of target in w, the length of all its runs of failure, and its
 // longest run: a run lasts from its first failing sample until the next answered one, or the end of w while none
-// answered, whatever seconds no sample was taken at.
+// answered, whatever seconds no sample was taken at. A run already failing when w opens counts from w's start.
 func windowFailures(samples []sample, target string, w window) (failing, longest int64) {
 	runStart := int64(-1)
 	for _, s := range samples {
-		if s.target != target || s.at < w.from || s.at > w.to {
+		if s.target != target || s.at > w.to {
+			continue
+		}
+		if s.at < w.from {
+			runStart = failingSince(s, w.from)
 			continue
 		}
 		if s.ok() {
@@ -359,6 +363,15 @@ func windowFailures(samples []sample, target string, w window) (failing, longest
 		failing, longest = failing+w.to-runStart+1, max(longest, w.to-runStart+1)
 	}
 	return failing, longest
+}
+
+// failingSince is where a run of failure in progress before from starts in a window opening at from: from itself
+// after a failing sample, none after an answered one.
+func failingSince(s sample, from int64) int64 {
+	if s.ok() {
+		return -1
+	}
+	return from
 }
 
 // sample is one probe request: when it was sent, its target, its status (0 without an answer) and, for a write, the

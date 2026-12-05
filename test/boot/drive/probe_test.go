@@ -388,28 +388,30 @@ func TestWindowFailuresAcrossMissingSamples(t *testing.T) {
 }
 
 // TestWindowFailuresRunEnds measures a run of failures until the answered sample that ends it, or the window's end
-// while none did, not only up to its last failing sample, and counts the failing seconds of every run, however few
-// samples caught it.
+// while none did, not only up to its last failing sample, clips a run in progress to the window's start, and counts
+// the failing seconds of every run, however few samples caught it.
 func TestWindowFailuresRunEnds(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		log              string
-		to               int64
+		from, to         int64
 		failing, longest int64
 	}{
-		{"answered later", "1000 console 0\n1005 console 0\n1040 console 200\n", 1100, 40, 40},
-		{"unanswered to the window's end", "1000 console 0\n", 1010, 11, 11},
-		{"answered next second", "1000 console 0\n1001 console 200\n", 1010, 1, 1},
+		{"answered later", "1000 console 0\n1005 console 0\n1040 console 200\n", 1000, 1100, 40, 40},
+		{"unanswered to the window's end", "1000 console 0\n", 1000, 1010, 11, 11},
+		{"answered next second", "1000 console 0\n1001 console 200\n", 1000, 1010, 1, 1},
+		{"failing when the window opens", "1030 console 0\n1080 console 200\n", 1041, 1100, 39, 39},
+		{"answered before the window opens", "1030 console 0\n1035 console 200\n", 1041, 1100, 0, 0},
 		{"sparse outages", "1000 console 0\n1006 console 200\n1012 console 0\n1018 console 200\n1024 console 0\n" +
 			"1030 console 200\n1036 console 0\n1042 console 200\n1048 console 0\n1054 console 200\n1060 console 0\n" +
-			"1066 console 200\n", 1100, 36, 6},
+			"1066 console 200\n", 1000, 1100, 36, 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			samples, err := parseProbeLog(strings.NewReader(tc.log))
 			if err != nil {
 				t.Fatal(err)
 			}
-			failing, longest := windowFailures(samples, probeConsole, window{node: "ilm", from: 1000, to: tc.to})
+			failing, longest := windowFailures(samples, probeConsole, window{node: "ilm", from: tc.from, to: tc.to})
 			if failing != tc.failing || longest != tc.longest {
 				t.Errorf("failing %d, longest %d, want %d and %d", failing, longest, tc.failing, tc.longest)
 			}

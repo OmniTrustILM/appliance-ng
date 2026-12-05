@@ -617,7 +617,8 @@ func (r *ApplianceReconciler) reconcilePlatform(ctx context.Context, a *v1alpha1
 
 // observePlatform reports whether the Platform is ready without applying it or its Connectors, while a system update
 // holds the add-on pass: what this manager's release would apply is not the release the node is updated to, or runs.
-func (r *ApplianceReconciler) observePlatform(ctx context.Context, _ *v1alpha1.Appliance) (bool, string, error) {
+// The one change it makes is the sizing for the cluster's voting nodes, which a node removal lowers while it holds.
+func (r *ApplianceReconciler) observePlatform(ctx context.Context, a *v1alpha1.Appliance) (bool, string, error) {
 	current := &otilm.Platform{}
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: platform.Name}, current)
 	switch {
@@ -625,6 +626,13 @@ func (r *ApplianceReconciler) observePlatform(ctx context.Context, _ *v1alpha1.A
 		return false, "the Platform is not applied while a system update holds the add-on pass", nil
 	case err != nil:
 		return false, "", fmt.Errorf("read the Platform: %w", err)
+	}
+	before := client.MergeFrom(current.DeepCopy())
+	if platform.Resize(current, cluster.SizingOf(a)) {
+		if err := r.Client.Patch(ctx, current, before, client.FieldOwner(fieldManager)); err != nil {
+			return false, "", fmt.Errorf("size the Platform: %w", err)
+		}
+		log.FromContext(ctx).Info("platform sized while the add-on pass is held")
 	}
 	ready, message := platformReady(current)
 	return ready, message, nil
