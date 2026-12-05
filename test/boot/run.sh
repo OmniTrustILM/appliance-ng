@@ -699,7 +699,8 @@ cluster_test() {
 # answers <host:port>: true when a TLS server at the address presents its certificate within 10 s. Through a QEMU
 # forward the connection itself succeeds even when the guest is gone.
 answers() {
-  timeout 10 openssl s_client -connect "$1" </dev/null 2>/dev/null | openssl x509 -noout 2>/dev/null
+  local address="$1"
+  timeout 10 openssl s_client -connect "$address" </dev/null 2>/dev/null | openssl x509 -noout 2>/dev/null
 }
 
 # frozen <n>: true when the last boot in VM n's serial log failed to bring up a CPU and has not finished its boot

@@ -453,14 +453,14 @@ func newOperations(s services, rel *release.Manifest, reconciler *manager.Applia
 	if err != nil {
 		return operations{}, err
 	}
-	jobs, err := newJobs(s, rel, backups, restorer, loader, reconciler, actions, data)
-	if err != nil {
+	ops := operations{
+		backups: backups, restorer: restorer, loader: loader, finder: finder, addresses: addresses, joins: joins,
+		actions: actions,
+	}
+	if ops.jobs, err = newJobs(s, rel, ops, reconciler, data); err != nil {
 		return operations{}, err
 	}
-	return operations{
-		backups: backups, restorer: restorer, loader: loader, finder: finder, jobs: jobs, addresses: addresses, joins: joins,
-		actions: actions,
-	}, nil
+	return ops, nil
 }
 
 // newActions returns the actions on nodes, which share the admission of backups, reach every node through the fenced
@@ -537,12 +537,12 @@ func newAddresses(s services, backups *backup.Runner) (*cluster.Addresses, error
 	return addresses, nil
 }
 
-// newJobs returns the update jobs, which share the admission of backups, fetch a bundle not loaded with loader, tag
-// its images in zot, roll an update back with restorer, apply the manager's manifest of a system bundle with the
-// reconciler's cluster, share its add-on lock and steps, and drive Talos. Once the manager runs, they resume the update
-// a restart cut off. On a cluster they reach every node, drain each with actions and check the console on it.
-func newJobs(s services, rel *release.Manifest, backups *backup.Runner, restorer *restore.Engine, loader *update.Loader,
-	reconciler *manager.ApplianceReconciler, actions *cluster.Actions, data string) (*update.Jobs, error) {
+// newJobs returns the update jobs, which share the admission of the backups of ops, fetch a bundle not loaded with its
+// loader, tag its images in zot, roll an update back with its restorer, apply the manager's manifest of a system bundle
+// with the reconciler's cluster, share its add-on lock and steps, and drive Talos. Once the manager runs, they resume
+// the update a restart cut off. On a cluster they reach every node, drain each with the actions of ops and check the
+// console on it.
+func newJobs(s services, rel *release.Manifest, ops operations, reconciler *manager.ApplianceReconciler, data string) (*update.Jobs, error) {
 	steps := make([]string, 0, len(reconciler.Steps))
 	for _, step := range reconciler.Steps {
 		steps = append(steps, step.Name)
@@ -550,10 +550,10 @@ func newJobs(s services, rel *release.Manifest, backups *backup.Runner, restorer
 	reader := s.mgr.GetAPIReader()
 	jobs := update.NewJobs(update.JobDeps{
 		Client:     s.direct,
-		Backups:    backups,
-		Restore:    restorer,
+		Backups:    ops.backups,
+		Restore:    ops.restorer,
 		Registry:   func(ctx context.Context) (update.ImageTagger, error) { return zotClient(ctx, reader) },
-		Fetcher:    loader,
+		Fetcher:    ops.loader,
 		Audit:      s.audit,
 		Log:        s.log,
 		Release:    rel,
@@ -573,7 +573,7 @@ func newJobs(s services, rel *release.Manifest, backups *backup.Runner, restorer
 			}
 			return update.TalosCluster(nodes), nil
 		},
-		Drains:      actions,
+		Drains:      ops.actions,
 		NodeConsole: s.nodeConsole,
 		Self:        os.Getenv(kube.NodeNameEnv),
 	})
