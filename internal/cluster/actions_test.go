@@ -439,6 +439,62 @@ func TestDrainSwitchesPrimaryFirst(t *testing.T) {
 	}
 }
 
+// TestDrainAndUndrainANode drains a node as the drain action does and returns it to service, without an action.
+func TestDrainAndUndrainANode(t *testing.T) {
+	w := newActionWorld(t, actionAppliance())
+	node := *w.appliance().Spec.NodeNamed("ilm2.example.com")
+	if err := w.jobs.Drain(t.Context(), node, false); err != nil {
+		t.Fatal(err)
+	}
+	if !w.kubeNode("ilm2").Spec.Unschedulable || !w.appliance().Spec.NodeNamed(node.HostName).Maintenance ||
+		w.podExists(platform.Namespace, "core-ilm2") || !before(w.snapshot(), "switchover ilm-db-", "evict") {
+		t.Errorf("calls %v, want the node drained with the primary moved first", w.snapshot())
+	}
+	if err := w.jobs.Undrain(t.Context(), node); err != nil {
+		t.Fatal(err)
+	}
+	if w.kubeNode("ilm2").Spec.Unschedulable || w.appliance().Spec.NodeNamed(node.HostName).Maintenance {
+		t.Error("the undrained node is still out of service")
+	}
+	if a := w.appliance(); a.Status.Cluster != nil && a.Status.Cluster.Action != nil || len(w.audit.snapshot()) != 0 {
+		t.Error("draining a node recorded a node action")
+	}
+}
+
+// TestDrainFailsWithItsReason: a drain whose evictions a disruption budget keeps refusing fails with its reason.
+func TestDrainFailsWithItsReason(t *testing.T) {
+	w := newActionWorld(t, actionAppliance())
+	w.pdbBlocks = 1 << 30
+	err := w.jobs.Drain(t.Context(), *w.appliance().Spec.NodeNamed("ilm2.example.com"), false)
+	if Reason(err) != ReasonDrainTimedOut {
+		t.Errorf("drain %v, want %s", err, ReasonDrainTimedOut)
+	}
+}
+
+// TestDrainLeavesTheSingleInstance: a drain for the reboot of a cluster with a single database instance evicts what it
+// can and leaves the instance, and a pod whose disruption budget keeps refusing its eviction, to stop with the node.
+func TestDrainLeavesTheSingleInstance(t *testing.T) {
+	w := newActionWorld(t, actionAppliance())
+	ctx := t.Context()
+	for _, name := range []string{"ilm-db-1", "ilm-db-3"} {
+		if err := w.c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.pdbBlocks = 1 << 30
+	if err := w.jobs.Drain(ctx, *w.appliance().Spec.NodeNamed("ilm2.example.com"), true); err != nil {
+		t.Fatalf("drain %v, want the instance and the guarded pod left", err)
+	}
+	calls := w.snapshot()
+	if slices.Contains(calls, "evict ilm-db-2") || !slices.Contains(calls, "evict core-ilm2") {
+		t.Errorf("calls %v, want the guarded pod tried and the instance left alone", calls)
+	}
+	if !w.kubeNode("ilm2").Spec.Unschedulable || !w.podExists(platform.Namespace, "ilm-db-2") ||
+		!w.podExists(platform.Namespace, "core-ilm2") {
+		t.Error("the node is not cordoned, or the instance or the guarded pod is gone")
+	}
+}
+
 // TestDrainRespectsPDB: an eviction a disruption budget refuses is tried again until it is allowed; one that is never
 // allowed within the limit fails the drain and leaves the node cordoned.
 func TestDrainRespectsPDB(t *testing.T) {

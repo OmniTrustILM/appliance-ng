@@ -310,6 +310,13 @@ type jobEnv struct {
 	// peers are the registries of the other voting nodes; peerTimeout bounds the wait for them, the default when zero.
 	peers       []update.Peer
 	peerTimeout time.Duration
+	// cluster, drains and nodeConsole reach the nodes of a cluster, drain them and check their console; nodeHealth
+	// bounds a node's health gate and self names the manager's node.
+	cluster     update.ClusterNodes
+	drains      update.Drainer
+	nodeConsole func(ctx context.Context, name string) error
+	nodeHealth  time.Duration
+	self        string
 
 	mu sync.Mutex
 	// applyOperator lets the add-on pass apply the bundle's operator; reject makes the operator refuse ILM 2.20.0.
@@ -523,6 +530,16 @@ func (e *jobEnv) newJobsWithRestorer(backups update.JobBackups, restorer update.
 		Peers:            func(context.Context) ([]update.Peer, error) { return e.peers, nil },
 		PeerTimeout:      e.peerTimeout,
 		PeerPoll:         5 * time.Millisecond,
+		Cluster: func(context.Context) (update.ClusterNodes, error) {
+			if e.cluster == nil {
+				return nil, errors.New("no cluster")
+			}
+			return e.cluster, nil
+		},
+		Drains:            e.drains,
+		NodeConsole:       e.nodeConsole,
+		NodeHealthTimeout: e.nodeHealth,
+		Self:              cmp.Or(e.self, nodeName),
 	})
 }
 

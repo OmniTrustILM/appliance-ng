@@ -39,13 +39,13 @@ const (
 // errHandedOver stops a manager at a step another manager runs; it is no failure.
 var errHandedOver = errors.New("the update is with the other manager")
 
-// stepFunc is what runs step of jb in this manager: the end of an update handed back, the part of the manager of the
-// running release past the hand-over, or the step itself.
+// stepFunc is what runs step of jb in this manager: the end of an update handed back once no node of a cluster is
+// left to roll back, the part of the manager of the running release past the hand-over, or the step itself.
 func (j *Jobs) stepFunc(jb *job, step string) (func(j *Jobs, ctx context.Context, jb *job) error, bool) {
 	st := jb.status
 	if st.Kind == release.BundleSystem {
 		switch {
-		case st.HandBack != "":
+		case st.HandBack != "" && !rollingBack(st):
 			return (*Jobs).handedBack, true
 		case j.deps.Version != st.To && pastManager(step):
 			return (*Jobs).oldManagerStep, true
@@ -62,16 +62,16 @@ func pastManager(step string) bool {
 
 // oldManagerStep is what the manager of the running release does past the hand-over: it waits for the new manager
 // to take the update over, ends the rollback of Talos, which runs it again, and fails the update when the node
-// booted without the new Talos, whose first-boot extension would have run the new manager. Every other step is the
-// new manager's.
+// booted without the new Talos, whose first-boot extension would have run the new manager. Every other step, and the
+// talos and health steps of a cluster once its nodes are recorded, is the new manager's.
 func (j *Jobs) oldManagerStep(ctx context.Context, jb *job) error {
 	st := jb.status
 	switch {
 	case st.Step == StepRolledBack:
 		return j.rolledBackStep(ctx, jb)
-	case st.Step == StepTalos && st.BootID == "":
+	case st.Step == StepTalos && st.BootID == "" && len(st.Nodes) == 0:
 		return j.awaitHandOver(ctx, jb)
-	case st.Step != StepTalos && st.Step != StepHealth:
+	case st.Step != StepTalos && st.Step != StepHealth || len(st.Nodes) > 0:
 		return errHandedOver
 	}
 	md, _, err := j.systemBundle(ctx, st.To, st.Step)
@@ -120,7 +120,7 @@ func (j *Jobs) awaitHandOver(ctx context.Context, jb *job) error {
 func awaitsHandOver(u *v1alpha1.UpdateStatus, st v1alpha1.UpdateStatus) bool {
 	// The status keeps the start in seconds.
 	return u.Unfinished() && u.To == st.To && u.StartedAt.Unix() == st.StartedAt.Unix() && u.Step == StepTalos &&
-		u.BootID == "" && u.HandBack == ""
+		u.BootID == "" && len(u.Nodes) == 0 && u.HandBack == ""
 }
 
 // managerDidNotStart fails the update whose new manager did not take it over and keeps the old manager running.

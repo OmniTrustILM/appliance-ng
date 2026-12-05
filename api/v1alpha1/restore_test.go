@@ -92,6 +92,7 @@ func TestHandOverOverdue(t *testing.T) {
 		"before the deadline": {waiting(func(u *v1alpha1.UpdateStatus) { u.Deadline = &future }), false},
 		"no deadline":         {waiting(func(u *v1alpha1.UpdateStatus) { u.Deadline = nil }), false},
 		"boot recorded":       {waiting(func(u *v1alpha1.UpdateStatus) { u.BootID = "boot" }), false},
+		"nodes recorded":      {waiting(func(u *v1alpha1.UpdateStatus) { u.Nodes = []v1alpha1.NodeUpdate{{Name: "node"}} }), false},
 		"handed back":         {waiting(func(u *v1alpha1.UpdateStatus) { u.HandBack = "reason" }), false},
 		"failed":              {waiting(func(u *v1alpha1.UpdateStatus) { u.Message = "reason" }), false},
 		"no previous manager": {waiting(func(u *v1alpha1.UpdateStatus) { u.PreviousManager = "" }), false},

@@ -92,6 +92,7 @@ const updateRefusals: Record<string, string> = {
   invalid_bundle: 'The bundle carries no installer, manager or etcd image, so it cannot be installed.',
   unmirrored_registry: "The bundle's installer, manager or etcd image comes from a registry this appliance does not mirror.",
   kubernetes_minor_skip: "The bundle's Kubernetes is more than one minor version above the one that runs. Install the system releases in between first.",
+  cluster_not_ready: "A node of the cluster is not ready, a voting node's etcd member is unhealthy, or a database instance or messaging member is not ready. Update once every node is back.",
 };
 
 /** The text of the code an update of kind was refused with; an unknown code gets a general text. */
@@ -130,10 +131,28 @@ export function systemStepText(step?: string) {
   return (step && systemSteps[step]) || 'preparing';
 }
 
+const nodeSteps: Record<string, string> = {
+  drain: 'draining',
+  install: 'installing Talos',
+  reboot: 'rebooting',
+  gate: 'checking that it is healthy',
+  undrain: 'returning to service',
+  rollback: 'rolling Talos back',
+  rolledBack: 'rolled back',
+};
+
+/** What a system update does on a node of a cluster at step, or did once done. */
+export function nodeStepText(step: string | undefined, done: boolean) {
+  if (done) return 'updated';
+  return (step && nodeSteps[step]) || 'waiting';
+}
+
 /** The steps of a system update in order, with what each does. */
 export const systemStepOrder = ['backup', 'images', 'manager', 'talos', 'health', 'kubernetes', 'addons'] as const;
 
 const undone = 'The update was undone before Talos changed, and the appliance runs the previous release.';
+
+const rollbackGoesOn = 'Install the same system bundle again once every node is back: the rollback goes on.';
 
 const updateFailures: Record<string, string> = {
   managerDidNotStart: `The manager of the new release did not start in time. ${undone}`,
@@ -142,6 +161,11 @@ const updateFailures: Record<string, string> = {
   talosInstalledNotRebooted: 'The new Talos is installed, but the node did not reboot into it in time. The next reboot starts it, without the health check of the update.',
   healthCheckFailed: 'The node did not come back healthy on the new Talos in time. Talos was rolled back and the appliance runs the previous release.',
   talosRollbackFailed: 'The node did not come back healthy on the new Talos, and the rollback of Talos did not take, so it runs the new Talos.',
+  clusterNotReady: "A node of the cluster stayed down, or a voting node's etcd member unhealthy, before its turn, and nothing was rolled back. Install the same system bundle again once every node is back: the update goes on from that node.",
+  rollbackMajorityAtRisk: `The update was being rolled back, but rolling the next node back would have left etcd below its majority, so the rollback stopped. Some nodes run the new Talos. ${rollbackGoesOn}`,
+  rollbackClusterNotReady: `The update was being rolled back, but a database instance or messaging member did not get ready again in time, so the rollback stopped before the next node. Some nodes run the new Talos. ${rollbackGoesOn}`,
+  rollbackDrainFailed: `The update was being rolled back, but a node could not be drained in time, so the rollback stopped. Some nodes run the new Talos. ${rollbackGoesOn}`,
+  nodeDrainFailed: 'A node could not be drained in time. The nodes updated before it were rolled back, and the appliance runs the previous release.',
   backupFailed: 'The backup to every target did not complete.',
   backupIncomplete: 'The backup does not include the database, which could not be reached. Update once it answers again.',
   bundleUnavailable: 'The bundle is no longer loaded and could not be fetched.',

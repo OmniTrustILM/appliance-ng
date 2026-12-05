@@ -228,8 +228,8 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	handOver.CopyWith(copier.Behind)
 	s := services{
 		mgr: mgr, direct: direct, audit: auditLog, log: log, lease: lease, upstreams: upstreams, external: backup.ExternalDumpers(direct, cfg, postgres),
-		talos: talosAccess, nodes: nodesAccess, console: consoleCheck(direct, cert, listen), replicas: copier, peers: peers,
-		handOver: handOver,
+		talos: talosAccess, nodes: nodesAccess, console: consoleCheck(direct, cert, listen),
+		nodeConsole: nodeConsoleCheck(direct, cert, listen), replicas: copier, peers: peers, handOver: handOver,
 	}
 	ops, err := newOperations(s, rel, reconciler, data, updateRepository)
 	if err != nil {
@@ -405,10 +405,12 @@ type services struct {
 	// upstreams are the registries the registry mirror serves.
 	upstreams []string
 	external  func(v1alpha1.ExternalDatabase) backup.Dumper
-	// talos reaches the node's Talos API and nodes that of every node; console checks that the console answers.
-	talos   func(context.Context) (talos.Node, error)
-	nodes   func(context.Context) (talos.Cluster, error)
-	console func(context.Context) error
+	// talos reaches the node's Talos API and nodes that of every node; console checks that the console answers, and
+	// nodeConsole that it answers on a node.
+	talos       func(context.Context) (talos.Node, error)
+	nodes       func(context.Context) (talos.Cluster, error)
+	console     func(context.Context) error
+	nodeConsole func(context.Context, string) error
 	// replicas copies new backups and bundles to the other voting nodes.
 	replicas *replica.Copier
 	peers    peering
@@ -439,10 +441,6 @@ func newOperations(s services, rel *release.Manifest, reconciler *manager.Applia
 	if err != nil {
 		return operations{}, err
 	}
-	jobs, err := newJobs(s, rel, backups, restorer, loader, reconciler, data)
-	if err != nil {
-		return operations{}, err
-	}
 	addresses, err := newAddresses(s, backups)
 	if err != nil {
 		return operations{}, err
@@ -452,6 +450,10 @@ func newOperations(s services, rel *release.Manifest, reconciler *manager.Applia
 		return operations{}, err
 	}
 	actions, err := newActions(s, backups, addresses)
+	if err != nil {
+		return operations{}, err
+	}
+	jobs, err := newJobs(s, rel, backups, restorer, loader, reconciler, actions, data)
 	if err != nil {
 		return operations{}, err
 	}
@@ -538,8 +540,9 @@ func newAddresses(s services, backups *backup.Runner) (*cluster.Addresses, error
 // newJobs returns the update jobs, which share the admission of backups, fetch a bundle not loaded with loader, tag
 // its images in zot, roll an update back with restorer, apply the manager's manifest of a system bundle with the
 // reconciler's cluster, share its add-on lock and steps, and drive Talos. Once the manager runs, they resume the update
-// a restart cut off.
-func newJobs(s services, rel *release.Manifest, backups *backup.Runner, restorer *restore.Engine, loader *update.Loader, reconciler *manager.ApplianceReconciler, data string) (*update.Jobs, error) {
+// a restart cut off. On a cluster they reach every node, drain each with actions and check the console on it.
+func newJobs(s services, rel *release.Manifest, backups *backup.Runner, restorer *restore.Engine, loader *update.Loader,
+	reconciler *manager.ApplianceReconciler, actions *cluster.Actions, data string) (*update.Jobs, error) {
 	steps := make([]string, 0, len(reconciler.Steps))
 	for _, step := range reconciler.Steps {
 		steps = append(steps, step.Name)
@@ -563,6 +566,16 @@ func newJobs(s services, rel *release.Manifest, backups *backup.Runner, restorer
 		AddonSteps: steps,
 		AddonLock:  reconciler.OperatorLock,
 		Peers:      peerRegistries(reader, peer.Voters(s.mgr.GetCache()), os.Getenv(kube.NodeNameEnv)),
+		Cluster: func(ctx context.Context) (update.ClusterNodes, error) {
+			nodes, err := s.nodes(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return update.TalosCluster(nodes), nil
+		},
+		Drains:      actions,
+		NodeConsole: s.nodeConsole,
+		Self:        os.Getenv(kube.NodeNameEnv),
 	})
 	if err := s.mgr.Add(manager.OnLeader(jobs.KeepResuming)); err != nil {
 		return nil, fmt.Errorf("add the resumption of an interrupted update: %w", err)
@@ -633,12 +646,19 @@ func newUpdates(s services, rel *release.Manifest, backups *backup.Runner, data,
 // consoleCheck checks the console as a browser reaches it: on the node's internal address at the port of listen,
 // trusting only the certificate the console serves.
 func consoleCheck(reader client.Reader, cert *console.Certificate, listen string) func(context.Context) error {
-	return func(ctx context.Context) error {
+	check := nodeConsoleCheck(reader, cert, listen)
+	return func(ctx context.Context) error { return check(ctx, os.Getenv(kube.NodeNameEnv)) }
+}
+
+// nodeConsoleCheck checks the console as a browser reaches it on the Kubernetes node it is given: on that node's
+// internal address at the port of listen, trusting only the certificate the console serves.
+func nodeConsoleCheck(reader client.Reader, cert *console.Certificate, listen string) func(context.Context, string) error {
+	return func(ctx context.Context, name string) error {
 		_, port, err := net.SplitHostPort(listen)
 		if err != nil {
 			return fmt.Errorf("the console address %q: %w", listen, err)
 		}
-		node, err := kube.OwnNode(ctx, reader)
+		node, err := kube.NodeByName(ctx, reader, name)
 		if err != nil {
 			return err
 		}

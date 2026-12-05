@@ -522,6 +522,38 @@ func TestUpdateStatusRoundTrip(t *testing.T) {
 	}
 }
 
+// TestHoldsAddons holds the add-on pass while a system update runs before its addons step, and after a failure of the
+// update of a cluster before its point of no return that was not handed back, while its nodes may run different
+// Talos versions.
+func TestHoldsAddons(t *testing.T) {
+	nodes := []v1alpha1.NodeUpdate{{Name: "a", Done: true}, {Name: "b"}}
+	for _, tc := range []struct {
+		name string
+		u    *v1alpha1.UpdateStatus
+		want bool
+	}{
+		{"none", nil, false},
+		{"running", &v1alpha1.UpdateStatus{Kind: "system", Step: "talos"}, true},
+		{"at the add-ons", &v1alpha1.UpdateStatus{Kind: "system", Step: "addons"}, false},
+		{"platform", &v1alpha1.UpdateStatus{Kind: "platform", Step: "operator"}, false},
+		{"failed on one node", &v1alpha1.UpdateStatus{Kind: "system", Step: "talos", Message: "talosNotRebooted"}, false},
+		{"failed on a cluster", &v1alpha1.UpdateStatus{Kind: "system", Step: "talos", Message: "clusterNotReady", Nodes: nodes}, true},
+		{"rollback stopped", &v1alpha1.UpdateStatus{
+			Kind: "system", Step: "rolledBack", Message: "rollbackMajorityAtRisk", HandBack: "healthCheckFailed", Nodes: nodes,
+		}, true},
+		{"handed back", &v1alpha1.UpdateStatus{
+			Kind: "system", Step: "rolledBack", Message: "healthCheckFailed", HandBack: "healthCheckFailed", Nodes: nodes,
+		}, false},
+		{"failed past the point of no return", &v1alpha1.UpdateStatus{
+			Kind: "system", Step: "kubernetes", Message: "failed", PointOfNoReturn: true, Nodes: nodes,
+		}, false},
+	} {
+		if got := tc.u.HoldsAddons(); got != tc.want {
+			t.Errorf("%s: holds %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestComponentNames(t *testing.T) {
 	p := v1alpha1.PlatformSpec{Components: []v1alpha1.ComponentSpec{{Name: "b"}, {Name: "a", NodeTag: "hsm"}}}
 	if got := p.ComponentNames(); !slices.Equal(got, []string{"b", "a"}) {

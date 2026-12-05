@@ -639,11 +639,92 @@ describe('UpdatesPage system update', () => {
     ['healthCheckFailed', /talos was rolled back/i],
     ['talosRollbackFailed', /rollback of talos did not take.*runs the new talos/i],
     ['backupFailed', /backup to every target did not complete/i],
+    ['clusterNotReady', /nothing was rolled back.*install the same system bundle again/i],
+    ['rollbackMajorityAtRisk', /below its majority.*some nodes run the new talos.*install the same system bundle again.*rollback goes on/i],
+    ['rollbackClusterNotReady', /messaging member did not get ready again.*some nodes run the new talos.*rollback goes on/i],
+    ['rollbackDrainFailed', /could not be drained.*rollback stopped.*some nodes run the new talos/i],
     ['strange', /the manager log has the details/i],
   ])('explains a system update that failed with %s', async (message, text) => {
     stubApi({ [UPDATES]: [200, updates({ update: systemProgress({ step: 'talos', message }) })] });
     render(<UpdatesPage />);
     expect(await screen.findByText(/the update to 1\.3\.0 failed/i)).toHaveTextContent(text);
+  });
+
+  it('shows the progress on each node of a cluster, in the order the nodes are updated', async () => {
+    const nodes = [
+      { name: 'node-w.example.com', step: 'undrain', done: true },
+      { name: 'node-b.example.com', step: 'gate', done: false },
+      { name: 'node-a.example.com', done: false },
+    ];
+    stubApi({ [UPDATES]: [200, updates({ update: systemProgress({ step: 'talos', nodes }) })] });
+    render(<UpdatesPage />);
+    const list = await screen.findByRole('list', { name: 'Nodes of the system update' });
+    expect(within(list).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      '✓ node-w.example.com: updated',
+      'node-b.example.com: checking that it is healthy',
+      'node-a.example.com: waiting',
+    ]);
+  });
+
+  it('shows the nodes a failed update rolled back', async () => {
+    const nodes = [
+      { name: 'node-w.example.com', step: 'rolledBack', done: false },
+      { name: 'node-b.example.com', step: 'rollback', done: false },
+    ];
+    stubApi({ [UPDATES]: [200, updates({ update: systemProgress({ step: 'rolledBack', message: 'nodeDrainFailed', nodes }) })] });
+    render(<UpdatesPage />);
+    expect(await screen.findByText(/the update to 1\.3\.0 failed/i)).toHaveTextContent(/failed while upgrading talos.*could not be drained.*rolled back/i);
+    const list = screen.getByRole('list', { name: 'Nodes of the system update' });
+    expect(list).toHaveTextContent(/node-w\.example\.com: rolled back/);
+    expect(list).toHaveTextContent(/node-b\.example\.com: rolling talos back/i);
+  });
+
+  it('shows no node list on a single node', async () => {
+    stubApi({ [UPDATES]: [200, updates({ update: systemProgress({ step: 'talos' }) })] });
+    render(<UpdatesPage />);
+    expect(await screen.findByText(/updating the system/i)).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Nodes of the system update' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [1, /about 10 minutes of downtime/i, /ilm stays available|two voting nodes/i],
+    [2, /two voting nodes: while each of them reboots, etcd stops.*one at a time/i, /10 minutes of downtime|ilm stays available/i],
+    [3, /ilm stays available: the nodes are updated one at a time, about 3 to 4 minutes each/i, /10 minutes of downtime|two voting nodes/i],
+  ])('with %i voting nodes, says what the update interrupts', async (votingNodes, says, not) => {
+    stubApi({ [UPDATES]: [200, updates({ loaded: [loadedSystem], votingNodes })] });
+    render(<UpdatesPage />);
+    const dialog = await openSystemDialog();
+    expect(dialog).toHaveTextContent(says);
+    expect(dialog).not.toHaveTextContent(not);
+  });
+
+  it.each([
+    [1, /once the node is healthy on the new talos, the point of no return/i, /every node/i],
+    [3, /the nodes updated before it are rolled back.*once every node is healthy on the new talos, the point of no return/i, /once the node is healthy/i],
+  ])('with %i voting nodes, says when the update can no longer be undone', async (votingNodes, says, not) => {
+    stubApi({ [UPDATES]: [200, updates({ loaded: [loadedSystem], votingNodes })] });
+    render(<UpdatesPage />);
+    const dialog = await openSystemDialog();
+    expect(dialog).toHaveTextContent(says);
+    expect(dialog).not.toHaveTextContent(not);
+  });
+
+  it('explains a system update refused while the cluster is not ready', async () => {
+    stubApi({
+      [UPDATES]: [200, updates({ loaded: [loadedSystem] })],
+      [SYSTEM]: [409, { code: 'cluster_not_ready', message: 'not ready' }],
+    });
+    render(<UpdatesPage />);
+    await openSystemDialog();
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /install/i }));
+    expect(await screen.findByText(/a node of the cluster is not ready/i)).toHaveTextContent(/database instance or messaging member/i);
+    expect(screen.queryByText(/in maintenance/i)).not.toBeInTheDocument();
+  });
+
+  it.each(['talosRollbackFailed', 'rollbackMajorityAtRisk', 'rollbackClusterNotReady', 'rollbackDrainFailed'])('names the rollback as the step a rollback that failed with %s failed at', async (message) => {
+    stubApi({ [UPDATES]: [200, updates({ update: systemProgress({ step: 'rolledBack', message }) })] });
+    render(<UpdatesPage />);
+    expect(await screen.findByText(/the update to 1\.3\.0 failed/i)).toHaveTextContent(/failed while rolling talos back/i);
   });
 
   it('names the health check, not the rollback, as the step a failed health check failed at', async () => {

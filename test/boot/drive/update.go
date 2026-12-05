@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -27,10 +28,13 @@ const (
 // versionsTimeout bounds the wait for the status to show the versions of an update once it is done.
 var versionsTimeout = waitTimeout
 
-// updateState is the latest update and whether the last platform update can be rolled back, as GET /updates shows
-// them.
+// updateState is the latest update, with its progress on each node of a cluster, and whether the last platform update
+// can be rolled back, as GET /updates shows them.
 type updateState struct {
-	Update   *struct{ Kind, From, To, Step, Message string }
+	Update *struct {
+		Kind, From, To, Step, Message string
+		Nodes                         []nodeUpdate
+	}
 	Rollback *struct {
 		Available bool
 		Reason    string
@@ -94,6 +98,7 @@ func (c *client) update(ctx context.Context, o options) error {
 // replaced and the node reboots.
 func (c *client) systemUpdate(ctx context.Context, o options, version string) error {
 	step("install the system bundle")
+	fmt.Printf(updateStartFormat+"\n", time.Now().Unix())
 	start := map[string]any{"version": version, "confirm": true}
 	if err := c.call(ctx, http.MethodPost, updatesPath+"/system", start, nil); err != nil {
 		return err
@@ -101,7 +106,90 @@ func (c *client) systemUpdate(ctx context.Context, o options, version string) er
 	if err := c.waitUpdate(ctx, o, kindSystem, nil, ""); err != nil {
 		return err
 	}
-	return c.waitVersions(ctx, o, version)
+	fmt.Printf(updateEndFormat+"\n", time.Now().Unix())
+	if err := c.waitVersions(ctx, o, version); err != nil {
+		return err
+	}
+	return c.waitNodeVersions(ctx, o)
+}
+
+// updateStartFormat and updateEndFormat are the lines systemUpdate prints with the Unix second it starts the update at
+// and sees it done at, and nodeStepFormat the line reportNodes prints for a node's step and the Unix second it was
+// seen at; drive probe report reads them back.
+const (
+	updateStartFormat = "drive: system update started at %d"
+	updateEndFormat   = "drive: system update done at %d"
+	nodeStepFormat    = "drive: node %s at step %s at %d"
+)
+
+// nodeUpdate is the progress of a system update on one node of a cluster.
+type nodeUpdate struct {
+	Name, Step string
+	Done       bool
+}
+
+// reportNodes prints, with the Unix second now, each node whose step changed since seen.
+func reportNodes(nodes []nodeUpdate, seen map[string]string, now int64) {
+	for _, n := range nodes {
+		s := n.Step
+		if n.Done {
+			s = restoreStepDone
+		}
+		if s != seen[n.Name] {
+			fmt.Printf(nodeStepFormat+"\n", n.Name, s, now)
+			seen[n.Name] = s
+		}
+	}
+}
+
+// waitNodeVersions checks, after the system update of a cluster, that it updated every node and waits until each node
+// of the cluster runs Talos o.talosVersion and Kubernetes o.kubernetesVersion. The update of a single node has no
+// nodes to check.
+func (c *client) waitNodeVersions(ctx context.Context, o options) error {
+	var st updateState
+	if err := c.call(ctx, http.MethodGet, updatesPath, nil, &st); err != nil {
+		return err
+	}
+	if st.Update == nil || len(st.Update.Nodes) == 0 {
+		return nil
+	}
+	if i := slices.IndexFunc(st.Update.Nodes, func(n nodeUpdate) bool { return !n.Done }); i >= 0 {
+		n := st.Update.Nodes[i]
+		return fmt.Errorf("the system update is done but node %s is not, at step %q", n.Name, n.Step)
+	}
+	step("versions on every node")
+	return waitUntil(ctx, versionsTimeout, func() error {
+		var cl clusterState
+		if err := c.call(ctx, http.MethodGet, clusterPath, nil, &cl); err != nil {
+			c.reconnect(ctx, o, err)
+			return err
+		}
+		if err := nodeVersions(cl.Nodes, st.Update.Nodes, o); err != nil {
+			return err
+		}
+		for _, n := range cl.Nodes {
+			fmt.Printf("drive: %s runs Talos %s, Kubernetes %s\n", n.HostName, n.Talos, n.Kubernetes)
+		}
+		return nil
+	})
+}
+
+// nodeVersions checks that the cluster's nodes are those the update recorded and each runs Talos o.talosVersion and
+// Kubernetes o.kubernetesVersion.
+func nodeVersions(nodes []clusterNode, updated []nodeUpdate, o options) error {
+	if len(nodes) != len(updated) {
+		return fmt.Errorf("the cluster has %d nodes, the update recorded %d", len(nodes), len(updated))
+	}
+	for _, n := range nodes {
+		if !slices.ContainsFunc(updated, func(u nodeUpdate) bool { return u.Name == n.HostName }) {
+			return fmt.Errorf("the update did not record node %s", n.HostName)
+		}
+		if n.Talos != o.talosVersion || n.Kubernetes != o.kubernetesVersion {
+			return fmt.Errorf("node %s runs Talos %q, Kubernetes %q, want %s, %s", n.HostName, n.Talos, n.Kubernetes,
+				o.talosVersion, o.kubernetesVersion)
+		}
+	}
+	return nil
 }
 
 // waitVersions waits until the status shows that the appliance runs version, Talos o.talosVersion and Kubernetes
@@ -194,6 +282,7 @@ func (c *client) rollBack(ctx context.Context, o options, kit []byte, passphrase
 func (c *client) waitUpdate(ctx context.Context, o options, kind string, kit []byte, passphrase string) error {
 	step("wait for the " + kind)
 	last := ""
+	nodes := map[string]string{}
 	var failed *failure
 	timeout := updateTimeout
 	if kind == kindSystem {
@@ -213,6 +302,7 @@ func (c *client) waitUpdate(ctx context.Context, o options, kind string, kit []b
 			fmt.Printf("drive: %s from %s to %s at step %s\n", kind, u.From, u.To, u.Step)
 			last = u.Step
 		}
+		reportNodes(u.Nodes, nodes, time.Now().Unix())
 		switch {
 		case u.Message != "":
 			failed = &failure{fmt.Errorf("the %s stopped at step %s: %s", kind, u.Step, u.Message)}

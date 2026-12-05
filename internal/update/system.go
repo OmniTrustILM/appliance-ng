@@ -1,6 +1,7 @@
 package update
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -123,9 +124,7 @@ func (j *Jobs) admitSystem(ctx context.Context, to string) (v1alpha1.UpdateStatu
 	}
 	if u := a.Status.Update; Retryable(u, to) && j.deps.Version == to {
 		j.deps.Log.Info("the failed system update runs again from its step", "to", to, "step", u.Step, "reason", u.Message)
-		st := *u
-		st.Message = ""
-		return st, nil
+		return j.retried(ctx, a, u)
 	}
 	cur, err := j.systemCurrent(a)
 	if err != nil {
@@ -137,16 +136,89 @@ func (j *Jobs) admitSystem(ctx context.Context, to string) (v1alpha1.UpdateStatu
 	if err := j.refuseSpace(info); err != nil {
 		return v1alpha1.UpdateStatus{}, err
 	}
+	if err := j.refuseCluster(ctx, a); err != nil {
+		return v1alpha1.UpdateStatus{}, err
+	}
 	return v1alpha1.UpdateStatus{
 		Kind: release.BundleSystem, From: runningVersion(cur, release.BundleSystem), To: to, Step: StepBackup,
 		StartedAt: metav1.NewTime(j.deps.Now()),
 	}, nil
 }
 
-// Retryable tells whether st is a system update to version that failed past its point of no return: it may run again
-// from its recorded step, in the manager of version.
+// stoppedRollbacks are the reasons a rollback of the nodes of a cluster stops at, with the cluster not ready for the
+// next node; run again, it goes on.
+var stoppedRollbacks = []string{RollbackMajorityAtRisk, RollbackClusterNotReady, RollbackDrainFailed}
+
+// Retryable tells whether st is a system update to version that failed past its point of no return, on a cluster
+// that was not ready for its next node, or whose rollback stopped before its next node: it may run again from its
+// recorded step, in the manager of version.
 func Retryable(st *v1alpha1.UpdateStatus, version string) bool {
-	return st != nil && st.Kind == release.BundleSystem && st.Message != "" && st.PointOfNoReturn && st.To == version
+	return st != nil && st.Kind == release.BundleSystem && st.Message != "" && st.To == version &&
+		(st.PointOfNoReturn || st.Message == ClusterNotReady || st.Step == StepRolledBack && slices.Contains(stoppedRollbacks, st.Message))
+}
+
+// retried is the failed system update u of a run again from its recorded step: a node that waited in vain for the
+// cluster to be ready for its drain or its rollback waits again. The nodes of a cluster follow its spec: a node no
+// longer in it is left out, one not yet in the update is updated after the others, and, before every node passed its
+// gate, a node done that does not run the new Talos, such as one replaced since, is updated again.
+func (j *Jobs) retried(ctx context.Context, a *v1alpha1.Appliance, u *v1alpha1.UpdateStatus) (v1alpha1.UpdateStatus, error) {
+	st := *u
+	st.Message, st.Nodes = "", nil
+	for _, n := range u.Nodes {
+		if a.Spec.NodeNamed(n.Name) == nil {
+			j.deps.Log.Info("the node left the cluster; the update goes on without it", "node", n.Name)
+			continue
+		}
+		if n.Step == NodeStepDrain || n.Step == NodeStepRollback && n.Boot == "" {
+			n.Deadline = nil
+		}
+		st.Nodes = append(st.Nodes, n)
+	}
+	if len(u.Nodes) == 0 {
+		return st, nil
+	}
+	live := &corev1.NodeList{}
+	if err := j.deps.Client.List(ctx, live); err != nil {
+		return v1alpha1.UpdateStatus{}, fail("list the nodes", err)
+	}
+	for _, n := range rollingOrder(a, live.Items, j.deps.Self) {
+		if !slices.ContainsFunc(st.Nodes, func(m v1alpha1.NodeUpdate) bool { return m.Name == n.Name }) {
+			j.deps.Log.Info("the node joined the cluster; the update updates it too", "node", n.Name)
+			st.Nodes = append(st.Nodes, n)
+		}
+	}
+	if st.Step != StepTalos {
+		return st, nil
+	}
+	return st, j.updateAgain(ctx, &st)
+}
+
+// updateAgain marks for its update again each node of st done that does not run the new Talos. A node that cannot be
+// read refuses the update with ClusterNotReady.
+func (j *Jobs) updateAgain(ctx context.Context, st *v1alpha1.UpdateStatus) error {
+	md, _, err := j.systemBundle(ctx, st.To, StepTalos)
+	if err != nil {
+		return err
+	}
+	for i := range st.Nodes {
+		n := &st.Nodes[i]
+		if !n.Done {
+			continue
+		}
+		nd, err := j.reach(ctx, n.Name)
+		if err != nil {
+			return &Error{Reason: ClusterNotReady, err: err}
+		}
+		isNew, err := j.runsNew(ctx, nd.talos, md)
+		switch {
+		case err != nil:
+			return &Error{Reason: ClusterNotReady, err: err}
+		case !isNew:
+			j.deps.Log.Info("the node no longer runs the new Talos; the update updates it again", "node", n.Name)
+			*n = v1alpha1.NodeUpdate{Name: n.Name, Maintenance: nd.entry.Maintenance}
+		}
+	}
+	return nil
 }
 
 // systemCurrent is what a runs for the check of a system bundle: its operator is the one the add-on pass applies,
@@ -289,8 +361,16 @@ func builtImage(md *bundle.Metadata, name string) (bundle.ImageRef, bool) {
 // talosStep installs the bundle's installer, even at the same Talos version, as it carries the release's first-boot
 // extension, and power-cycles the node into it. A failure before the boot ID is recorded hands the update back, unless
 // Talos is installed already or its API is unavailable; after that it is retried until the deadline, where the Talos
-// the node runs decides. The reboot is reissued every RebootRetry while the node keeps the recorded boot.
+// the node runs decides. The reboot is reissued every RebootRetry while the node keeps the recorded boot. On a cluster
+// the nodes are updated one at a time instead.
 func (j *Jobs) talosStep(ctx context.Context, jb *job) error {
+	rolling, err := j.rolling(ctx, jb.status)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", errInterrupted, err)
+	case rolling:
+		return j.rollingTalos(ctx, jb)
+	}
 	st := &jb.status
 	recorded := st.BootID != ""
 	if recorded && st.Deadline != nil && !j.deps.Now().Before(st.Deadline.Time) {
@@ -331,7 +411,7 @@ func (j *Jobs) rebootAgain(ctx context.Context, node TalosNode, issued *time.Tim
 		return
 	}
 	*issued = j.deps.Now()
-	j.deps.Log.Warn("the node did not reboot into the new Talos; rebooting it again")
+	j.deps.Log.Warn("the node did not reboot; rebooting it again")
 	if err := node.RebootPowercycle(ctx); err != nil && !talos.Interrupted(err) {
 		j.deps.Log.Warn("the node refused the reboot", "error", err)
 	}
@@ -387,10 +467,20 @@ func (j *Jobs) afterReboot(ctx context.Context, jb *job, boot talosBoot, err err
 	return j.handBack(ctx, jb, TalosNotRebooted, errors.New("the node booted again without the new Talos"))
 }
 
-// install pulls the boot images of the bundle md into the node's system store, names image in the unattended install
-// configuration, installs it as the next boot entry and records the install in st with the deadline of the health
+// install installs image as the node's next boot entry and records the install in st with the deadline of the health
 // check, taken from now so that the install's time does not shorten it.
 func (j *Jobs) install(ctx context.Context, st *v1alpha1.UpdateStatus, node TalosNode, md *bundle.Metadata, image string) error {
+	if err := j.installImages(ctx, node, md, image); err != nil {
+		return err
+	}
+	deadline := metav1.NewTime(j.deps.Now().Add(j.deps.HealthTimeout))
+	st.Installed, st.Deadline = true, &deadline
+	return j.record(ctx, *st)
+}
+
+// installImages pulls the boot images of the bundle md into the node's system store, names image in the unattended
+// install configuration and installs it as the next boot entry.
+func (j *Jobs) installImages(ctx context.Context, node TalosNode, md *bundle.Metadata, image string) error {
 	for _, boot := range bootImages(md) {
 		j.deps.Log.Info("pulling a boot image into the node's system store", "image", boot)
 		if err := node.PullSystemImage(ctx, boot); err != nil {
@@ -407,9 +497,7 @@ func (j *Jobs) install(ctx context.Context, st *v1alpha1.UpdateStatus, node Talo
 		}
 		return &Error{Reason: TalosUpgradeRefused, step: StepTalos, err: err}
 	}
-	deadline := metav1.NewTime(j.deps.Now().Add(j.deps.HealthTimeout))
-	st.Installed, st.Deadline = true, &deadline
-	return j.record(ctx, *st)
+	return nil
 }
 
 // bootImages are the images of the bundle md that Talos runs itself, from its system store, before Kubernetes and the
@@ -584,13 +672,15 @@ func nodeReady(node *corev1.Node) bool {
 // healthStep waits, until the recorded deadline, for the node to come back from the reboot into the new Talos
 // ready, with the add-ons and the platform ready and the console answering. Past the deadline the Talos the node
 // runs decides between a rollback and a hand-back. What cannot be read is read again. A healthy node passes the point
-// of no return: Talos is no longer rolled back.
+// of no return: Talos is no longer rolled back. On a cluster every node passed its gate at the talos step.
 func (j *Jobs) healthStep(ctx context.Context, jb *job) error {
 	st := jb.status
 	switch {
 	case st.PointOfNoReturn:
 		// The health check passed before a restart.
 		return nil
+	case len(st.Nodes) > 0:
+		return j.pointOfNoReturn(ctx, jb)
 	case st.Deadline == nil:
 		return &Error{Reason: Failed, step: StepHealth, err: errors.New("no health check deadline recorded")}
 	}
@@ -699,8 +789,12 @@ func (j *Jobs) rollBackTalos(ctx context.Context, jb *job) error {
 
 // rolledBackStep hands an update whose health check rolled back to the previous manager once the node boots the old
 // Talos again; one that boots the new Talos fails as a rollback that did not take. It never rolls back twice, as that
-// would switch the boot entry back: past the deadline the Talos the node runs decides.
+// would switch the boot entry back: past the deadline the Talos the node runs decides. On a cluster the nodes marked
+// for it are rolled back one at a time.
 func (j *Jobs) rolledBackStep(ctx context.Context, jb *job) error {
+	if len(jb.status.Nodes) > 0 {
+		return j.rollingRolledBack(ctx, jb)
+	}
 	var limit time.Duration
 	if d := jb.status.Deadline; d != nil {
 		limit = d.Sub(j.deps.Now())
@@ -732,12 +826,18 @@ func (j *Jobs) rolledBack(ctx context.Context, boot string, md *bundle.Metadata)
 	if err != nil {
 		return false, err
 	}
+	return j.bootedOld(ctx, node, md, StepHealth)
+}
+
+// bootedOld tells whether the node, which booted after its rollback, runs the old Talos; the Talos of the bundle md
+// fails the update at step as a rollback that did not take.
+func (j *Jobs) bootedOld(ctx context.Context, node TalosNode, md *bundle.Metadata, step string) (bool, error) {
 	isNew, err := j.runsNew(ctx, node, md)
 	switch {
 	case err != nil:
 		return false, err
 	case isNew:
-		return false, &Error{Reason: TalosRollbackFailed, step: StepHealth, err: errors.New("the node booted the new Talos again")}
+		return false, &Error{Reason: TalosRollbackFailed, step: step, err: errors.New("the node booted the new Talos again")}
 	}
 	return true, nil
 }
@@ -754,20 +854,29 @@ func (j *Jobs) decideRollback(ctx context.Context, jb *job) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errInterrupted, err)
 	}
+	if err := j.rollbackTook(ctx, node, md, StepHealth); err != nil {
+		return err
+	}
+	return j.handBack(ctx, jb, HealthCheckFailed, errors.New("the node runs the old Talos again, not ready"))
+}
+
+// rollbackTook tells, from the Talos the node runs, read now, whether its rollback took: the Talos of the bundle md
+// fails the update at step as a rollback that did not take. What cannot be read is decided on a later try.
+func (j *Jobs) rollbackTook(ctx context.Context, node TalosNode, md *bundle.Metadata, step string) error {
 	isNew, err := j.runsNew(ctx, node, md)
 	switch {
 	case err != nil:
 		j.deps.Log.Warn("cannot tell which Talos the node runs after the rollback; deciding later", "error", err)
 		return fmt.Errorf("%w: %w", errInterrupted, err)
 	case isNew:
-		return &Error{Reason: TalosRollbackFailed, step: StepHealth, err: errors.New("the node runs the new Talos")}
+		return &Error{Reason: TalosRollbackFailed, step: step, err: errors.New("the node runs the new Talos")}
 	}
-	return j.handBack(ctx, jb, HealthCheckFailed, errors.New("the node runs the old Talos again, not ready"))
+	return nil
 }
 
 // kubernetesStep moves Kubernetes to the bundle's version one component after the other, each unless it runs at that
-// version already, and waits for each to run healthy. What runs decides, never the machine configuration. A Talos call
-// that fails for a reason that may pass is tried again once resumed.
+// version already, and waits for each to run healthy, on a cluster node by node. What runs decides, never the machine
+// configuration. A Talos call that fails for a reason that may pass is tried again once resumed.
 func (j *Jobs) kubernetesStep(ctx context.Context, jb *job) error {
 	md, _, err := j.systemBundle(ctx, jb.status.To, StepKubernetes)
 	if err != nil {
@@ -787,9 +896,12 @@ func (j *Jobs) kubernetesStep(ctx context.Context, jb *job) error {
 	if err := j.pointOfNoReturn(ctx, jb); err != nil {
 		return err
 	}
+	if len(jb.status.Nodes) > 0 {
+		return j.moveNodes(ctx, jb, images, md.Kubernetes)
+	}
 	var node TalosNode
 	for i, c := range kubernetesComponents {
-		if err := j.moveComponent(ctx, &node, c, images[i], md.Kubernetes); err != nil {
+		if err := j.moveComponent(ctx, "", &node, c, images[i], md.Kubernetes); err != nil {
 			return err
 		}
 	}
@@ -851,12 +963,13 @@ func componentImages(md *bundle.Metadata) ([]string, error) {
 	return images, nil
 }
 
-// moveComponent sets the image of the component c, unless it runs it already, and waits for it to run healthy at
-// version. The Talos API, node, is reached once a component needs it.
-func (j *Jobs) moveComponent(ctx context.Context, node *TalosNode, c kubernetesComponent, image, version string) error {
+// moveComponent sets the image of the component c on the Kubernetes node name, this manager's when empty, unless it
+// runs it already, and waits for it to run healthy at version. The Talos API, node, is reached once a component needs
+// it.
+func (j *Jobs) moveComponent(ctx context.Context, name string, node *TalosNode, c kubernetesComponent, image, version string) error {
 	var at bool
 	err := j.retry(ctx, func() (err error) {
-		at, _, err = j.component(ctx, c, image, version)
+		at, _, err = j.component(ctx, name, c, image, version)
 		return err
 	})
 	if err != nil {
@@ -868,16 +981,17 @@ func (j *Jobs) moveComponent(ctx context.Context, node *TalosNode, c kubernetesC
 		}
 	}
 	return j.poll(ctx, StepKubernetes, j.deps.ComponentTimeout, func(ctx context.Context) (bool, error) {
-		at, healthy, err := j.component(ctx, c, image, version)
+		at, healthy, err := j.component(ctx, name, c, image, version)
 		return at && healthy, err
 	})
 }
 
-// component tells whether the component c runs image, the kubelet version, and whether it is healthy: its static
-// pod ready, or the node ready.
-func (j *Jobs) component(ctx context.Context, c kubernetesComponent, image, version string) (at, healthy bool, err error) {
+// component tells whether the component c runs image, the kubelet version, on the Kubernetes node name, this
+// manager's when empty, and whether it is healthy: its static pod ready, or the node ready. On this manager's node any
+// static pod of c counts.
+func (j *Jobs) component(ctx context.Context, name string, c kubernetesComponent, image, version string) (at, healthy bool, err error) {
 	if c.app == "" {
-		node, err := kube.OwnNode(ctx, j.deps.Client)
+		node, err := kube.NodeByName(ctx, j.deps.Client, cmp.Or(name, os.Getenv(kube.NodeNameEnv)))
 		if err != nil || node == nil {
 			return false, false, err
 		}
@@ -888,7 +1002,7 @@ func (j *Jobs) component(ctx context.Context, c kubernetesComponent, image, vers
 		return false, false, err
 	}
 	for _, p := range pods.Items {
-		if len(p.Spec.Containers) > 0 && p.Spec.Containers[0].Image == image {
+		if (name == "" || p.Spec.NodeName == name) && len(p.Spec.Containers) > 0 && p.Spec.Containers[0].Image == image {
 			return true, podReady(&p), nil
 		}
 	}

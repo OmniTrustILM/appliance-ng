@@ -181,7 +181,7 @@ export function UpdatesPage() {
             )}
           </Section>
           <div className="mt-6"><UploadCard disabled={busy} onUploaded={started} /></div>
-          {installing?.kind === 'system' && <SystemConfirm bundle={installing} onConfirm={() => void install(installing)} onCancel={() => setInstalling(undefined)} />}
+          {installing?.kind === 'system' && <SystemConfirm bundle={installing} votingNodes={data.votingNodes} onConfirm={() => void install(installing)} onCancel={() => setInstalling(undefined)} />}
           {installing?.kind === 'platform' && <InstallConfirm bundle={installing} operator={data.operator} externalDatabase={data.externalDatabase} onConfirm={() => void install(installing)} onCancel={() => setInstalling(undefined)} />}
         </>
       )}

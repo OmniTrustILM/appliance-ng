@@ -21,9 +21,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
@@ -58,6 +60,9 @@ type copiesWorld struct {
 	app map[string]string
 	// joinFails fails join_cluster; joinLost lets a joined member start alone again.
 	joinFails, joinLost bool
+	// eagerBroker lets the ILM operator make the broker again as soon as the old one and its StatefulSet are gone,
+	// without waiting for the Platform to be touched or the old members to go.
+	eagerBroker bool
 	// booting is how many more times each member answers cluster_status with no running member before it runs in
 	// the broker.
 	booting map[string]int
@@ -333,12 +338,33 @@ func sizePlatform(p *otilm.Platform, s platform.Sizing) {
 	p.Spec.Keycloak.Managed.Instances = s.Keycloak
 }
 
-// collect deletes the StatefulSet of a broker that is gone, leaving its pods, which hang in their pre-stop hook.
+// eager reports whether the ILM operator makes the broker again as soon as the old one is gone.
+func (w *copiesWorld) eager() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.eagerBroker
+}
+
+// collect deletes the StatefulSet of a broker that is gone, leaving its pods, which hang in their pre-stop hook. An
+// eager ILM operator makes the broker again first, at the Platform's size, as it reconciles the deletion.
 func (w *copiesWorld) collect(ctx context.Context) error {
-	if w.broker(ctx) != nil {
+	broker := w.broker(ctx)
+	eager := w.eager()
+	if broker == nil && eager {
+		p := &otilm.Platform{}
+		if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: platform.Name}, p); err != nil {
+			return err
+		}
+		broker = brokerObject(p.Spec.Messaging.Managed.Replicas)
+		w.create(broker)
+	}
+	sts := &appsv1.StatefulSet{}
+	if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: "ilm-messaging-server"}, sts); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if broker != nil && (!eager || metav1.IsControlledBy(sts, broker)) {
 		return nil
 	}
-	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: "ilm-messaging-server"}}
 	return client.IgnoreNotFound(w.admin.Delete(ctx, sts))
 }
 
@@ -370,15 +396,29 @@ func (w *copiesWorld) release(ctx context.Context) error {
 }
 
 // recreate creates the broker at the Platform's size once the Platform was touched without one and its old
-// StatefulSet and first member are gone.
+// StatefulSet and first member are gone; for an eager ILM operator, which made the broker already, the StatefulSet
+// once the old one is gone.
 func (w *copiesWorld) recreate(ctx context.Context) error {
 	p := &otilm.Platform{}
 	if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: platform.Name}, p); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	_, touched := p.Annotations[recreateAnnotation]
-	if !touched || w.broker(ctx) != nil || w.exists(ctx, &appsv1.StatefulSet{}, "ilm-messaging-server") ||
-		w.exists(ctx, &corev1.Pod{}, "ilm-messaging-server-0") {
+	broker := w.broker(ctx)
+	if w.exists(ctx, &appsv1.StatefulSet{}, "ilm-messaging-server") {
+		return nil
+	}
+	if w.eager() {
+		if broker == nil {
+			return nil
+		}
+		sts := brokerSet(p.Spec.Messaging.Managed.Replicas)
+		if err := controllerutil.SetControllerReference(broker, sts, w.admin.Scheme()); err != nil {
+			return err
+		}
+		w.create(sts)
+		return nil
+	}
+	if _, touched := p.Annotations[recreateAnnotation]; !touched || broker != nil || w.exists(ctx, &corev1.Pod{}, "ilm-messaging-server-0") {
 		return nil
 	}
 	w.create(brokerObject(p.Spec.Messaging.Managed.Replicas))
@@ -386,12 +426,23 @@ func (w *copiesWorld) recreate(ctx context.Context) error {
 	return nil
 }
 
-// restartMember makes the first member of the broker's StatefulSet again, on ilm.
+// restartMember makes the first member of the broker's StatefulSet again, on ilm, with a new claim when its claim is
+// gone.
 func (w *copiesWorld) restartMember(ctx context.Context) error {
 	// Only a pod that is confirmed missing is made again: a read cut off by the end of the test says nothing.
 	missing := apierrors.IsNotFound(w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: "ilm-messaging-server-0"}, &corev1.Pod{}))
-	if !w.exists(ctx, &appsv1.StatefulSet{}, "ilm-messaging-server") || !missing {
+	// As the StatefulSet controller, it waits for a claim being deleted to be gone.
+	pvc := &corev1.PersistentVolumeClaim{}
+	deleting := w.exists(ctx, pvc, "persistence-ilm-messaging-server-0") && pvc.DeletionTimestamp != nil
+	if !w.exists(ctx, &appsv1.StatefulSet{}, "ilm-messaging-server") || !missing || deleting {
 		return nil
+	}
+	if broker := w.broker(ctx); broker != nil && !w.exists(ctx, &corev1.PersistentVolumeClaim{}, "persistence-ilm-messaging-server-0") {
+		pvc := brokerClaim("ilm-messaging-server-0", "ilm")
+		if err := controllerutil.SetControllerReference(broker, pvc, w.admin.Scheme()); err != nil {
+			return err
+		}
+		w.create(pvc)
 	}
 	w.create(brokerPod("ilm-messaging-server-0", "ilm", true))
 	return nil
@@ -626,11 +677,16 @@ func TestRemoveCopiesOfOnlyBrokerMember(t *testing.T) {
 	w := newCopiesWorld(t, a, objs...)
 	w.idleQueues = 1
 	ctx := context.Background()
+	old := &corev1.PersistentVolumeClaim{}
+	if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: "persistence-ilm-messaging-server-0"}, old); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := w.copies.RemoveCopies(ctx, "ilm2.example.com"); err != nil {
 		t.Fatalf("remove the copies of ilm2: %v", err)
 	}
-	if !w.gone(&corev1.PersistentVolumeClaim{}, "persistence-ilm-messaging-server-0") {
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: "persistence-ilm-messaging-server-0"}, pvc); err == nil && pvc.UID == old.UID {
 		t.Error("the claim of the only member stays")
 	}
 	pod := &corev1.Pod{}
@@ -809,8 +865,8 @@ func TestShrinkRecreatesBroker(t *testing.T) {
 	}
 	writes, _ := w.snapshot()
 	order := []string{
-		"delete RabbitmqCluster ilm-messaging", "delete Pod ilm-messaging-server-0",
-		"delete PersistentVolumeClaim persistence-ilm-messaging-server-0", "patch Platform ilm",
+		"delete PersistentVolumeClaim persistence-ilm-messaging-server-0", "delete RabbitmqCluster ilm-messaging",
+		"delete Pod ilm-messaging-server-0", "patch Platform ilm",
 		"patch Deployment messaging-topology-operator",
 	}
 	if !inOrder(writes, order) {
@@ -823,6 +879,139 @@ func TestShrinkRecreatesBroker(t *testing.T) {
 	again, _ := w.snapshot()
 	if extra := again[len(writes):]; len(extra) > 0 {
 		t.Errorf("shrinking again wrote %v, want nothing", extra)
+	}
+}
+
+// TestShrinkRecreatesAnEagerlyMadeBroker: a broker the ILM operator makes again as soon as the old one is gone,
+// before the Platform is touched, counts as gone; its members and their claims are dropped, so that it does not keep
+// the old broker's data.
+func TestShrinkRecreatesAnEagerlyMadeBroker(t *testing.T) {
+	w := shrinkWorld(t, "ilm-db-1")
+	ctx := context.Background()
+	sts := &appsv1.StatefulSet{}
+	if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: "ilm-messaging-server"}, sts); err != nil {
+		t.Fatal(err)
+	}
+	if err := controllerutil.SetControllerReference(w.broker(ctx), sts, w.admin.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.admin.Update(ctx, sts); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.eagerBroker = true
+	w.mu.Unlock()
+
+	if err := w.copies.Shrink(ctx, "ilm3.example.com", []string{"ilm.example.com", "ilm2.example.com"}); err != nil {
+		t.Fatalf("shrink: %v", err)
+	}
+	broker := w.broker(ctx)
+	if broker == nil {
+		t.Fatal("the broker was not made again")
+	}
+	if replicas, _, _ := unstructured.NestedInt64(broker.Object, "spec", "replicas"); replicas != 1 {
+		t.Errorf("broker with %d members, want one", replicas)
+	}
+	writes, _ := w.snapshot()
+	order := []string{
+		"patch Platform ilm", "delete PersistentVolumeClaim persistence-ilm-messaging-server-0",
+		"delete RabbitmqCluster ilm-messaging", "delete Pod ilm-messaging-server-0", "patch Platform ilm",
+	}
+	if !inOrder(writes, order) {
+		t.Errorf("writes %v, want %v in order", writes, order)
+	}
+}
+
+// TestShrinkResumesAMarkedRecreate: a shrink resumed after the broker was deleted and made again at its size, before
+// all its old data was dropped, drops the old claims, as the Platform still marks the old broker, keeps the claim the
+// new broker made, and clears the mark.
+func TestShrinkResumesAMarkedRecreate(t *testing.T) {
+	ctx := context.Background()
+	p := platformObject(Sizing(2))
+	p.Annotations = map[string]string{recreatingAnnotation: "old-broker"}
+	objs := append(threeCopies(true), readyKubeNode("ilm2", "10.0.1.12", true), bootedNode("ilm3", "10.0.1.13", true),
+		databaseObject("ilm-db-1", 2, 2), p, brokerObject(1), topologyOperatorObject())
+	w := newCopiesWorld(t, removedNode(v1alpha1.ActionStepCopies), objs...)
+	broker := w.broker(ctx)
+	sts := brokerSet(1)
+	if err := controllerutil.SetControllerReference(broker, sts, w.admin.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	w.create(sts)
+	fresh := &corev1.PersistentVolumeClaim{}
+	if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: "persistence-ilm-messaging-server-0"}, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := controllerutil.SetControllerReference(broker, fresh, w.admin.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.admin.Update(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := w.copies.Shrink(ctx, "ilm3.example.com", []string{"ilm.example.com", "ilm2.example.com"}); err != nil {
+		t.Fatalf("shrink: %v", err)
+	}
+	for _, name := range []string{"persistence-ilm-messaging-server-1", "persistence-ilm-messaging-server-2"} {
+		if w.exists(ctx, &corev1.PersistentVolumeClaim{}, name) {
+			t.Errorf("old claim %s stays", name)
+		}
+	}
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: fresh.Name}, pvc); err != nil || pvc.UID != fresh.UID {
+		t.Errorf("the new broker's claim was dropped: %v", err)
+	}
+	if err := w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: platform.Name}, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, marked := p.Annotations[recreatingAnnotation]; marked {
+		t.Error("the Platform still marks the broker as being made again")
+	}
+	writes, _ := w.snapshot()
+	if slices.Contains(writes, "delete RabbitmqCluster ilm-messaging") {
+		t.Errorf("writes %v, want the broker made again not deleted", writes)
+	}
+}
+
+// TestShrinkDeletesAMarkedBroker: a shrink resumed after the Platform was marked, before the broker was deleted,
+// deletes the broker it marks and makes it again at its new size; so does a shrink that finds a mark left by an earlier
+// removal on a broker that has grown since.
+func TestShrinkDeletesAMarkedBroker(t *testing.T) {
+	for name, stale := range map[string]bool{"marked": false, "stale mark": true} {
+		t.Run(name, func(t *testing.T) {
+			w := shrinkWorld(t, "ilm-db-1")
+			ctx := context.Background()
+			uid := string(w.broker(ctx).GetUID())
+			if stale {
+				uid = "deleted-broker"
+			}
+			mark, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{
+				recreatingAnnotation: uid,
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &otilm.Platform{}
+			p.Namespace, p.Name = platform.Namespace, platform.Name
+			if err := w.admin.Patch(ctx, p, client.RawPatch(types.MergePatchType, mark)); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := w.copies.Shrink(ctx, "ilm3.example.com", []string{"ilm.example.com", "ilm2.example.com"}); err != nil {
+				t.Fatalf("shrink: %v", err)
+			}
+			broker := w.broker(ctx)
+			if broker == nil {
+				t.Fatal("the broker was not made again")
+			}
+			if replicas, _, _ := unstructured.NestedInt64(broker.Object, "spec", "replicas"); replicas != 1 {
+				t.Errorf("broker with %d members, want one", replicas)
+			}
+			writes, _ := w.snapshot()
+			if !slices.Contains(writes, "delete RabbitmqCluster ilm-messaging") {
+				t.Errorf("writes %v, want the broker deleted", writes)
+			}
+		})
 	}
 }
 
@@ -867,7 +1056,7 @@ func TestShrinkDropsTheLeavingInstance(t *testing.T) {
 }
 
 // TestShrinkResumesARecreate: a shrink resumed after the broker was deleted makes it again: the old members hanging in
-// their pre-stop hook are force-deleted and their claims dropped before the Platform is touched.
+// their pre-stop hook are force-deleted after their claims are deleted, before the Platform is touched.
 func TestShrinkResumesARecreate(t *testing.T) {
 	ctx := context.Background()
 	objs := append(threeCopies(true), readyKubeNode("ilm2", "10.0.1.12", true), bootedNode("ilm3", "10.0.1.13", true),
@@ -888,7 +1077,7 @@ func TestShrinkResumesARecreate(t *testing.T) {
 		}
 	}
 	writes, _ := w.snapshot()
-	order := []string{"delete Pod ilm-messaging-server-1", "delete PersistentVolumeClaim persistence-ilm-messaging-server-1", "patch Platform ilm"}
+	order := []string{"delete PersistentVolumeClaim persistence-ilm-messaging-server-1", "delete Pod ilm-messaging-server-1", "patch Platform ilm"}
 	if !inOrder(writes, order) || slices.Contains(writes, "delete RabbitmqCluster ilm-messaging") {
 		t.Errorf("writes %v, want %v in order without deleting the broker again", writes, order)
 	}
@@ -1310,5 +1499,29 @@ func TestBrokerExecIsBounded(t *testing.T) {
 	_, err := c.brokerCtl(context.Background(), "ilm-messaging-server-0", "cluster_status")
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
 		t.Errorf("brokerCtl = %v after %v, want it cut off at the timeout", err, time.Since(start))
+	}
+}
+
+func TestPinnedNode(t *testing.T) {
+	claimed := &corev1.Pod{Spec: corev1.PodSpec{Volumes: []corev1.Volume{
+		{Name: "config"},
+		{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "ilm-db-1"}}},
+	}}}
+	claims := []corev1.PersistentVolumeClaim{
+		{ObjectMeta: metav1.ObjectMeta{Name: "other", Annotations: map[string]string{selectedNodeAnnotation: "ilm2"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "ilm-db-1", Annotations: map[string]string{selectedNodeAnnotation: "ilm"}}},
+	}
+	running := &corev1.Pod{Spec: corev1.PodSpec{NodeName: "ilm3"}}
+	if PinnedNode(claimed, claims) != "ilm" || PinnedNode(running, claims) != "ilm3" || PinnedNode(claimed, nil) != "" {
+		t.Error("PinnedNode does not tell the node of a running pod or of an unscheduled pod's volume claim")
+	}
+}
+
+func TestPinnedPod(t *testing.T) {
+	member := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: brokerServer + "-0", Labels: map[string]string{brokerLabel: brokerCluster}}}
+	instance := dbPod("ilm-db-1", "ilm", "replica")
+	other := readyPod(platform.Namespace, "core", "ilm", map[string]string{brokerLabel: "core"})
+	if !PinnedPod(member) || !PinnedPod(instance) || PinnedPod(other) {
+		t.Error("PinnedPod does not tell the database instances and messaging members from other pods")
 	}
 }

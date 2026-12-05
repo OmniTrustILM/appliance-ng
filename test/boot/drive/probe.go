@@ -46,6 +46,10 @@ const (
 // The hard-loss bar: ILM back within 60 s, the console within 30 s.
 var probeBars = map[string]int64{probeILM: 60, probeWrite: 60, probeConsole: 30}
 
+// nodeBars is the planned-work bar of a rolling update: ILM and writes failing at most 30 s in all within each node's
+// window, and the console never failing longer than 30 s in a row, as at a leader change.
+var nodeBars = map[string]int64{probeILM: 30, probeWrite: 30, probeConsole: 30}
+
 // plannedBars is the planned-work bar, before the baseline: no run of failed ILM requests longer than 10 s. The
 // console's is not judged.
 var plannedBars = map[string]int64{probeILM: 10, probeWrite: 10}
@@ -214,7 +218,142 @@ func probeReport(ctx context.Context, o options) error {
 	}); err != nil {
 		return err
 	}
-	return probeVerdict(outages(samples, o.event, o.baselineFrom), lostWrites(samples, listed))
+	err = probeVerdict(outages(samples, o.event, o.baselineFrom), lostWrites(samples, listed))
+	if o.nodesLog == "" {
+		return err
+	}
+	nf, werr := os.Open(o.nodesLog)
+	if werr != nil {
+		return errors.Join(err, werr)
+	}
+	defer func() { _ = nf.Close() }()
+	windows, end, werr := nodeWindows(nf)
+	if werr == nil {
+		werr = windowVerdict(samples, windows, end)
+	}
+	return errors.Join(err, werr)
+}
+
+// window is the part of a rolling update a node is judged by, in Unix seconds: from the second after the previous
+// node's done, or the update's start for the first node, to the node's done.
+type window struct {
+	node     string
+	from, to int64
+}
+
+// nodeWindows reads the update's start and the node steps drive update printed into contiguous windows, one for each
+// node in the order the nodes were done, and the second the update was seen done at, the last node's done without
+// it. A node that never reached done fails.
+func nodeWindows(r io.Reader) ([]window, int64, error) {
+	l := stepLog{start: -1, end: -1}
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		l.add(sc.Text())
+	}
+	if err := sc.Err(); err != nil {
+		return nil, 0, err
+	}
+	switch {
+	case l.start < 0:
+		return nil, 0, errors.New("the nodes log holds no update start")
+	case len(l.started) == 0:
+		return nil, 0, errors.New("the nodes log holds no node step")
+	}
+	for _, node := range l.started {
+		if !slices.ContainsFunc(l.windows, func(w window) bool { return w.node == node }) {
+			return nil, 0, fmt.Errorf("node %s never reached done", node)
+		}
+	}
+	windows := l.windows
+	for i := range windows {
+		windows[i].from = l.start
+		if i > 0 {
+			windows[i].from = windows[i-1].to + 1
+		}
+	}
+	return windows, max(l.end, windows[len(windows)-1].to), nil
+}
+
+// stepLog is what drive update printed of a system update: its start and end, the nodes in the order they started,
+// and the windows of the nodes done, in the order they were, each up to its done.
+type stepLog struct {
+	start, end int64
+	started    []string
+	windows    []window
+}
+
+// add reads one line of drive update's output.
+func (l *stepLog) add(line string) {
+	var node, step string
+	var at int64
+	if n, _ := fmt.Sscanf(line, updateStartFormat, &at); n == 1 {
+		l.start = at
+		return
+	}
+	if n, _ := fmt.Sscanf(line, updateEndFormat, &at); n == 1 {
+		l.end = at
+		return
+	}
+	if n, _ := fmt.Sscanf(line, nodeStepFormat, &node, &step, &at); n != 3 {
+		return
+	}
+	if !slices.Contains(l.started, node) {
+		l.started = append(l.started, node)
+	}
+	if step == stepDone && !slices.ContainsFunc(l.windows, func(w window) bool { return w.node == node }) {
+		l.windows = append(l.windows, window{node: node, to: at})
+	}
+}
+
+// windowVerdict prints, for each node's window, every target's failing seconds and longest failing run, and fails for
+// ILM or a write failing longer in all than its bar in nodeBars; it fails too for the console failing longer in a row
+// than its bar anywhere from the first window's start to end, the end of the update past the nodes' windows.
+func windowVerdict(samples []sample, windows []window, end int64) error {
+	var over []string
+	for _, w := range windows {
+		for _, target := range []string{probeILM, probeWrite, probeConsole} {
+			failing, longest := windowFailures(samples, target, w)
+			fmt.Printf("drive: probe %s: node %s, %ds, failing %ds, longest failing run %ds\n", target, w.node,
+				w.to-w.from, failing, longest)
+			if target != probeConsole && failing > nodeBars[target] {
+				over = append(over, fmt.Sprintf("%s failed %ds while node %s was updated (bar %ds)",
+					target, failing, w.node, nodeBars[target]))
+			}
+		}
+	}
+	update := window{node: "update", from: windows[0].from, to: end}
+	_, longest := windowFailures(samples, probeConsole, update)
+	fmt.Printf("drive: probe %s: whole update, %ds, longest failing run %ds (bar %ds)\n", probeConsole,
+		update.to-update.from, longest, nodeBars[probeConsole])
+	if longest > nodeBars[probeConsole] {
+		over = append(over, fmt.Sprintf("%s failed %ds in a row during the update (bar %ds)", probeConsole, longest,
+			nodeBars[probeConsole]))
+	}
+	if len(over) > 0 {
+		return errors.New(strings.Join(over, "; "))
+	}
+	return nil
+}
+
+// windowFailures is the count of failing seconds of target in w and its longest run of failing seconds in a row: a
+// run lasts from its first failing sample until the next answered one, whatever seconds no sample was taken at.
+func windowFailures(samples []sample, target string, w window) (failing, longest int64) {
+	runStart := int64(-1)
+	for _, s := range samples {
+		if s.target != target || s.at < w.from || s.at > w.to {
+			continue
+		}
+		if s.ok() {
+			runStart = -1
+			continue
+		}
+		failing++
+		if runStart < 0 {
+			runStart = s.at
+		}
+		longest = max(longest, s.at-runStart+1)
+	}
+	return failing, longest
 }
 
 // sample is one probe request: when it was sent, its target, its status (0 without an answer) and, for a write, the

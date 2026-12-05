@@ -232,3 +232,157 @@ func TestProbeJudgesThePlannedWork(t *testing.T) {
 		}
 	}
 }
+
+// nodesLog is drive update's output for a rolling update started at 980: ilm2 is first seen at 1000 and done at
+// 1040, ilm is first seen at 1050 and done at 1100.
+const nodesLog = `drive: install the system bundle
+drive: system update started at 980
+drive: system from 0.0.0-test to 0.1.0 at step talos
+drive: node ilm2 at step drain at 1000
+drive: node ilm2 at step gate at 1010
+drive: node ilm2 at step done at 1040
+drive: waiting for the manager
+drive: node ilm at step drain at 1050
+drive: node ilm at step done at 1100
+`
+
+func TestNodeWindows(t *testing.T) {
+	got, end, err := nodeWindows(strings.NewReader(nodesLog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []window{{"ilm2", 980, 1040}, {"ilm", 1041, 1100}}
+	if !slices.Equal(got, want) || end != 1100 {
+		t.Errorf("windows = %v, end %d, want the contiguous %v to the last node's done", got, end, want)
+	}
+	if _, end, err := nodeWindows(strings.NewReader(nodesLog + "drive: system update done at 1180\n")); err != nil || end != 1180 {
+		t.Errorf("end %d, %v, want the update's done at 1180", end, err)
+	}
+	for log, reason := range map[string]string{
+		"drive: system update started at 1\ndrive: node ilm at step drain at 5\n": "never reached done",
+		"drive: system update started at 1\ndrive: system at step talos\n":        "no node step",
+		"drive: node ilm at step done at 5\n":                                     "no update start",
+	} {
+		if _, _, err := nodeWindows(strings.NewReader(log)); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("nodeWindows(%q) = %v, want an error naming %q", log, err, reason)
+		}
+	}
+}
+
+func TestWindowVerdict(t *testing.T) {
+	samples, err := parseProbeLog(strings.NewReader(probeLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows, end, err := nodeWindows(strings.NewReader(nodesLog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verdict error
+	out := captureStdout(t, func() { verdict = windowVerdict(samples, windows, end) })
+	for _, want := range []string{
+		"probe ilm: node ilm2, 60s, failing 41s, longest failing run 41s",
+		"probe ilm: node ilm, 59s, failing 22s, longest failing run 21s",
+		"probe console: whole update, 120s, longest failing run 22s (bar 30s)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("windowVerdict printed no %q:\n%s", want, out)
+		}
+	}
+	if verdict == nil {
+		t.Fatal("windows with 41 s of ILM failures passed")
+	}
+	for _, want := range []string{"ilm failed 41s while node ilm2", "write failed 41s while node ilm2"} {
+		if !strings.Contains(verdict.Error(), want) {
+			t.Errorf("verdict %q does not name %q", verdict, want)
+		}
+	}
+	for _, unwanted := range []string{"console", "while node ilm "} {
+		if strings.Contains(verdict.Error(), unwanted) {
+			t.Errorf("verdict %q names %q, which is within its bar", verdict, unwanted)
+		}
+	}
+}
+
+// TestWindowVerdictJudgesBetweenNodes fails ILM failures between one node's done and the next node's first step,
+// which the next node's window covers.
+func TestWindowVerdictJudgesBetweenNodes(t *testing.T) {
+	samples, err := parseProbeLog(strings.NewReader(probeLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := "drive: system update started at 990\ndrive: node ilm2 at step done at 995\n" +
+		"drive: node ilm at step drain at 1070\ndrive: node ilm at step done at 1100\n"
+	windows, end, err := nodeWindows(strings.NewReader(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verdict error
+	_ = captureStdout(t, func() { verdict = windowVerdict(samples, windows, end) })
+	if verdict == nil || !strings.Contains(verdict.Error(), "ilm failed 63s while node ilm ") {
+		t.Errorf("verdict = %v, want ILM's 63 s before and in ilm's steps judged against ilm", verdict)
+	}
+}
+
+// TestWindowVerdictJudgesTheConsoleOverTheUpdate fails a console gap of 35 s across two nodes' windows, though each
+// window holds less than 30 s of it.
+func TestWindowVerdictJudgesTheConsoleOverTheUpdate(t *testing.T) {
+	var b strings.Builder
+	for at := 1000; at <= 1100; at++ {
+		console := 200
+		if at >= 1041 && at <= 1075 {
+			console = 0
+		}
+		fmt.Fprintf(&b, "%d console %d\n%d ilm 200\n%d write 201 probe-%d\n", at, console, at, at, at)
+	}
+	samples, err := parseProbeLog(strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows := []window{{"ilm2", 1000, 1060}, {"ilm", 1061, 1100}}
+	var verdict error
+	out := captureStdout(t, func() { verdict = windowVerdict(samples, windows, 1100) })
+	if !strings.Contains(out, "probe console: node ilm2, 60s, failing 20s, longest failing run 20s") {
+		t.Errorf("windowVerdict printed no console part of ilm2's window:\n%s", out)
+	}
+	if verdict == nil || verdict.Error() != "console failed 35s in a row during the update (bar 30s)" {
+		t.Errorf("verdict = %v, want the console's 35 s gap over the update", verdict)
+	}
+}
+
+// TestWindowVerdictJudgesTheConsoleToTheUpdatesEnd fails a console gap of 35 s after the last node's done, while the
+// update moves Kubernetes and the add-ons.
+func TestWindowVerdictJudgesTheConsoleToTheUpdatesEnd(t *testing.T) {
+	var b strings.Builder
+	for at := 1000; at <= 1150; at++ {
+		console := 200
+		if at >= 1110 && at <= 1144 {
+			console = 0
+		}
+		fmt.Fprintf(&b, "%d console %d\n%d ilm 200\n%d write 201 probe-%d\n", at, console, at, at, at)
+	}
+	samples, err := parseProbeLog(strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows := []window{{"ilm2", 1000, 1060}, {"ilm", 1061, 1100}}
+	var verdict error
+	_ = captureStdout(t, func() { verdict = windowVerdict(samples, windows, 1150) })
+	if verdict == nil || verdict.Error() != "console failed 35s in a row during the update (bar 30s)" {
+		t.Errorf("verdict = %v, want the console's 35 s gap before the update's end", verdict)
+	}
+}
+
+// TestWindowFailuresAcrossMissingSamples keeps a run of failures going over seconds without a sample, as when the
+// probe's ticker drifts, until an answered request.
+func TestWindowFailuresAcrossMissingSamples(t *testing.T) {
+	samples, err := parseProbeLog(strings.NewReader("1000 console 0\n1002 console 0\n1002 console 0\n1005 console 0\n" +
+		"1006 console 200\n1007 console 0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failing, longest := windowFailures(samples, probeConsole, window{node: "ilm", from: 1000, to: 1010})
+	if failing != 5 || longest != 6 {
+		t.Errorf("failing %d, longest %d, want 5 failing samples in a run of 6 s", failing, longest)
+	}
+}

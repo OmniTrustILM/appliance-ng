@@ -62,6 +62,12 @@
 # administrator's password and TOTP seed, the ILM administrator's credential and the SFTP and S3 secrets in
 # out/boot/<arch>-<media>-cluster/vm1/ for driving it by hand; stop the VMs and the segment with vm.sh and delete these
 # files when done.
+# With CLUSTER=1 SYSTEM_UPDATE=1 every VM boots the FROM qcow2 and the run stops once the cluster is sized: drive
+# updates it to SYSTEM_BUNDLE_FILE node by node through the shared address and checks every node's versions, the
+# marker must be readable, and drive probe report also judges each node's window and the console against nodeBars in
+# test/boot/drive/probe.go. A failed update keeps the cluster's state in diag/. A VM frozen in a reboot under HVF (a CPU
+# not brought up, the boot unfinished, serial quiet THAW_SECONDS, default 90, apid silent) is power-cycled and its log
+# kept as serial-frozen-<k>.log. Prints "PASS <seconds> sized <seconds> system updated <seconds> power-cycled <count>".
 # Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
 # <seconds> updated <seconds> rolled back <seconds>", with SYSTEM_UPDATE=1 "PASS <seconds> system updated <seconds>
 # rebooted <seconds>") or "FAIL <reason>"; exits 0 or 1. The VMs are always stopped.
@@ -134,6 +140,8 @@ LOSS_SECONDS="${LOSS_SECONDS:-150}"
 CLUSTER_KEEP="${CLUSTER_KEEP:-0}"
 # The host memory, in GiB, the cluster test needs to run VM 4 beside the other three.
 FOURTH_VM_GIB="${FOURTH_VM_GIB:-64}"
+# Seconds a reboot's serial log stays quiet after a CPU failed to come up before the VM counts as frozen.
+THAW_SECONDS="${THAW_SECONDS:-90}"
 if [[ "$CLUSTER" == 1 ]]; then HOST_ALIAS=$SEGMENT_NET.2; fi
 # Seconds of probing before the loss.
 BASELINE_SECONDS=30
@@ -142,15 +150,16 @@ usage() { sed -n '4p' "$0" >&2; exit 2; }
 [[ $# -eq 2 ]] || usage
 media="$1" arch="$2"
 case "$media" in iso) mode=iso ;; qcow2) mode=disk ;; *) usage ;; esac
-# With CLUSTER=1 VM 1 boots the medium, VM 2 the qcow2 and VM 3 the ISO with a blank disk; a replacement and VM 4 boot
-# the qcow2.
+# With CLUSTER=1 VM 1 boots the medium, VM 2 the qcow2 and VM 3 the ISO with a blank disk, with SYSTEM_UPDATE=1 the
+# qcow2 too; a replacement and VM 4 boot the qcow2.
 vm_modes=("" "$mode" disk iso disk)
+if [[ "$SYSTEM_UPDATE" == 1 ]]; then vm_modes[3]=disk; fi
 bundle_file="${BUNDLE_FILE:-$REPO/out/$arch/platform-test.tar}"
 bundle_image=""
 platform_bundle="${PLATFORM_BUNDLE_FILE:-$REPO/out/$arch/platform-update.tar}"
 updated="" rolled_back=""
 system_bundle="${SYSTEM_BUNDLE_FILE:-$REPO/out/$arch/system-update.tar}"
-system_updated="" rebooted=""
+system_updated="" rebooted="" power_cycled=""
 
 export CPUS=4 MEM=12G DISK=50G
 first_dir="$REPO/out/boot/$arch-$media"
@@ -161,7 +170,7 @@ segment_dir="$cluster_dir/segment"
 probe_dir="$cluster_dir/probe"
 # A failed remove of the leader's node keeps the cluster's state here.
 diag_dir="$cluster_dir/diag"
-node_codes=() probe_pid="" unfreeze_pid=""
+node_codes=() probe_pid="" unfreeze_pid="" thaw_pids=()
 address_set="" added="" sized="" caught_up="" probe_verdict=""
 replaced="" rejoined="" voting_rebooted="" worker="" restored_in_place="" shrunk=""
 # first_node is the host name of the cluster's first node, which a backup names; a replaced node goes last.
@@ -641,10 +650,12 @@ cluster_test() {
   done
   [[ -s "$probe_dir/probe.log" ]] || fail "drive probe logs nothing"
   start=$SECONDS
-  unfreeze 3 &
-  unfreeze_pid=$!
+  if [[ "${vm_modes[3]}" == iso ]]; then
+    unfreeze 3 &
+    unfreeze_pid=$!
+  fi
   drive_cluster add "$CONSOLE_URL" "${add[@]}"
-  kill "$unfreeze_pid" 2>/dev/null || true
+  if [[ -n "$unfreeze_pid" ]]; then kill "$unfreeze_pid" 2>/dev/null || true; fi
   unfreeze_pid=""
   added=$((SECONDS - start))
   log "VM 2 and VM 3 added in ${added}s"
@@ -653,6 +664,10 @@ cluster_test() {
   sized=$((SECONDS - start))
   log "cluster sized for three voting nodes in ${sized}s"
   if [[ "$CLUSTER_KEEP" == 1 ]]; then keep_cluster; fi
+  if [[ "$SYSTEM_UPDATE" == 1 ]]; then
+    rolling_update_test
+    return
+  fi
   drive_cluster primary "$CONSOLE_URL" --out "$holder_file" "${kit_args[@]}"
   mark=$(date +%s)
   for n in 1 2 3; do
@@ -679,6 +694,87 @@ cluster_test() {
   worker_test
   cluster_restore_test
   shrink_test
+}
+
+# answers <host:port>: true when a TLS server at the address presents its certificate within 10 s. Through a QEMU
+# forward the connection itself succeeds even when the guest is gone.
+answers() {
+  timeout 10 openssl s_client -connect "$1" </dev/null 2>/dev/null | openssl x509 -noout 2>/dev/null
+}
+
+# frozen <n>: true when the last boot in VM n's serial log failed to bring up a CPU and has not finished its boot
+# sequence, the log has been quiet for THAW_SECONDS, and the node's apid does not answer.
+frozen() {
+  local n="$1" serial="$cluster_dir/vm$1/serial.log" line quiet
+  line="$(grep -an 'psci: failed to boot CPU' "$serial" | tail -n 1 | cut -d: -f1)"
+  [[ -n "$line" ]] || return 1
+  if tail -n "+$line" "$serial" | grep -qa '\[talos\] boot sequence: done'; then return 1; fi
+  quiet=$(($(date +%s) - $(stat -c %Y "$serial" 2>/dev/null || stat -f %m "$serial")))
+  [[ "$quiet" -ge "$THAW_SECONDS" ]] || return 1
+  ! answers "127.0.0.1:$((15000 + PORT_OFFSET + 10 * n))"
+}
+
+# thaw <n>: power-cycles VM n each time a reboot of it froze, until it is killed, keeping the serial log of the frozen
+# boot as serial-frozen-<k>.log.
+thaw() {
+  local n="$1" vm_dir="$cluster_dir/vm$1" k=0
+  while sleep 10; do
+    frozen "$n" || continue
+    k=$((k + 1))
+    log "VM $n froze in a reboot (a CPU not up, serial quiet ${THAW_SECONDS}s, apid silent); power-cycling it ($k)"
+    kill -KILL "$(cat "$vm_dir/qemu.pid")" 2>/dev/null || true
+    sleep 2
+    mv "$vm_dir/serial.log" "$vm_dir/serial-frozen-$k.log"
+    SEGMENT=$n "$VM" start "${vm_modes[n]}" "$arch" "$vm_dir" >&2 || log "VM $n did not start again"
+  done
+}
+
+# rolling_update_test installs the system bundle of the branch on the three voting nodes through the shared address
+# while thaw watches every VM, checks the marker through the address and judges the probe against the planned-work bar
+# after a baseline.
+rolling_update_test() {
+  local n start since mark event
+  for n in 1 2 3; do
+    thaw "$n" &
+    thaw_pids+=($!)
+  done
+  start=$SECONDS
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "$drive" update --url "$SHARED_CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file" \
+    --host-name "$host" --kind system --file "$system_bundle" --talos-version "$talos_version" \
+    --kubernetes-version "$kubernetes_version" | tee "$probe_dir/update.log" >&2 || {
+    collect_frozen_logs
+    capture_cluster "$KUBE_API" "$since"
+    fail "drive update --kind system failed"
+  }
+  system_updated=$((SECONDS - start))
+  collect_frozen_logs
+  log "cluster updated in ${system_updated}s; ${power_cycled} frozen reboot(s) power-cycled"
+  shared_marker
+  mark=$(date +%s)
+  sleep "$BASELINE_SECONDS"
+  event=$(date +%s)
+  probe stop >&2 || fail "drive probe did not stop"
+  probe_pid=""
+  probe report --event "$event" --baseline-from "$mark" --nodes-log "$probe_dir/update.log" >&2 ||
+    probe_verdict="drive probe report: outside the bars"
+}
+
+# collect_frozen_logs stops the thaw watchers and adds the serial logs of the frozen reboots they power-cycled to the
+# logs scanned for secrets, counting them in power_cycled.
+collect_frozen_logs() {
+  local n f
+  if [[ ${#thaw_pids[@]} -gt 0 ]]; then kill "${thaw_pids[@]}" 2>/dev/null || true; fi
+  thaw_pids=()
+  power_cycled=0
+  for n in 1 2 3; do
+    for f in "$cluster_dir/vm$n"/serial-frozen-*.log; do
+      if [[ -f "$f" ]]; then
+        serials+=("$f")
+        power_cycled=$((power_cycled + 1))
+      fi
+    done
+  done
 }
 
 # replace_test <n> powers VM n off again, replaces it with a fresh VM under the same host name and address and waits
@@ -872,8 +968,8 @@ stop_cluster() {
   "$VM" segment stop "$segment_dir"
 }
 
-if [[ "$CLUSTER" == 1 && "$E2E$RESTORE$BUNDLE$PLATFORM_UPDATE$SYSTEM_UPDATE" != 00000 ]]; then
-  fail "CLUSTER=1 runs apart from E2E=1, RESTORE=1, BUNDLE=1, PLATFORM_UPDATE=1 and SYSTEM_UPDATE=1"
+if [[ "$CLUSTER" == 1 && "$E2E$RESTORE$BUNDLE$PLATFORM_UPDATE" != 0000 ]]; then
+  fail "CLUSTER=1 runs apart from E2E=1, RESTORE=1, BUNDLE=1 and PLATFORM_UPDATE=1"
 fi
 if [[ "$PLATFORM_UPDATE" == 1 && "$RESTORE" == 1 ]]; then fail "PLATFORM_UPDATE=1 and RESTORE=1 run apart"; fi
 if [[ "$SYSTEM_UPDATE" == 1 ]]; then
@@ -925,6 +1021,7 @@ trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret
     "$p12_password_file" "$restored_kit_file" "$client_secret_file"
   if [[ -n "$targets_pid" ]]; then kill "$targets_pid" 2>/dev/null || true; fi
   if [[ -n "$unfreeze_pid" ]]; then kill "$unfreeze_pid" 2>/dev/null || true; fi
+  if [[ ${#thaw_pids[@]} -gt 0 ]]; then kill "${thaw_pids[@]}" 2>/dev/null || true; fi
   "$VM" stop "$first_dir"
   if [[ "$RESTORE" == 1 ]]; then "$VM" stop "$restore_dir"; fi
   if [[ "$CLUSTER" == 1 ]]; then
@@ -953,7 +1050,7 @@ if [[ "$RESTORE" == 1 ]]; then
   drive_marker --create
   drive_cbom --create
 fi
-if [[ "$SYSTEM_UPDATE" == 1 ]]; then drive_marker --create; fi
+if [[ "$SYSTEM_UPDATE" == 1 && "$CLUSTER" != 1 ]]; then drive_marker --create; fi
 if [[ "$PLATFORM_UPDATE" == 1 ]]; then drive_marker --create --direct; fi
 if [[ "$CLUSTER" == 1 ]]; then
   drive_marker --create
@@ -965,7 +1062,7 @@ drive_wizard access
 if [[ "$CLUSTER" == 1 ]]; then cluster_test; fi
 if [[ "$BUNDLE" == 1 ]]; then drive_wizard bundle-load; fi
 if [[ "$PLATFORM_UPDATE" == 1 ]]; then platform_update_test; fi
-if [[ "$SYSTEM_UPDATE" == 1 ]]; then system_update_test; fi
+if [[ "$SYSTEM_UPDATE" == 1 && "$CLUSTER" != 1 ]]; then system_update_test; fi
 first_ready=$ready
 if [[ "$RESTORE" == 1 ]]; then restore_test; fi
 
@@ -978,6 +1075,8 @@ if [[ "$RESTORE" == 1 ]]; then
   echo "PASS $first_ready restored $restored"
 elif [[ "$PLATFORM_UPDATE" == 1 ]]; then
   echo "PASS $first_ready updated $updated rolled back $rolled_back"
+elif [[ "$SYSTEM_UPDATE" == 1 && "$CLUSTER" == 1 ]]; then
+  echo "PASS $first_ready sized $sized system updated $system_updated power-cycled $power_cycled"
 elif [[ "$SYSTEM_UPDATE" == 1 ]]; then
   echo "PASS $first_ready system updated $system_updated rebooted $rebooted"
 elif [[ "$CLUSTER" == 1 ]]; then

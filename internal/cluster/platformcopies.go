@@ -13,9 +13,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
@@ -43,6 +45,9 @@ const (
 	brokerAnnotation = "appliance.otilm.com/broker"
 	// recreateAnnotation, on the Platform, is when the broker was deleted for the ILM operator to make it again.
 	recreateAnnotation = "appliance.otilm.com/messaging-recreated"
+	// recreatingAnnotation, on the Platform, holds the UID of the broker deleted to be made again until its data is
+	// dropped.
+	recreatingAnnotation = "appliance.otilm.com/messaging-recreating"
 	// selectedNodeAnnotation is the node the scheduler bound a volume claim to.
 	selectedNodeAnnotation = "volume.kubernetes.io/selected-node"
 )
@@ -204,6 +209,30 @@ func (c *Copies) platformData(ctx context.Context) ([]corev1.Pod, []corev1.Persi
 		return nil, nil, fmt.Errorf("list the platform's volume claims: %w", err)
 	}
 	return pods.Items, claims.Items, nil
+}
+
+// PinnedPod reports whether p is a database instance or a messaging member, which stay with their node's volume.
+func PinnedPod(p *corev1.Pod) bool {
+	return isDatabasePod(p) || isBrokerPod(p)
+}
+
+// PinnedNode is the Kubernetes node the pinned pod p belongs to: the node it runs on, else, while it is not scheduled,
+// the node the scheduler bound one of its volume claims, among claims, to; empty when neither is known.
+func PinnedNode(p *corev1.Pod, claims []corev1.PersistentVolumeClaim) string {
+	if p.Spec.NodeName != "" {
+		return p.Spec.NodeName
+	}
+	for _, v := range p.Spec.Volumes {
+		if v.PersistentVolumeClaim == nil {
+			continue
+		}
+		for i := range claims {
+			if claims[i].Name == v.PersistentVolumeClaim.ClaimName && claims[i].Annotations[selectedNodeAnnotation] != "" {
+				return claims[i].Annotations[selectedNodeAnnotation]
+			}
+		}
+	}
+	return ""
 }
 
 func isDatabasePod(p *corev1.Pod) bool {
@@ -383,7 +412,8 @@ func (c *Copies) deleteClaims(ctx context.Context, claims []corev1.PersistentVol
 		if claims[i].DeletionTimestamp != nil {
 			continue
 		}
-		if err := c.deps.Client.Delete(ctx, &claims[i]); client.IgnoreNotFound(err) != nil {
+		err := c.deps.Client.Delete(ctx, &claims[i], client.Preconditions{UID: ptr.To(claims[i].UID)})
+		if client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
 			return fmt.Errorf("delete volume claim %s: %w", claims[i].Name, err)
 		}
 		c.deps.Log.Info("volume claim deleted", "claim", claims[i].Name)
@@ -626,52 +656,98 @@ func (c *Copies) primaryOn(ctx context.Context, names []string) error {
 	return switchPrimary(ctx, c.deps.Client, target, c.deps.Now(), c.deps.Poll, c.deps.Timeout)
 }
 
-// recreateBroker deletes a broker that has more members than replicas, with its StatefulSet, force-deletes its
-// members, deletes their claims, so that the new broker does not start on the old one's data, and touches the
-// Platform for the ILM operator to make it again, which it does only once the Platform changes. A broker deleted
-// already is made again the same way; one at its size is left, without old members that hang in their pre-stop hook.
+// recreateBroker deletes the claims of a broker that has more members than replicas, then the broker, with its
+// StatefulSet, force-deletes its members, so that the new broker does not start on the old one's data, and touches the
+// Platform for the ILM operator to make it again. A broker deleted already is made again the same way; one at its size
+// is left, without old members that hang in their pre-stop hook. The ILM operator may make the broker again as soon as
+// the old one is gone, before the Platform is touched: the Platform is marked with the old broker's UID before the
+// deletion, and while it is, the old data is dropped whatever the new broker's size.
 func (c *Copies) recreateBroker(ctx context.Context, replicas int32) error {
 	broker, err := c.broker(ctx)
 	if err != nil {
 		return err
 	}
-	if broker != nil && broker.GetDeletionTimestamp() == nil {
-		members, found, err := c.brokerMembers(ctx)
-		if err != nil {
+	mark, err := c.recreating(ctx)
+	if err != nil {
+		return err
+	}
+	switch {
+	case broker != nil && broker.GetDeletionTimestamp() == nil:
+		if mark, err = c.deleteBroker(ctx, broker, mark, replicas); err != nil || mark == "" {
 			return err
 		}
-		if !found || members <= replicas {
-			return c.forceDeleteMembers(ctx, false)
-		}
-		if err := c.deps.Client.Delete(ctx, broker); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("delete the broker: %w", err)
-		}
-		c.deps.Log.Info("broker deleted to be made again", "replicas", replicas)
+	case mark == "" && broker != nil:
+		mark = string(broker.GetUID())
 	}
 	if err := c.wait(ctx, "the broker and its StatefulSet to be gone", c.brokerGone); err != nil {
 		return err
 	}
-	if err := c.forceDeleteMembers(ctx, true); err != nil {
-		return err
-	}
-	if err := c.dropBrokerClaims(ctx); err != nil {
+	if err := c.dropBrokerClaims(ctx, mark); err != nil {
 		return err
 	}
 	return c.touchPlatform(ctx)
 }
 
-// brokerGone returns why the broker or its StatefulSet is not gone yet, "" once both are.
+// deleteBroker deletes the live broker when it has more members than replicas or the Platform marks it, mark, and
+// returns the UID of the broker whose data is to be dropped: the one deleted, the one marked when broker was made
+// again at its size, "" when there is none. Its claims are deleted first: being deleted, they are not mounted by a
+// broker made again before the old members are gone.
+func (c *Copies) deleteBroker(ctx context.Context, broker *unstructured.Unstructured, mark string, replicas int32) (string, error) {
+	uid := string(broker.GetUID())
+	if mark != uid {
+		members, found, err := c.brokerMembers(ctx)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case (!found || members <= replicas) && mark != "":
+			return mark, nil
+		case !found || members <= replicas:
+			return "", c.forceDeleteMembers(ctx, false)
+		}
+		if err := c.patchPlatform(ctx, map[string]any{recreatingAnnotation: uid}); err != nil {
+			return "", fmt.Errorf("mark the broker as being made again: %w", err)
+		}
+	}
+	_, old, err := c.oldBrokerClaims(ctx, uid)
+	if err != nil {
+		return "", err
+	}
+	if err := c.deleteClaims(ctx, old); err != nil {
+		return "", err
+	}
+	if err := c.deps.Client.Delete(ctx, broker, client.Preconditions{UID: ptr.To(broker.GetUID())}); client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
+		return "", fmt.Errorf("delete the broker: %w", err)
+	}
+	c.deps.Log.Info("broker deleted to be made again", "replicas", replicas)
+	return uid, nil
+}
+
+// recreating returns the UID of the broker the Platform marks as being made again, "" when it marks none.
+func (c *Copies) recreating(ctx context.Context) (string, error) {
+	p := &otilm.Platform{}
+	if err := c.deps.Client.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: platform.Name}, p); err != nil {
+		return "", fmt.Errorf("read the Platform: %w", err)
+	}
+	return p.Annotations[recreatingAnnotation], nil
+}
+
+// brokerGone returns why the deleted broker or its StatefulSet is not gone yet, "" once both are. A broker that is not
+// being deleted and the StatefulSet it controls are the ones made again.
 func (c *Copies) brokerGone(ctx context.Context) string {
 	broker, err := c.broker(ctx)
 	switch {
 	case err != nil:
 		return err.Error()
-	case broker != nil:
+	case broker != nil && broker.GetDeletionTimestamp() != nil:
 		return "the broker is being deleted"
 	}
-	err = c.deps.Client.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: brokerServer}, &appsv1.StatefulSet{})
-	if !apierrors.IsNotFound(err) {
-		return fmt.Sprintf("the broker's StatefulSet is not gone: %v", err)
+	set, err := c.brokerSet(ctx)
+	switch {
+	case err != nil:
+		return err.Error()
+	case set != nil && (set.DeletionTimestamp != nil || broker == nil || !metav1.IsControlledBy(set, broker)):
+		return "the broker's StatefulSet is not gone"
 	}
 	return ""
 }
@@ -691,48 +767,89 @@ func (c *Copies) forceDeleteMembers(ctx context.Context, all bool) error {
 	return c.forceDelete(ctx, pods, members)
 }
 
-// dropBrokerClaims deletes the volume claims of the broker's members and waits until they are gone.
-func (c *Copies) dropBrokerClaims(ctx context.Context) error {
-	claims := func(ctx context.Context) ([]corev1.PersistentVolumeClaim, error) {
-		_, all, err := c.platformData(ctx)
-		return slices.DeleteFunc(all, func(pvc corev1.PersistentVolumeClaim) bool {
-			return !strings.HasPrefix(pvc.Name, brokerClaimPrefix)
-		}), err
-	}
-	old, err := claims(ctx)
+// dropBrokerClaims deletes the old broker's volume claims, force-deletes the members that hold them and waits until
+// those claims are gone. The claims go first: a StatefulSet does not make a member again on a claim being deleted. A
+// member made before the deletion was seen still holds its claim, and is force-deleted again.
+func (c *Copies) dropBrokerClaims(ctx context.Context, mark string) error {
+	pods, old, err := c.oldBrokerClaims(ctx, mark)
 	if err != nil {
 		return err
 	}
 	if err := c.deleteClaims(ctx, old); err != nil {
 		return err
 	}
+	for i := range old {
+		if err := c.forceDeleteHolders(ctx, pods, old[i].Name); err != nil {
+			return err
+		}
+	}
 	return c.wait(ctx, "the old broker's volume claims to be gone", func(ctx context.Context) string {
-		left, err := claims(ctx)
-		switch {
-		case err != nil:
+		pods, now, err := c.platformData(ctx)
+		if err != nil {
 			return err.Error()
-		case len(left) > 0:
-			return fmt.Sprintf("volume claim %s is not gone", left[0].Name)
+		}
+		for i := range now {
+			if !slices.ContainsFunc(old, func(pvc corev1.PersistentVolumeClaim) bool { return pvc.UID == now[i].UID }) {
+				continue
+			}
+			if err := c.forceDeleteHolders(ctx, pods, now[i].Name); err != nil {
+				return err.Error()
+			}
+			return fmt.Sprintf("volume claim %s is not gone", now[i].Name)
 		}
 		return ""
 	})
 }
 
-// touchPlatform changes the Platform, so that the ILM operator reconciles it and makes the broker again.
+// oldBrokerClaims returns the platform's pods and the volume claims of broker members that belong to the broker
+// deleted, the one whose UID is mark: those it controls and those no broker controls.
+func (c *Copies) oldBrokerClaims(ctx context.Context, mark string) ([]corev1.Pod, []corev1.PersistentVolumeClaim, error) {
+	pods, all, err := c.platformData(ctx)
+	return pods, slices.DeleteFunc(all, func(pvc corev1.PersistentVolumeClaim) bool {
+		owner := metav1.GetControllerOf(&pvc)
+		return !strings.HasPrefix(pvc.Name, brokerClaimPrefix) || owner != nil && string(owner.UID) != mark
+	}), err
+}
+
+// forceDeleteHolders force-deletes the pods, among pods, that mount the volume claim named claim, each only while it
+// is the pod listed: a member made again in its place is left.
+func (c *Copies) forceDeleteHolders(ctx context.Context, pods []corev1.Pod, claim string) error {
+	for i := range pods {
+		if !slices.ContainsFunc(pods[i].Spec.Volumes, func(v corev1.Volume) bool {
+			return v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claim
+		}) {
+			continue
+		}
+		err := c.deps.Client.Delete(ctx, &pods[i], client.GracePeriodSeconds(0), client.Preconditions{UID: ptr.To(pods[i].UID)})
+		if client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
+			return fmt.Errorf("delete pod %s: %w", pods[i].Name, err)
+		}
+		c.deps.Log.Info("pod deleted", "pod", pods[i].Name)
+	}
+	return nil
+}
+
+// touchPlatform changes the Platform, so that the ILM operator reconciles it and makes the broker again, and clears
+// its mark of a broker being made again.
 func (c *Copies) touchPlatform(ctx context.Context) error {
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{
-		recreateAnnotation: c.deps.Now().UTC().Format(time.RFC3339),
-	}}})
+	if err := c.patchPlatform(ctx, map[string]any{
+		recreateAnnotation: c.deps.Now().UTC().Format(time.RFC3339), recreatingAnnotation: nil,
+	}); err != nil {
+		return fmt.Errorf("touch the Platform for the broker to be made again: %w", err)
+	}
+	c.deps.Log.Info("Platform touched for the ILM operator to make the broker again")
+	return nil
+}
+
+// patchPlatform merges annotations into the Platform's; a nil value removes one.
+func (c *Copies) patchPlatform(ctx context.Context, annotations map[string]any) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": annotations}})
 	if err != nil {
 		return err
 	}
 	p := &otilm.Platform{}
 	p.Namespace, p.Name = platform.Namespace, platform.Name
-	if err := c.deps.Client.Patch(ctx, p, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(kube.ManagerFieldManager)); err != nil {
-		return fmt.Errorf("touch the Platform for the broker to be made again: %w", err)
-	}
-	c.deps.Log.Info("Platform touched for the ILM operator to make the broker again")
-	return nil
+	return c.deps.Client.Patch(ctx, p, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(kube.ManagerFieldManager))
 }
 
 // broker returns the RabbitmqCluster, nil when there is none.
@@ -749,15 +866,25 @@ func (c *Copies) broker(ctx context.Context) (*unstructured.Unstructured, error)
 	return u, nil
 }
 
-// brokerMembers returns how many members the broker's StatefulSet has, and whether there is one.
-func (c *Copies) brokerMembers(ctx context.Context) (int32, bool, error) {
+// brokerSet returns the broker's StatefulSet, nil when there is none.
+func (c *Copies) brokerSet(ctx context.Context) (*appsv1.StatefulSet, error) {
 	sts := &appsv1.StatefulSet{}
 	err := c.deps.Client.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: brokerServer}, sts)
 	switch {
 	case apierrors.IsNotFound(err):
-		return 0, false, nil
+		return nil, nil
 	case err != nil:
-		return 0, false, fmt.Errorf("read the broker's StatefulSet: %w", err)
+		return nil, fmt.Errorf("read the broker's StatefulSet: %w", err)
+	}
+	return sts, nil
+}
+
+// brokerMembers returns how many members the broker's StatefulSet has, and whether there is one.
+func (c *Copies) brokerMembers(ctx context.Context) (int32, bool, error) {
+	sts, err := c.brokerSet(ctx)
+	switch {
+	case err != nil || sts == nil:
+		return 0, false, err
 	case sts.Spec.Replicas == nil:
 		return 1, true, nil
 	}
