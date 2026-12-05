@@ -55,6 +55,9 @@ const (
 	// LastUpdateFailed refuses an update while the last platform update failed past its point of no return and its
 	// backup is kept for the rollback.
 	LastUpdateFailed = "lastUpdateFailed"
+	// SystemUpdateFailed refuses an update other than running it again while a system update failed on a cluster
+	// before its point of no return, its nodes possibly on different Talos versions.
+	SystemUpdateFailed = "systemUpdateFailed"
 )
 
 // Audit actions of an update: its start, and its end with success or a failure at a step.

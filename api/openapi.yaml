@@ -2508,7 +2508,8 @@ paths:
         being admitted, `address_changing`, `joining` or `node_action` while that job runs on the cluster,
         `upgrade_in_progress` while the ILM operator upgrades the platform, `not_installed` before the
         platform is installed, `last_update_failed` while the last platform update failed past its point of no return
-        and can be rolled back, `blocked` when the bundle cannot be installed on what runs,
+        and can be rolled back, `system_update_failed` while a system update failed on the cluster before its point
+        of no return, `blocked` when the bundle cannot be installed on what runs,
         `operator_older_than_running` when the bundle's ILM operator is older than the one that runs, and `no_space`
         when the data volume has less than twice the bundle's size free; with 404 `not_found` when the bundle is
         neither loaded nor found online.
@@ -2550,7 +2551,8 @@ paths:
         operation is being admitted, `address_changing`, `joining` or `node_action` while that job runs on the cluster,
         `upgrade_in_progress` while the ILM operator upgrades the platform,
         `last_update_failed` while the last platform update failed past its point of no return and can be rolled back,
-        `not_installed` while the platform is not installed, `blocked` when the bundle cannot be installed on what
+        `system_update_failed` while a system update failed on the cluster before its point of no return, unless the
+        same system bundle is installed again, `not_installed` while the platform is not installed, `blocked` when the bundle cannot be installed on what
         runs, `bundle_unavailable` when the bundle's files are no longer on the appliance, `invalid_bundle` when the
         bundle carries no installer, manager or etcd image, `unmirrored_registry` when one of them comes from a
         registry the appliance does not mirror, `kubernetes_older_than_running` when the bundle's Kubernetes is

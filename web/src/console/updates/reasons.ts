@@ -83,6 +83,7 @@ const updateRefusals: Record<string, string> = {
   upgrade_in_progress: 'The ILM operator is upgrading the platform. Update once it has finished.',
   not_installed: 'The platform is not installed yet.',
   last_update_failed: 'The last platform update failed. Roll it back before installing another.',
+  system_update_failed: 'The last system update failed on the cluster. Install the same system bundle again to go on with it.',
   operator_older_than_running: "The bundle's ILM operator is older than the one that runs, which is never downgraded.",
   blocked: 'This bundle cannot be installed on what runs.',
   kubernetes_older_than_running: "The bundle's Kubernetes is older than the one that runs, which is never downgraded.",

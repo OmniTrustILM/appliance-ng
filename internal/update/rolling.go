@@ -618,7 +618,8 @@ func (j *Jobs) applianceDaemonSets(ctx context.Context) (map[types.UID]string, e
 // gateFailed undoes the update whose i-th node did not go on by its deadline, as the Talos it runs, read now,
 // decides: a node on the new Talos is rolled back with the nodes updated before it, even while Kubernetes still shows
 // its old boot; one on the old Talos is returned to service and only those are rolled back, failing for kept when it
-// kept its recorded boot. What cannot be read of a node that booted again is decided on a later try.
+// kept its recorded boot. A node whose Talos cannot be read is decided on a later try, as Kubernetes may still show
+// its old boot.
 func (j *Jobs) gateFailed(ctx context.Context, jb *job, i int, md *bundle.Metadata, kept string) error {
 	n := jb.status.Nodes[i]
 	nd, err := j.reach(ctx, n.Name)
@@ -630,11 +631,11 @@ func (j *Jobs) gateFailed(ctx context.Context, jb *job, i int, md *bundle.Metada
 	case err == nil && isNew:
 		j.deps.Log.Warn("the node did not come back healthy on the new Talos; rolling the updated nodes back", "node", n.Name)
 		return j.rollBackNodes(ctx, jb, i, HealthCheckFailed)
-	case nd.kube.Status.NodeInfo.BootID == n.Boot:
-		return j.nodeFailed(ctx, jb, i, kept, errors.New("the node kept its boot"))
 	case err != nil:
 		j.deps.Log.Warn("cannot tell which Talos the node runs; deciding later", "node", n.Name, "error", err)
 		return fmt.Errorf("%w: %w", errInterrupted, err)
+	case nd.kube.Status.NodeInfo.BootID == n.Boot:
+		return j.nodeFailed(ctx, jb, i, kept, errors.New("the node kept its boot"))
 	}
 	return j.nodeFailed(ctx, jb, i, TalosNotRebooted, errors.New("the node does not run the new Talos"))
 }

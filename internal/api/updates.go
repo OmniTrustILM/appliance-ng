@@ -90,6 +90,8 @@ var updateRefusals = map[string]restoreAnswer{
 	update.NotInstalled: refused(http.StatusConflict, "not_installed", "The platform is not installed yet."),
 	update.LastUpdateFailed: refused(http.StatusConflict, "last_update_failed",
 		"The last platform update failed; roll it back before installing another."),
+	update.SystemUpdateFailed: refused(http.StatusConflict, "system_update_failed",
+		"The last system update failed on the cluster; install the same system bundle again to go on with it."),
 	update.OperatorOlderThanRunning: refused(http.StatusConflict, "operator_older_than_running",
 		"The bundle's ILM operator is older than the one that runs, which is never downgraded."),
 	update.NotFound: refused(http.StatusNotFound, codeNotFound, "The bundle is neither loaded nor found online."),

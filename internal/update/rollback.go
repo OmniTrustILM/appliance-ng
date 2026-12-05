@@ -318,7 +318,7 @@ func (j *Jobs) refuseHeldUpdate(a *v1alpha1.Appliance, kind, to string) error {
 	if kind == release.BundleSystem && Retryable(u, to) && j.deps.Version == to {
 		return nil
 	}
-	return &Error{Reason: LastUpdateFailed, err: errors.New("the failed system update holds the add-ons: " + u.Message)}
+	return &Error{Reason: SystemUpdateFailed, err: errors.New("the failed system update holds the add-ons: " + u.Message)}
 }
 
 // refuseFailedUpdate refuses an update while the last platform update failed past its point of no return, or a

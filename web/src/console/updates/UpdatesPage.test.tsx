@@ -509,6 +509,7 @@ describe('UpdatesPage platform update', () => {
     [409, 'upgrade_in_progress', /operator is upgrading the platform/i],
     [409, 'not_installed', /platform is not installed/i],
     [409, 'last_update_failed', /last platform update failed\. roll it back/i],
+    [409, 'system_update_failed', /last system update failed on the cluster/i],
     [409, 'operator_older_than_running', /ILM operator is older than the one that runs/i],
     [409, 'blocked', /cannot be installed on what runs/i],
     [409, 'no_space', /twice the bundle's size/i],

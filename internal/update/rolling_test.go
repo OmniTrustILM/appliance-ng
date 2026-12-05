@@ -1393,11 +1393,11 @@ func TestRollbackChecksTheMajorityAfterItsDrain(t *testing.T) {
 	c.set(func(c *fakeCluster) { c.unhealthy[nodeC], c.onEvent = false, nil })
 	jobs := e.newManager()
 	// While the failed update holds, nothing but running it again starts.
-	if err := jobs.StartSystem(t.Context(), "9.9.9", "admin"); update.Reason(err) != update.LastUpdateFailed {
-		t.Errorf("another system update: %v, want %s", err, update.LastUpdateFailed)
+	if err := jobs.StartSystem(t.Context(), "9.9.9", "admin"); update.Reason(err) != update.SystemUpdateFailed {
+		t.Errorf("another system update: %v, want %s", err, update.SystemUpdateFailed)
 	}
-	if err := jobs.StartPlatform(t.Context(), "9.9.9", "admin"); update.Reason(err) != update.LastUpdateFailed {
-		t.Errorf("a platform update: %v, want %s", err, update.LastUpdateFailed)
+	if err := jobs.StartPlatform(t.Context(), "9.9.9", "admin"); update.Reason(err) != update.SystemUpdateFailed {
+		t.Errorf("a platform update: %v, want %s", err, update.SystemUpdateFailed)
 	}
 	// A node joined while the update was rolled back may run either Talos: the rollback does not go on with it.
 	c.join("node-x")
@@ -1590,6 +1590,29 @@ func TestGateRollsBackANodeKubernetesSeesOnItsOldBoot(t *testing.T) {
 		t.Errorf("rolled back %v, want the node on the new Talos too", got)
 	}
 	c.wantRolledBack(t, u, nodeWorker, nodeB)
+}
+
+// TestGateUnreadableOnItsOldBootIsDecidedLater neither returns to service nor leaves out of the rollback a node past
+// its gate's deadline whose Talos cannot be read while Kubernetes still shows its old boot: it may run the new Talos.
+func TestGateUnreadableOnItsOldBootIsDecidedLater(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.node.unseenBoots = 1
+	e.crashedAtNode(c, update.NodeStepGate)
+	past := metav1.NewTime(time.Now().Add(-time.Minute))
+	e.updateStatus(func(st *v1alpha1.ApplianceStatus) { st.Update.Nodes[3].Deadline = &past })
+	e.node.readErr = status.Error(codes.Unavailable, "no route to host")
+	e.self = nodeB
+	jobs := e.newManager()
+	if err := jobs.Resume(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.waitStopped(jobs)
+	if u := e.appliance().Status.Update; u.Message != "" || u.Nodes[3].Step != update.NodeStepGate {
+		t.Errorf("update %+v, want the node kept at its gate", u)
+	}
+	if got := c.of(nodeName); slices.Contains(got, "undrain") {
+		t.Errorf("calls of the node %q, want it not returned to service", got)
+	}
 }
 
 // TestPinnedPodGoingAwayHoldsTheNextNode drains the next node only once a messaging member that is going away is gone.
