@@ -118,6 +118,9 @@ func (j *Jobs) admitSystem(ctx context.Context, to string) (v1alpha1.UpdateStatu
 	if err := j.refuseFailedUpdate(a); err != nil {
 		return v1alpha1.UpdateStatus{}, err
 	}
+	if err := j.refuseHeldUpdate(a, release.BundleSystem, to); err != nil {
+		return v1alpha1.UpdateStatus{}, err
+	}
 	info, ok := target(a.Status.Updates, release.BundleSystem, to, j.deps.Arch, false)
 	if !ok {
 		return v1alpha1.UpdateStatus{}, &Error{Reason: NotFound}
@@ -159,7 +162,7 @@ func Retryable(st *v1alpha1.UpdateStatus, version string) bool {
 
 // retried is the failed system update u of a run again from its recorded step: a node that waited in vain for the
 // cluster to be ready for its drain or its rollback waits again. The nodes of a cluster follow its spec: a node no
-// longer in it is left out, one not yet in the update is updated after the others, or counted done once the Talos step
+// longer in it is left out, one whose update has not begun takes its maintenance from it, one not yet in the update is updated after the others, or counted done once the Talos step
 // is over, and, before every node passed its gate, a node done that does not run the new Talos, such as one replaced
 // since, is updated again.
 func (j *Jobs) retried(ctx context.Context, a *v1alpha1.Appliance, u *v1alpha1.UpdateStatus) (v1alpha1.UpdateStatus, error) {
@@ -173,6 +176,9 @@ func (j *Jobs) retried(ctx context.Context, a *v1alpha1.Appliance, u *v1alpha1.U
 		if n.Step == NodeStepDrain || n.Step == NodeStepRollback && n.Boot == "" {
 			n.Deadline = nil
 		}
+		if n.Step == "" || n.Step == NodeStepDrain {
+			n.Maintenance = a.Spec.NodeNamed(n.Name).Maintenance
+		}
 		st.Nodes = append(st.Nodes, n)
 	}
 	if len(u.Nodes) == 0 {
@@ -182,7 +188,9 @@ func (j *Jobs) retried(ctx context.Context, a *v1alpha1.Appliance, u *v1alpha1.U
 	if err := j.deps.Client.List(ctx, live); err != nil {
 		return v1alpha1.UpdateStatus{}, fail("list the nodes", err)
 	}
-	j.addJoined(&st, rollingOrder(a, live.Items, j.deps.Self))
+	if err := j.addJoined(&st, rollingOrder(a, live.Items, j.deps.Self)); err != nil {
+		return v1alpha1.UpdateStatus{}, err
+	}
 	if st.Step != StepTalos {
 		return st, nil
 	}
@@ -190,11 +198,15 @@ func (j *Jobs) retried(ctx context.Context, a *v1alpha1.Appliance, u *v1alpha1.U
 }
 
 // addJoined appends to the nodes of st each of order it does not have yet. Past the Talos step a node joins on the
-// installer already set: nothing is left to update on it, so it counts done.
-func (j *Jobs) addJoined(st *v1alpha1.UpdateStatus, order []v1alpha1.NodeUpdate) {
+// installer already set: nothing is left to update on it, so it counts done. A node that joined while the update was
+// rolled back may run either Talos, which the rollback cannot tell: it refuses the update with ClusterNotReady.
+func (j *Jobs) addJoined(st *v1alpha1.UpdateStatus, order []v1alpha1.NodeUpdate) error {
 	for _, n := range order {
 		if slices.ContainsFunc(st.Nodes, func(m v1alpha1.NodeUpdate) bool { return m.Name == n.Name }) {
 			continue
+		}
+		if st.Step == StepRolledBack {
+			return &Error{Reason: ClusterNotReady, err: fmt.Errorf("node %s joined while the update was rolled back", n.Name)}
 		}
 		j.deps.Log.Info("the node joined the cluster; the update updates it too", "node", n.Name)
 		if st.Step != StepTalos {
@@ -202,6 +214,7 @@ func (j *Jobs) addJoined(st *v1alpha1.UpdateStatus, order []v1alpha1.NodeUpdate)
 		}
 		st.Nodes = append(st.Nodes, n)
 	}
+	return nil
 }
 
 // updateAgain marks for its update again each node of st done that does not run the new Talos. A node that cannot be

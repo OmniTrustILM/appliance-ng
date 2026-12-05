@@ -1341,6 +1341,22 @@ func TestRetryFollowsTheClusterSpec(t *testing.T) {
 	})
 }
 
+// TestRetryTakesTheMaintenanceOfAWaitingNode keeps a node the administrator put in maintenance after the update failed,
+// before its update began, in maintenance once the update runs again.
+func TestRetryTakesTheMaintenanceOfAWaitingNode(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.atNodes(v1alpha1.NodeUpdate{}, nodeWorker, nodeB, nodeC, nodeName)
+	e.updateStatus(func(st *v1alpha1.ApplianceStatus) { st.Update.Message = update.ClusterNotReady })
+	e.setSpec(func(a *v1alpha1.Appliance) { a.Spec.NodeNamed(nodeWorker + domain).Maintenance = true })
+	u := e.retried()
+	if u.Step != update.StepDone || !u.Nodes[0].Maintenance {
+		t.Errorf("update %+v", u)
+	}
+	if got := c.of(nodeWorker); slices.Contains(got, "undrain") || !slices.Contains(got, "drain") {
+		t.Errorf("calls of the node in maintenance %q, want it never undrained", got)
+	}
+}
+
 // retried installs the release of the failed update again in the new manager and waits for its end.
 func (e *systemEnv) retried() *v1alpha1.UpdateStatus {
 	e.t.Helper()
@@ -1376,6 +1392,19 @@ func TestRollbackChecksTheMajorityAfterItsDrain(t *testing.T) {
 	}
 	c.set(func(c *fakeCluster) { c.unhealthy[nodeC], c.onEvent = false, nil })
 	jobs := e.newManager()
+	// While the failed update holds, nothing but running it again starts.
+	if err := jobs.StartSystem(t.Context(), "9.9.9", "admin"); update.Reason(err) != update.LastUpdateFailed {
+		t.Errorf("another system update: %v, want %s", err, update.LastUpdateFailed)
+	}
+	if err := jobs.StartPlatform(t.Context(), "9.9.9", "admin"); update.Reason(err) != update.LastUpdateFailed {
+		t.Errorf("a platform update: %v, want %s", err, update.LastUpdateFailed)
+	}
+	// A node joined while the update was rolled back may run either Talos: the rollback does not go on with it.
+	c.join("node-x")
+	if err := jobs.StartSystem(t.Context(), systemTo, "admin"); update.Reason(err) != update.ClusterNotReady {
+		t.Errorf("run again with a node joined: %v, want %s", err, update.ClusterNotReady)
+	}
+	e.leave("node-x")
 	if err := jobs.StartSystem(t.Context(), systemTo, "admin"); err != nil {
 		t.Fatal(err)
 	}

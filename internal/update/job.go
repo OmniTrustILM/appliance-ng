@@ -374,6 +374,9 @@ func (j *Jobs) admit(ctx context.Context, to string) (v1alpha1.UpdateStatus, err
 	if err := j.refuseFailedUpdate(a); err != nil {
 		return v1alpha1.UpdateStatus{}, err
 	}
+	if err := j.refuseHeldUpdate(a, release.BundlePlatform, to); err != nil {
+		return v1alpha1.UpdateStatus{}, err
+	}
 	cur := current(a, j.deps.Release, j.deps.Arch)
 	info, ok := target(a.Status.Updates, release.BundlePlatform, to, j.deps.Arch, true)
 	if !ok {
