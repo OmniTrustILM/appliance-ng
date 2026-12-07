@@ -32,6 +32,15 @@ on:
           the fingerprints release.yaml pins, instead of a throw-away key.
         type: boolean
         default: false
+      secureboot:
+        description: >-
+          Sign the installer and the media with a throw-away Secure Boot key made in the job, kept in a RAM disk for the
+          whole job. With boot quick the amd64 ISO then runs the Secure Boot boot tests (SECUREBOOT=1 with the browser
+          test, and SECUREBOOT=wrongkey) instead of the unsigned boot test. With system-update-from the appliance to
+          update and the system bundle are signed by the same key. amd64 only, never with publish; the artifact names
+          get the suffix -secureboot.
+        type: boolean
+        default: false
       arches:
         description: JSON array of the architectures to build.
         type: string
@@ -131,6 +140,28 @@ jobs:
             exit 1
           fi
           sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+
+      # The key sits in a RAM disk and reaches the imager through a read-only mount; only fingerprints are printed.
+      - name: Make a throw-away Secure Boot key
+        if: inputs.secureboot
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$PUBLISH" = true ] || [ "$ARCH" != amd64 ]; then
+            echo "::error::A Secure Boot test key is made only for amd64 images that are not published."
+            exit 1
+          fi
+          umask 077
+          keys="$(mktemp -d -p /dev/shm)"
+          talosctl gen secureboot uki --output "$keys" >/dev/null 2>&1
+          talosctl gen secureboot pcr --output "$keys" >/dev/null 2>&1
+          echo "SECUREBOOT_KEY_DIR=$keys" >>"$GITHUB_ENV"
+          echo "Secure Boot certificate $(build/secureboot.sh fingerprint cert "$keys/uki-signing-cert.pem")," \
+            "PCR key $(build/secureboot.sh fingerprint pcr "$keys/pcr-signing-key.pem")"
+
+      - name: Install the Secure Boot test tools
+        if: inputs.secureboot && inputs.boot == 'quick'
+        run: sudo apt-get install -y --no-install-recommends python3-virt-firmware
 
       - name: Log in to GHCR
         if: inputs.publish
@@ -247,6 +278,10 @@ jobs:
         if: always() && inputs.bundle-test-key
         run: rm -rf -- "$RUNNER_TEMP/bundle-key"
 
+      - name: Delete the throw-away Secure Boot key
+        if: always() && inputs.secureboot
+        run: rm -rf -- "$SECUREBOOT_KEY_DIR"
+
       # A second image build in a throw-away worktree; it shares the image layer cache of the first.
       - name: Build the appliance the system update test starts from
         if: inputs.bundle-test-key && inputs.system-update-from != ''
@@ -266,16 +301,27 @@ jobs:
 
       # The restore run, which boots a second VM, is in long-tests.yaml.
       - name: Boot test
-        if: matrix.arch == 'amd64' && inputs.boot == 'quick'
+        if: matrix.arch == 'amd64' && inputs.boot == 'quick' && !inputs.secureboot
         run: E2E=1 make boot-test MEDIA=iso ARCH=amd64 2>&1 | tee out/boot-test.log
+
+      # The signed ISO enrols its key under OVMF that enforces Secure Boot; the run reads the node's security state.
+      - name: Secure Boot test
+        if: matrix.arch == 'amd64' && inputs.boot == 'quick' && inputs.secureboot
+        run: E2E=1 SECUREBOOT=1 make boot-test MEDIA=iso ARCH=amd64 2>&1 | tee out/boot-test.log
+
+      # The same ISO with an unrelated certificate as the only trusted key: the firmware must refuse it.
+      - name: Secure Boot wrong key test
+        if: matrix.arch == 'amd64' && inputs.boot == 'quick' && inputs.secureboot
+        run: SECUREBOOT=wrongkey make boot-test MEDIA=iso ARCH=amd64 2>&1 | tee out/boot-test-wrongkey.log
 
       - name: Upload failure logs
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: failure-logs-${{ matrix.arch }}
+          name: failure-logs-${{ matrix.arch }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: |
             out/boot-test.log
+            out/boot-test-wrongkey.log
             out/*/imager-*.log
           if-no-files-found: ignore
           retention-days: 3
@@ -296,7 +342,7 @@ jobs:
         if: inputs.publish || inputs.keep-images
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: images-${{ matrix.arch }}${{ inputs.ilm-version != '' && '-old-ilm' || '' }}
+          name: images-${{ matrix.arch }}${{ inputs.ilm-version != '' && '-old-ilm' || '' }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: |
             out/${{ matrix.arch }}/*.iso
             out/${{ matrix.arch }}/*.qcow2
@@ -308,7 +354,7 @@ jobs:
         if: inputs.bundle-test-key && inputs.ilm-version == ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: bundle-test-${{ matrix.arch }}
+          name: bundle-test-${{ matrix.arch }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: out/${{ matrix.arch }}/platform-test.tar
           if-no-files-found: error
           retention-days: 3
@@ -317,7 +363,7 @@ jobs:
         if: inputs.bundle-test-key && inputs.system-update-from != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: system-update-${{ matrix.arch }}
+          name: system-update-${{ matrix.arch }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: |
             out/${{ matrix.arch }}/system-update.tar
             out/${{ matrix.arch }}/previous/
