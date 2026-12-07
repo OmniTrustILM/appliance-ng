@@ -109,40 +109,57 @@ verify_efi() {
 
 # uki_files <tar> <dir> extracts the signed UKIs of an installer image tar (docker save layout) into <dir> as the image
 # holds them: the layers are applied in order, so a later layer replaces a UKI of an earlier one, and a whiteout
-# (.wh.<name>, or the opaque marker .wh..wh..opq of a directory, which may be the root) or a non-directory in place
-# of usr, usr/install or usr/install/<arch> removes it. A UKI is stored as uki-<path with / as _>.efi. A layer that
-# cannot be read, or a link in place of a UKI, fails the check.
+# (.wh.<name>, or the opaque marker .wh..wh..opq of a directory, which may be the root), anything at the UKI's own path,
+# or a non-directory (by its type, not its name) in place of usr, usr/install or usr/install/<arch> removes it. In a
+# layer, such a non-directory also hides the UKIs below it whatever the order of the archive. A UKI is stored as
+# uki-<path with / as _>.efi. A layer that cannot be read, or a link in place of a UKI, fails the check.
 uki_files() {
-  local tar="$1" dir="$2" manifest layers layer names member path target kind
+  local tar="$1" dir="$2" manifest layers layer member line path target mask hidden
+  local masks=()
   need jq
   manifest="$(tar -xOf "$tar" manifest.json)" || die "verify: $tar has no readable manifest.json"
   layers="$(jq -r '.[].Layers[]' <<<"$manifest")" || die "verify: $tar has an unreadable manifest.json"
   while read -r layer; do
     tar -xOf "$tar" "$layer" >"$dir/layer.tar" || die "verify: cannot read the layer $layer of $tar"
     [[ -s "$dir/layer.tar" ]] || die "verify: the layer $layer of $tar is empty"
-    names="$(tar -tf "$dir/layer.tar")" || die "verify: the layer $layer of $tar is not a readable archive"
-    while read -r member; do
+    tar -tf "$dir/layer.tar" >"$dir/names" || die "verify: the layer $layer of $tar is not a readable archive"
+    tar -tvf "$dir/layer.tar" >"$dir/types" || die "verify: the layer $layer of $tar is not a readable archive"
+    [[ "$(wc -l <"$dir/names")" == "$(wc -l <"$dir/types")" ]] || die "verify: cannot list the layer $layer of $tar"
+    masks=()
+    while IFS= read -r member <&3 && IFS= read -r line <&4; do
       path="${member#./}"
+      path="${path%/}"
       target=""
       case "$path" in
         .wh..wh..opq) target="/" ;;
         */.wh..wh..opq) target="${path%/.wh..wh..opq}/" ;;
         .wh.*) target="${path#.wh.}" ;;
         */.wh.*) target="${path%/*}/${path##*/.wh.}" ;;
-        *) [[ ! "$path" =~ ^usr(/install(/[^/]+)?)?$ ]] || target="$path/" ;;
+        usr/install/*/vmlinuz.efi) target="$path" ;;
+        *)
+          if [[ "$path" =~ ^usr(/install(/[^/]+)?)?$ && "${line:0:1}" != "d" ]]; then
+            target="$path/"
+            masks+=("$path/")
+          fi
+          ;;
       esac
       [[ -z "$target" ]] || rm -f -- "$dir"/uki-"${target//\//_}"*
       [[ "$target" != "/" ]] || rm -f -- "$dir"/uki-*
-    done <<<"$names"
-    while read -r member; do
-      [[ "$member" =~ ^(\./)?usr/install/[^/]+/vmlinuz\.efi$ ]] || continue
-      kind="$(tar -tvf "$dir/layer.tar" -- "$member")" || die "verify: cannot list $member in the layer $layer of $tar"
-      [[ "${kind:0:1}" == "-" ]] || die "verify: $member in the layer $layer of $tar is not a regular file"
+    done 3<"$dir/names" 4<"$dir/types"
+    while IFS= read -r member <&3 && IFS= read -r line <&4; do
       path="${member#./}"
-      tar -xOf "$dir/layer.tar" "$member" >"$dir/uki-${path//\//_}" || die "verify: cannot read $member in the layer $layer of $tar"
-    done <<<"$names"
+      path="${path%/}"
+      [[ "$path" =~ ^usr/install/[^/]+/vmlinuz\.efi$ && "${line:0:1}" != "d" ]] || continue
+      hidden=0
+      for mask in ${masks[@]+"${masks[@]}"}; do
+        [[ "$path" != "$mask"* ]] || hidden=1
+      done
+      [[ "$hidden" == 0 ]] || continue
+      [[ "${line:0:1}" == "-" ]] || die "verify: $path in the layer $layer of $tar is not a regular file"
+      tar -xOf "$dir/layer.tar" "$member" >"$dir/uki-${path//\//_}" || die "verify: cannot read $path in the layer $layer of $tar"
+    done 3<"$dir/names" 4<"$dir/types"
   done <<<"$layers"
-  rm -f -- "$dir/layer.tar"
+  rm -f -- "$dir/layer.tar" "$dir/names" "$dir/types"
   compgen -G "$dir/uki-*.efi" >/dev/null || die "verify: $tar has no usr/install/<arch>/vmlinuz.efi"
 }
 

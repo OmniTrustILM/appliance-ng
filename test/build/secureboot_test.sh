@@ -140,6 +140,69 @@ ln -s /elsewhere "$work/linked/usr/install/amd64/vmlinuz.efi"
 make_installer "$work/linked.tar" "$layer" "$work/linked"
 check_not "verify refuses a symlink in place of the UKI" "$script" verify "$work/linked.tar" "$work/a/uki-signing-cert.pem"
 
+# make_layer <layer.tar.gz> <entry>...: a layer of raw entries, in this order, for what a directory tree cannot hold:
+# dir:<name> (the name as given, so with or without a trailing slash), file:<name>:<source file>, symlink:<name>:<target>.
+make_layer() {
+  python3 - "$@" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz", format=tarfile.GNU_FORMAT) as tar:
+    for entry in sys.argv[2:]:
+        kind, name, *rest = entry.split(":")
+        info = tarfile.TarInfo(name)
+        if kind == "dir":
+            info.type, info.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(info)
+        elif kind == "symlink":
+            info.type, info.linkname = tarfile.SYMTYPE, rest[0]
+            tar.addfile(info)
+        else:
+            data = open(rest[0], "rb").read()
+            info.size, info.mode = len(data), 0o644
+            with open(rest[0], "rb") as f:
+                tar.addfile(info, f)
+PY
+}
+
+# assemble_installer <tar> <layer.tar.gz>...: an installer image tar of the layers, in this order.
+assemble_installer() {
+  local out="$1" layers="" layer stage
+  shift
+  stage="$(mktemp -d "$work/assemble.XXXXXX")"
+  for layer in "$@"; do
+    cp "$layer" "$stage"
+    layers="$layers${layers:+,}\"$(basename "$layer")\""
+  done
+  printf '[{"Layers":[%s]}]' "$layers" >"$stage/manifest.json"
+  (cd "$stage" && tar -cf "$out" manifest.json -- *.tar.gz)
+}
+
+uki=usr/install/amd64/vmlinuz.efi
+make_layer "$work/kernel.tar.gz" "file:$uki:$work/signed.efi"
+cert="$work/a/uki-signing-cert.pem"
+
+# A directory where the UKI was, in a later layer, leaves no UKI.
+make_layer "$work/kernel-dir.tar.gz" "dir:$uki/"
+assemble_installer "$work/kernel-dir.tar" "$work/kernel.tar.gz" "$work/kernel-dir.tar.gz"
+check_not "verify refuses an installer image whose UKI became a directory" "$script" verify "$work/kernel-dir.tar" "$cert"
+make_layer "$work/kernel-dir2.tar.gz" "dir:$uki"
+assemble_installer "$work/kernel-dir2.tar" "$work/kernel.tar.gz" "$work/kernel-dir2.tar.gz"
+check_not "verify refuses an installer image whose UKI became a directory without a slash" "$script" verify "$work/kernel-dir2.tar" "$cert"
+
+# In one layer a non-directory above the UKI hides it, whichever entry comes first.
+make_layer "$work/hidden1.tar.gz" "file:$uki:$work/signed.efi" "symlink:usr/install/amd64:/elsewhere"
+assemble_installer "$work/hidden1.tar" "$work/hidden1.tar.gz"
+check_not "verify refuses a UKI below a symlink of its own layer" "$script" verify "$work/hidden1.tar" "$cert"
+make_layer "$work/hidden2.tar.gz" "symlink:usr/install/amd64:/elsewhere" "file:$uki:$work/signed.efi"
+assemble_installer "$work/hidden2.tar" "$work/hidden2.tar.gz"
+check_not "verify refuses a UKI below a symlink listed before it" "$script" verify "$work/hidden2.tar" "$cert"
+
+# A directory entry that only updates metadata, with or without the slash, leaves the UKI in place.
+for slash in "" /; do
+  make_layer "$work/meta.tar.gz" "dir:usr$slash" "dir:usr/install$slash" "dir:usr/install/amd64$slash"
+  assemble_installer "$work/meta.tar" "$work/kernel.tar.gz" "$work/meta.tar.gz"
+  check "verify keeps the UKI under metadata-only directory entries (slash: '${slash}')" "$script" verify "$work/meta.tar" "$cert"
+done
+
 want_cert="$(openssl x509 -in "$work/a/uki-signing-cert.pem" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 want_pcr="$(openssl pkey -in "$work/a/pcr-signing-key.pem" -pubout -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 # The script's temporary files must be gone after a successful and a failed verify.
