@@ -510,3 +510,48 @@ func TestCheckStagedRefusesWhatAnAncestorThatIsNoDirectoryHides(t *testing.T) {
 		}
 	})
 }
+
+// TestCheckSignatureRefusesACertificateRecordFirmwareCannotUse changes only the revision or the type of the certificate
+// record of an executable signed with the enrolled key: the signature still verifies, but firmware does not accept
+// the record.
+func TestCheckSignatureRefusesACertificateRecordFirmwareCannotUse(t *testing.T) {
+	s := newSigner(t)
+	signed := s.sign(t)
+	table := certificateTable(t, signed)
+	if err := secureboot.CheckSignature(bytes.NewReader(signed), []string{s.fingerprint()}, ""); err != nil {
+		t.Fatalf("the signed executable: %v", err)
+	}
+	for name, change := range map[string]struct {
+		offset int
+		value  []byte
+	}{
+		"revision":         {4, []byte{0x00, 0x01}},
+		"type":             {6, []byte{0xF1, 0x0E}},
+		"type of no value": {6, []byte{0x00, 0x00}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := slices.Clone(signed)
+			copy(bad[int(table)+change.offset:], change.value)
+			if err := secureboot.CheckSignature(bytes.NewReader(bad), []string{s.fingerprint()}, ""); !errors.Is(err, secureboot.ErrNotSigned) {
+				t.Errorf("err %v, want ErrNotSigned", err)
+			}
+		})
+	}
+}
+
+// certificateTable is the file offset of the certificate table of the executable.
+func certificateTable(t *testing.T, executable []byte) uint32 {
+	t.Helper()
+	f, err := pe.NewFile(bytes.NewReader(executable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch h := f.OptionalHeader.(type) {
+	case *pe.OptionalHeader64:
+		return h.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress
+	case *pe.OptionalHeader32:
+		return h.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress
+	}
+	t.Fatal("the executable has no optional header")
+	return 0
+}

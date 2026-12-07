@@ -311,12 +311,18 @@ func fingerprint(der []byte) string {
 	return strings.Join(parts, ":")
 }
 
-// winCertificateHeader is the size of the header of a certificate record: its length, revision and type.
-const winCertificateHeader = 8
+// The header of a certificate record is its length, revision and type, 8 bytes. Firmware authenticates only records
+// of revision 0x0200 that hold PKCS#7 signed data, WIN_CERT_TYPE_PKCS_SIGNED_DATA.
+const (
+	winCertificateHeader = 8
+	winCertRevision      = 0x0200
+	winCertTypePKCS7     = 0x0002
+)
 
 // checkCertificateTable refuses an executable whose certificate table is not a sequence of well-formed records,
-// before the parser sizes a buffer from a record's length: each must hold its header, lie within the table and, but
-// the last, end on an 8-byte boundary.
+// before the parser sizes a buffer from a record's length: each must hold its header, lie within the table, be of the
+// revision and type firmware accepts, and, but the last, end on an 8-byte boundary. One record that firmware would
+// not authenticate refuses the file, as the verification scans every record.
 func checkCertificateTable(f *os.File) error {
 	pf, err := pe.NewFile(f)
 	if err != nil {
@@ -346,15 +352,26 @@ func checkCertificateTable(f *os.File) error {
 		return fmt.Errorf("read the certificate table: %w", err)
 	}
 	for len(table) > 0 {
-		if len(table) < winCertificateHeader {
-			return errors.New("the certificate table ends inside a record")
+		step, err := checkRecord(table)
+		if err != nil {
+			return err
 		}
-		length := binary.LittleEndian.Uint32(table)
-		if length < winCertificateHeader || uint64(length) > uint64(len(table)) {
-			return fmt.Errorf("a certificate record of %d bytes does not fit the certificate table", length)
-		}
-		step := min((uint64(length)+7)&^7, uint64(len(table)))
 		table = table[step:]
 	}
 	return nil
+}
+
+// checkRecord checks the certificate record at the start of table and returns how far to the next one.
+func checkRecord(table []byte) (uint64, error) {
+	if len(table) < winCertificateHeader {
+		return 0, errors.New("the certificate table ends inside a record")
+	}
+	length := binary.LittleEndian.Uint32(table)
+	if length < winCertificateHeader || uint64(length) > uint64(len(table)) {
+		return 0, fmt.Errorf("a certificate record of %d bytes does not fit the certificate table", length)
+	}
+	if binary.LittleEndian.Uint16(table[4:]) != winCertRevision || binary.LittleEndian.Uint16(table[6:]) != winCertTypePKCS7 {
+		return 0, errors.New("a certificate record is not PKCS#7 signed data of revision 0x0200")
+	}
+	return min((uint64(length)+7)&^7, uint64(len(table))), nil
 }
