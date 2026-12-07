@@ -167,6 +167,7 @@ const updateFailures: Record<string, string> = {
   rollbackClusterNotReady: `The update was being rolled back, but a database instance or messaging member did not get ready again in time, so the rollback stopped before the next node. Some nodes run the new Talos. ${rollbackGoesOn}`,
   rollbackDrainFailed: `The update was being rolled back, but a node could not be drained in time, so the rollback stopped. Some nodes run the new Talos. ${rollbackGoesOn}`,
   nodeDrainFailed: 'A node could not be drained in time. The nodes updated before it were rolled back, and the appliance runs the previous release.',
+  unsignedImage: 'The installer image of the update is not signed by the Secure Boot key the release names, or could not be checked, so no node was installed. The nodes updated before it were rolled back, and the appliance runs the previous release.',
   backupFailed: 'The backup to every target did not complete.',
   backupIncomplete: 'The backup does not include the database, which could not be reached. Update once it answers again.',
   bundleUnavailable: 'The bundle is no longer loaded and could not be fetched.',

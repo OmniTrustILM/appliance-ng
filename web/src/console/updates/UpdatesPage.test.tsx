@@ -680,6 +680,12 @@ describe('UpdatesPage system update', () => {
     expect(list).toHaveTextContent(/node-b\.example\.com: rolling talos back/i);
   });
 
+  it('explains a node whose installer image is not signed by the release key', async () => {
+    stubApi({ [UPDATES]: [200, updates({ update: systemProgress({ step: 'rolledBack', message: 'unsignedImage' }) })] });
+    render(<UpdatesPage />);
+    expect(await screen.findByText(/the update to 1\.3\.0 failed/i)).toHaveTextContent(/not signed by the secure boot key.*no node was installed/i);
+  });
+
   it('shows no node list on a single node', async () => {
     stubApi({ [UPDATES]: [200, updates({ update: systemProgress({ step: 'talos' }) })] });
     render(<UpdatesPage />);

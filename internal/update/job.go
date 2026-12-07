@@ -129,6 +129,9 @@ type JobBackups interface {
 type ImageTagger interface {
 	TagImages(ctx context.Context, images []bundle.ImageRef) error
 	TaggedImages(ctx context.Context, images []bundle.ImageRef) ([]bundle.ImageRef, error)
+	// CheckStaged refuses, with secureboot.ErrNotSigned, an installer image whose kernel image is not signed by a
+	// certificate with one of the enrolled fingerprints.
+	CheckStaged(ctx context.Context, installer bundle.ImageRef, enrolled []string) error
 }
 
 // TalosNode is the Talos API a system update drives.

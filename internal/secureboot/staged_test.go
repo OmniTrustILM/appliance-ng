@@ -1,0 +1,176 @@
+package secureboot_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/foxboron/go-uefi/authenticode"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/static"
+	"github.com/google/go-containerregistry/pkg/v1/types"
+
+	ggcr "github.com/google/go-containerregistry/pkg/registry"
+
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
+)
+
+// signer is a signing key with a self-signed certificate, as talosctl makes for the kernel image.
+type signer struct {
+	key  *rsa.PrivateKey
+	cert *x509.Certificate
+}
+
+func newSigner(t *testing.T) signer {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test signing key"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer{key: key, cert: cert}
+}
+
+// fingerprint is the SHA-256 fingerprint of the certificate as colon-separated upper-case hex.
+func (s signer) fingerprint() string {
+	sum := sha256.Sum256(s.cert.Raw)
+	parts := make([]string, len(sum))
+	for i, b := range sum {
+		parts[i] = fmt.Sprintf("%02X", b)
+	}
+	return strings.Join(parts, ":")
+}
+
+// sign returns the test executable signed by s.
+func (s signer) sign(t *testing.T) []byte {
+	t.Helper()
+	f, err := os.Open("testdata/unsigned.efi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	pe, err := authenticode.Parse(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pe.Sign(s.key, s.cert); err != nil {
+		t.Fatal(err)
+	}
+	return pe.Bytes()
+}
+
+// installer pushes an installer image whose layer holds files, by name, and returns its reference.
+func installer(t *testing.T, files map[string][]byte) string {
+	t.Helper()
+	var layer bytes.Buffer
+	tw := tar.NewWriter(&layer)
+	for name, data := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := layer.Bytes()
+	l := static.NewLayer(data, types.OCIUncompressedLayer)
+	img, err := mutate.AppendLayers(empty.Image, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(ggcr.New(ggcr.Logger(log.New(io.Discard, "", 0))))
+	t.Cleanup(srv.Close)
+	ref, err := name.ParseReference(strings.TrimPrefix(srv.URL, "http://") + "/installer:1.0.0-amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(ref, img); err != nil {
+		t.Fatal(err)
+	}
+	return ref.String()
+}
+
+func TestCheckStagedSignedByEnrolledKey(t *testing.T) {
+	enrolled, other := newSigner(t), newSigner(t)
+	ref := installer(t, map[string][]byte{"usr/install/amd64/vmlinuz.efi": enrolled.sign(t), "etc/other": []byte("x")})
+	if err := secureboot.CheckStaged(context.Background(), ref, []string{other.fingerprint(), enrolled.fingerprint()}); err != nil {
+		t.Errorf("an image signed by an enrolled key: %v", err)
+	}
+}
+
+func TestCheckStagedRefusesOtherKey(t *testing.T) {
+	enrolled, signedWith := newSigner(t), newSigner(t)
+	unsigned, err := os.ReadFile("testdata/unsigned.efi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, files := range map[string]map[string][]byte{
+		"signed by another key": {"usr/install/amd64/vmlinuz.efi": signedWith.sign(t)},
+		"unsigned":              {"usr/install/amd64/vmlinuz.efi": unsigned},
+		"not an executable":     {"usr/install/amd64/vmlinuz.efi": []byte("not a PE file")},
+		"no kernel image":       {"usr/install/amd64/other": []byte("x")},
+		"one of two unsigned": {
+			"usr/install/amd64/vmlinuz.efi": enrolled.sign(t), "usr/install/arm64/vmlinuz.efi": signedWith.sign(t),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := installer(t, files)
+			err := secureboot.CheckStaged(context.Background(), ref, []string{enrolled.fingerprint()})
+			if !errors.Is(err, secureboot.ErrNotSigned) {
+				t.Errorf("err %v, want ErrNotSigned", err)
+			}
+		})
+	}
+}
+
+func TestCheckStagedRefusesWithoutEnrolledKeys(t *testing.T) {
+	s := newSigner(t)
+	ref := installer(t, map[string][]byte{"usr/install/amd64/vmlinuz.efi": s.sign(t)})
+	if err := secureboot.CheckStaged(context.Background(), ref, nil); !errors.Is(err, secureboot.ErrNotSigned) {
+		t.Errorf("err %v, want ErrNotSigned", err)
+	}
+}
+
+func TestCheckStagedReportsAnImageThatCannotBeRead(t *testing.T) {
+	err := secureboot.CheckStaged(context.Background(), "127.0.0.1:1/installer:1.0.0-amd64", []string{newSigner(t).fingerprint()})
+	if err == nil || errors.Is(err, secureboot.ErrNotSigned) {
+		t.Errorf("err %v, want a read failure that is not ErrNotSigned", err)
+	}
+	if err := secureboot.CheckStaged(context.Background(), "not a reference", nil); err == nil {
+		t.Error("an invalid reference was accepted")
+	}
+}

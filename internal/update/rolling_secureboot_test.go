@@ -1,0 +1,155 @@
+package update_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
+	"github.com/OmniTrustILM/appliance-ng/internal/release"
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
+	"github.com/OmniTrustILM/appliance-ng/internal/update"
+)
+
+const enrolledFingerprint = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+
+// pinSecureBoot makes the stored system bundle name fingerprint as the key its Secure Boot media are signed with.
+func (e *systemEnv) pinSecureBoot(fingerprint string) {
+	e.t.Helper()
+	file := filepath.Join(e.dir, release.BundleSystem, systemTo+"-"+testArch, "release.yaml")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	data = append(data, []byte("secureBoot:\n  signingKeyFingerprint: "+fingerprint+"\n  pcrKeyFingerprint: "+fingerprint+"\n")...)
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// reportSecureBoot records the Secure Boot state of the nodes named in states, by name, as the manager observed it.
+func (e *systemEnv) reportSecureBoot(states map[string]string) {
+	e.t.Helper()
+	e.updateStatus(func(st *v1alpha1.ApplianceStatus) {
+		st.Cluster = &v1alpha1.ClusterStatus{}
+		for name, state := range states {
+			st.Cluster.Nodes = append(st.Cluster.Nodes, v1alpha1.NodeStatus{HostName: name + domain, SecureBoot: state})
+		}
+	})
+}
+
+// TestRollingAbortsNodeOnUnsignedImage refuses an installer image that is not signed by the release's key before the
+// first node is drained or installed: no node leaves its version and every node stays in service.
+func TestRollingAbortsNodeOnUnsignedImage(t *testing.T) {
+	for _, state := range []string{secureboot.Enabled, secureboot.Unknown, ""} {
+		t.Run("node "+state, func(t *testing.T) {
+			e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+			e.pinSecureBoot(enrolledFingerprint)
+			e.reportSecureBoot(map[string]string{nodeWorker: state})
+			e.tagger.stagedErr = errors.Join(secureboot.ErrNotSigned, errors.New("signed by another key"))
+			u := e.update()
+			if u.Message != update.UnsignedImage || u.PointOfNoReturn {
+				t.Fatalf("update %+v, want failed with %s", u, update.UnsignedImage)
+			}
+			for _, name := range []string{nodeName, nodeB, nodeC, nodeWorker} {
+				if got := c.of(name); len(got) != 0 {
+					t.Errorf("calls of node %s %q, want none: it stays on its version in service", name, got)
+				}
+			}
+			if got := e.tagger.stagedCalls(); len(got) != 1 || !slices.Equal(got[0], []string{enrolledFingerprint}) {
+				t.Errorf("staged checks with %v, want one with the pinned fingerprint", got)
+			}
+			e.wantHoldFree()
+		})
+	}
+}
+
+// TestRollingChecksTheImageOfEachNode aborts at the second node, which is drained and installed no more than the
+// first: the node updated before it is rolled back.
+func TestRollingChecksTheImageOfEachNode(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.pinSecureBoot(enrolledFingerprint)
+	e.tagger.stagedErrFrom(2, secureboot.ErrNotSigned)
+	u := e.update()
+	if u.Message != update.UnsignedImage {
+		t.Fatalf("update %+v, want failed with %s", u, update.UnsignedImage)
+	}
+	if got := c.order("rollback"); !slices.Equal(got, []string{nodeWorker}) {
+		t.Errorf("rolled back %v, want the first node", got)
+	}
+	if got := c.of(nodeB); len(got) != 0 {
+		t.Errorf("calls of the node whose image was refused %q, want none", got)
+	}
+}
+
+// TestRollingSkipsTheCheckWithoutSecureBoot checks no image of a node that reports Secure Boot disabled, nor of a
+// release that names no key.
+func TestRollingSkipsTheCheckWithoutSecureBoot(t *testing.T) {
+	t.Run("disabled", func(t *testing.T) {
+		e, _ := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+		e.pinSecureBoot(enrolledFingerprint)
+		e.tagger.stagedErr = secureboot.ErrNotSigned
+		e.reportSecureBoot(map[string]string{
+			nodeName: secureboot.Disabled, nodeB: secureboot.Disabled, nodeC: secureboot.Disabled,
+			nodeWorker: secureboot.Disabled,
+		})
+		if u := e.update(); u.Step != update.StepDone {
+			t.Errorf("update %+v, want done", u)
+		}
+		if got := e.tagger.stagedCalls(); len(got) != 0 {
+			t.Errorf("staged checks %v, want none", got)
+		}
+	})
+	t.Run("no pin", func(t *testing.T) {
+		e, _ := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+		e.tagger.stagedErr = secureboot.ErrNotSigned
+		if u := e.update(); u.Step != update.StepDone {
+			t.Errorf("update %+v, want done", u)
+		}
+		if got := e.tagger.stagedCalls(); len(got) != 0 {
+			t.Errorf("staged checks %v, want none", got)
+		}
+	})
+}
+
+// TestRollingReportsAnImageThatCannotBeChecked refuses an image that could not be read as it refuses an unsigned one.
+func TestRollingReportsAnImageThatCannotBeChecked(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.pinSecureBoot(enrolledFingerprint)
+	e.tagger.stagedErr = errors.New("registry unreachable")
+	if u := e.update(); u.Message != update.UnsignedImage {
+		t.Errorf("update %+v, want failed with %s", u, update.UnsignedImage)
+	}
+	if got := c.of(nodeWorker); len(got) != 0 {
+		t.Errorf("calls of a node %q, want none", got)
+	}
+}
+
+// stagedCalls are the fingerprints of each check of a staged image.
+func (f *fakeTagger) stagedCalls() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.staged)
+}
+
+// stagedErrFrom refuses the checks from the n-th on with err.
+func (f *fakeTagger) stagedErrFrom(n int, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stagedFrom, f.stagedErr = n, err
+}
+
+// CheckStaged records the check and refuses it as the test set up.
+func (f *fakeTagger) CheckStaged(_ context.Context, _ bundle.ImageRef, enrolled []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.staged = append(f.staged, slices.Clone(enrolled))
+	if len(f.staged) < f.stagedFrom {
+		return nil
+	}
+	return f.stagedErr
+}
