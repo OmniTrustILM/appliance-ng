@@ -204,6 +204,9 @@ func (*fakeNode) Hardware(context.Context) (talos.Hardware, error) {
 func (*fakeNode) DataVolume(context.Context) (uint64, uint64, error) {
 	return 0, 0, errNotUsed
 }
+func (*fakeNode) SecurityState(context.Context) (talos.SecurityState, error) {
+	return talos.SecurityState{}, errNotUsed
+}
 func (*fakeNode) Versions(context.Context) (string, string, error) { return "", "", errNotUsed }
 func (*fakeNode) Reboot(context.Context) error                     { return errNotUsed }
 func (*fakeNode) Shutdown(context.Context) error                   { return errNotUsed }

@@ -1208,6 +1208,14 @@ spec:
                           - voting
                           - worker
                           type: string
+                        secureBoot:
+                          description: SecureBoot tells whether the node booted with
+                            Secure Boot enforced; unknown while it cannot be read.
+                          enum:
+                          - enabled
+                          - disabled
+                          - unknown
+                          type: string
                         tags:
                           items:
                             type: string

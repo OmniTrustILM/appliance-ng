@@ -25,7 +25,8 @@ endif
 bundles:
 	./build/bundles.sh
 
-# make boot-test MEDIA=iso|qcow2 ARCH=arm64|amd64 boots the image built by make images.
+# make boot-test MEDIA=iso|qcow2 ARCH=arm64|amd64 boots the image built by make images; SECUREBOOT=1 or wrongkey boots the
+# Secure Boot media of an amd64 build made with SECUREBOOT_KEY_DIR, see test/boot/run.sh.
 MEDIA ?= iso
 ARCH ?= arm64
 boot-test:

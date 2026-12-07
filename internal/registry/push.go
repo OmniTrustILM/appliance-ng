@@ -12,6 +12,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
 )
 
 // annotationRefName names, in a bundle index, the reference an image was built from.
@@ -231,4 +232,16 @@ func (c *Client) HasImage(ctx context.Context, ref string) (bool, error) {
 		return false, fmt.Errorf("image %s: %w", ref, err)
 	}
 	return true, nil
+}
+
+// CheckStaged refuses, with secureboot.ErrNotSigned, the installer image im of the registry unless its boot binaries
+// are signed by a certificate whose fingerprint is among enrolled. The binary being checked is kept in scratch, a
+// writable directory.
+func (c *Client) CheckStaged(ctx context.Context, im bundle.ImageRef, enrolled []string, scratch string) error {
+	ref, _, err := c.imageRefs(im)
+	if err != nil {
+		return err
+	}
+	return secureboot.CheckStaged(ctx, ref.String(), enrolled, secureboot.WithRegistry(c.options(ctx)...),
+		secureboot.WithScratchDir(scratch))
 }

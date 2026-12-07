@@ -24,6 +24,19 @@ jobs:
       publish: false
       boot: quick
 
+  # The same images signed with a throw-away Secure Boot key, booted under firmware that enforces Secure Boot, and an
+  # ISO that the firmware must refuse; amd64 only, as no arm64 firmware was verified to enforce it.
+  secureboot:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/images.yaml
+    with:
+      publish: false
+      boot: quick
+      secureboot: true
+      arches: '["amd64"]'
+
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     permissions:

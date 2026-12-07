@@ -7,6 +7,8 @@
 # It runs make images in a throw-away git worktree, with the version edit there only, and removes the worktree
 # afterwards. Its images go to REGISTRY like those of this worktree and its manager trusts BUNDLE_TEST_KEY, the key the
 # system bundle of the test is signed with, which must be set. The image layer cache of this worktree is shared.
+# With SECUREBOOT_KEY_DIR set (see build/lib.sh) its installer and media are signed with that key and the qcow2 is
+# named ...-secureboot.qcow2.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -39,7 +41,7 @@ if [[ -d "$REPO/out/layer-cache" ]]; then
 fi
 make -C "$work/src" images ARCH="$arch" >&2
 
-name="ilm-appliance-$version-$arch.qcow2"
+name="ilm-appliance-$version-$arch${SECUREBOOT_KEY_DIR:+-secureboot}.qcow2"
 rm -rf -- "$REPO/out/$arch/previous"
 mkdir -p "$REPO/out/$arch/previous"
 mv "$work/src/out/$arch/$name" "$REPO/out/$arch/previous/$name"

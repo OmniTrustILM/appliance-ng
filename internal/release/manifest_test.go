@@ -72,3 +72,33 @@ func TestChartByName(t *testing.T) {
 		t.Error("Chart(b) found a chart the manifest does not pin")
 	}
 }
+
+func TestLoadParsesSecureBootFingerprints(t *testing.T) {
+	signing := strings.Repeat("AB:", 31) + "AB"
+	pcr := strings.Repeat("01:", 31) + "01"
+	path := writeManifest(t, "secureBoot: { signingKeyFingerprint: \""+signing+"\", pcrKeyFingerprint: \""+pcr+"\" }\n")
+
+	m, err := Load(path)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.SecureBoot == nil || m.SecureBoot.SigningKeyFingerprint != signing || m.SecureBoot.PCRKeyFingerprint != pcr {
+		t.Fatalf("got %+v", m.SecureBoot)
+	}
+}
+
+func TestLoadRejectsMalformedSecureBootFingerprint(t *testing.T) {
+	good := strings.Repeat("AB:", 31) + "AB"
+	for name, content := range map[string]string{
+		"not colon hex": "secureBoot: { signingKeyFingerprint: \"abc\", pcrKeyFingerprint: \"" + good + "\" }\n",
+		"lower case":    "secureBoot: { signingKeyFingerprint: \"" + good + "\", pcrKeyFingerprint: \"" + strings.ToLower(good) + "\" }\n",
+		"missing pcr":   "secureBoot: { signingKeyFingerprint: \"" + good + "\" }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(writeManifest(t, content)); err == nil || !strings.Contains(err.Error(), "secureBoot") {
+				t.Fatalf("want an error naming secureBoot, got %v", err)
+			}
+		})
+	}
+}

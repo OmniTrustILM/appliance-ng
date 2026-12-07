@@ -46,6 +46,24 @@ jobs:
       arches: '["amd64"]'
       system-update-from: test
 
+  # The system update test's builds again, signed with a throw-away Secure Boot key: the appliance to update, its
+  # installer and the system bundle.
+  build-secureboot:
+    if: >-
+      !inputs.caller-images && (github.event_name != 'pull_request'
+      || (github.event.action == 'labeled' && github.event.label.name == 'long-tests')
+      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/images.yaml
+    with:
+      boot: none
+      keep-images: true
+      bundle-test-key: true
+      secureboot: true
+      arches: '["amd64"]'
+      system-update-from: test
+
   # Builds the amd64 images with ILM 2.19.0 and the platform bundle of the branch, signed with a throw-away key the
   # manager of these images trusts, for the platform update test; like bundle-load, not in a calling run.
   build-old-ilm:
@@ -282,6 +300,74 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: failure-logs-system-update
+          path: out/boot-test.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # The system update test on Secure Boot: the node enforces it (OVMF, enrolled test key), the installer of the bundle
+  # is checked against the key the bundle pins, and the node boots the updated kernel image under enforcement.
+  system-update-secureboot:
+    name: system update (Secure Boot)
+    needs: build-secureboot
+    if: needs.build-secureboot.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+
+      - name: Download the previous appliance and the signed system bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: system-update-amd64-secureboot
+          path: out/amd64
+
+      - name: Install the boot test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf
+          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
+          dir="$(mktemp -d)"
+          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
+          base="https://github.com/siderolabs/talos/releases/download/$version"
+          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
+          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
+          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
+          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
+          talosctl version --client --short
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          if [ ! -w /dev/kvm ]; then
+            echo "::error::/dev/kvm is missing or not writable on this runner."
+            ls -l /dev/kvm || true
+            exit 1
+          fi
+
+      - name: System update test on Secure Boot
+        run: |
+          mkdir -p out
+          SYSTEM_UPDATE=1 SECUREBOOT=1 FROM=test make boot-test MEDIA=qcow2 ARCH=amd64 2>&1 | tee out/boot-test.log
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: failure-logs-system-update-secureboot
           path: out/boot-test.log
           if-no-files-found: ignore
           retention-days: 3

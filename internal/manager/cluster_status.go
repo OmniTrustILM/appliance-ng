@@ -20,13 +20,15 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
 // clusterStatusPeriod is how often the leader observes the nodes.
 const clusterStatusPeriod = 30 * time.Second
 
-// volumeTimeout bounds the read of one node's data volume, so that a node that is down does not hold up the others.
+// volumeTimeout bounds the reads of one node's data volume and Secure Boot state, so that a node
+// that is down does not hold up the others.
 const volumeTimeout = 10 * time.Second
 
 // ClusterObserver records the nodes of the cluster in status.cluster: each node's role, readiness, etcd health,
@@ -60,9 +62,11 @@ func (o *ClusterObserver) Run(ctx context.Context) error {
 type clusterObservation struct {
 	kube []corev1.Node
 	// members are the etcd members; membersKnown is false while they cannot be listed.
-	members         []talos.EtcdMember
-	membersKnown    bool
-	volumes         map[string]*v1alpha1.VolumeStatus
+	members      []talos.EtcdMember
+	membersKnown bool
+	volumes      map[string]*v1alpha1.VolumeStatus
+	// secureBoot is each node's Secure Boot state by host name; a node not in it could not be read.
+	secureBoot      map[string]string
 	leader, primary string
 }
 
@@ -72,7 +76,7 @@ func (o *ClusterObserver) Observe(ctx context.Context) error {
 	if err := o.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	obs := clusterObservation{volumes: map[string]*v1alpha1.VolumeStatus{}}
+	obs := clusterObservation{volumes: map[string]*v1alpha1.VolumeStatus{}, secureBoot: map[string]string{}}
 	list := &corev1.NodeList{}
 	if err := o.Client.List(ctx, list); err != nil {
 		return fmt.Errorf("list the nodes: %w", err)
@@ -88,7 +92,7 @@ func (o *ClusterObserver) Observe(ctx context.Context) error {
 	return o.record(ctx, obs)
 }
 
-// readTalos reads the etcd members and every node's data volume; what cannot be read stays unknown.
+// readTalos reads the etcd members and every node's data volume and Secure Boot state; what cannot be read stays unknown.
 func (o *ClusterObserver) readTalos(ctx context.Context, a *v1alpha1.Appliance, obs *clusterObservation) {
 	nodes, err := o.Nodes(ctx)
 	if err != nil {
@@ -106,13 +110,23 @@ func (o *ClusterObserver) readTalos(ctx context.Context, a *v1alpha1.Appliance, 
 		if kn == nil {
 			continue
 		}
-		vctx, cancel := context.WithTimeout(ctx, volumeTimeout)
-		size, free, err := nodes.Node(kn.Name).DataVolume(vctx)
-		cancel()
-		if err == nil {
-			obs.volumes[n.HostName] = volumeStatus(size, free)
-		}
+		o.readNode(ctx, nodes.Node(kn.Name), n.HostName, obs)
 	}
+}
+
+// readNode reads one node's data volume and Secure Boot state within volumeTimeout, so that a node that is down does
+// not hold up the others.
+func (o *ClusterObserver) readNode(ctx context.Context, node talos.Node, host string, obs *clusterObservation) {
+	ctx, cancel := context.WithTimeout(ctx, volumeTimeout)
+	defer cancel()
+	if size, free, err := node.DataVolume(ctx); err == nil {
+		obs.volumes[host] = volumeStatus(size, free)
+	}
+	state, err := secureboot.State(ctx, node)
+	if err != nil {
+		log.FromContext(ctx).Info("could not read the Secure Boot state of the node", "node", host, "error", err)
+	}
+	obs.secureBoot[host] = secureboot.Label(state, err)
 }
 
 // leader returns the host name of the node of the leading manager, "" while it is not known.
@@ -206,6 +220,7 @@ func applyClusterObservation(a *v1alpha1.Appliance, obs clusterObservation) {
 // be read keeps the last known one.
 func observeNode(n *v1alpha1.NodeStatus, entry v1alpha1.ClusterNode, obs clusterObservation) {
 	n.Role, n.Tags, n.DataVolume = v1alpha1.NodeRoleWorker, entry.Tags, obs.volumes[entry.HostName]
+	n.SecureBoot = cmp.Or(obs.secureBoot[entry.HostName], secureboot.Unknown)
 	if entry.Voting() {
 		n.Role = v1alpha1.NodeRoleVoting
 	}

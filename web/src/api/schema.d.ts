@@ -2275,6 +2275,8 @@ export interface components {
             /** Format: int64 */
             memoryBytes?: number;
             dataVolume?: components["schemas"]["DataVolume"];
+            /** @description One of `enabled`, `disabled` or `unknown`: whether the node booted with Secure Boot enforced; `unknown` while the node cannot be read. Absent before the first reading. */
+            secureBoot?: string;
             tags: string[];
             /** @description The node lacks some of the leader's audit log, local backups or bundle files. */
             copyBehind: boolean;

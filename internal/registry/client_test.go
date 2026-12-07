@@ -807,3 +807,19 @@ func TestHasImage(t *testing.T) {
 		t.Error("HasImage of a registry that does not answer succeeded")
 	}
 }
+
+func TestCheckStagedRefusesAnInstallerWithoutASignedKernelImage(t *testing.T) {
+	c, _ := newClient(t)
+	installer := newImage(t)
+	b := newBundle(t, map[string]v1.Image{"ghcr.io/installer:v1": installer})
+	if err := c.PushBundle(t.Context(), b, b.metadata("1.0.0"), nil); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := strings.Repeat("AA:", 31) + "AA"
+	if err := c.CheckStaged(t.Context(), bundle.ImageRef{Ref: "ghcr.io/installer:v1", Digest: digestOf(t, installer)}, []string{fingerprint}, t.TempDir()); err == nil {
+		t.Error("CheckStaged accepted an image that holds no signed kernel image")
+	}
+	if err := c.CheckStaged(t.Context(), bundle.ImageRef{Ref: "zz.io/", Digest: digestOf(t, installer)}, []string{fingerprint}, t.TempDir()); err == nil {
+		t.Error("CheckStaged of a reference without a repository: want an error")
+	}
+}

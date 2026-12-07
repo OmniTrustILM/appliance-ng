@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
@@ -20,6 +23,8 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
+	"github.com/OmniTrustILM/appliance-ng/internal/release"
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -42,6 +47,9 @@ const (
 	ClusterNotReady = "clusterNotReady"
 	// NodeDrainFailed is a node whose drain failed: its pods could not be evicted or the database primary not moved.
 	NodeDrainFailed = "nodeDrainFailed"
+	// UnsignedImage is a node whose installer image is not signed by the key the release names, or could not be
+	// checked: nothing was drained or installed on the node.
+	UnsignedImage = "unsignedImage"
 	// RollbackMajorityAtRisk is a rollback that stopped before a node whose reboot would leave the etcd members below
 	// their majority.
 	RollbackMajorityAtRisk = "rollbackMajorityAtRisk"
@@ -232,6 +240,9 @@ func (j *Jobs) updateNode(ctx context.Context, jb *job, i int) error {
 func (j *Jobs) drainNode(ctx context.Context, jb *job, i int) error {
 	n := &jb.status.Nodes[i]
 	if n.Deadline == nil {
+		if err := j.checkNodeInstaller(ctx, jb, i); err != nil {
+			return err
+		}
 		n.Deadline = j.nodeDeadline()
 		if err := j.record(ctx, jb.status); err != nil {
 			return err
@@ -259,6 +270,103 @@ func (j *Jobs) drainNode(ctx context.Context, jb *job, i int) error {
 	// The install takes its own deadline.
 	n.Deadline = nil
 	return nil
+}
+
+// checkInstaller refuses the update of the node with host name node, empty on a single node, before the node is
+// drained or anything else on it changes, when the installer image of the bundle md, stored in dir, is not signed by the
+// key the release names. Only a node that positively reports Secure Boot disabled is not checked: it boots what is
+// installed on it. Any other node, one that enforces it or whose state is unknown or unrecorded, cannot be told to boot
+// an unsigned image, so a release that names no key is refused for it; the refusal is cheap to repeat once the state
+// is read again. An image that cannot be read is refused as well. The errors are *Error, but for a failure to read the
+// Appliance, which wraps errInterrupted and is tried again.
+func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, node string) error {
+	pin, err := secureBootPin(dir)
+	if err != nil {
+		return &Error{Reason: InvalidBundle, step: StepTalos, err: err}
+	}
+	a, err := j.appliance(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errInterrupted, err)
+	}
+	state := nodeSecureBoot(a, node)
+	switch {
+	case state == secureboot.Disabled:
+		return nil
+	case pin == "":
+		return &Error{Reason: UnsignedImage, step: StepTalos, err: fmt.Errorf(
+			"the release names no signing key and the node does not report Secure Boot disabled (%s)", state)}
+	}
+	installer, ok := builtImage(md, installerImage)
+	if !ok {
+		return &Error{Reason: ImagesMissing, step: StepTalos, err: errors.New("the bundle carries no installer")}
+	}
+	reg, err := j.deps.Registry(ctx)
+	if err == nil {
+		err = reg.CheckStaged(ctx, installer, []string{pin}, j.deps.Dir)
+	}
+	if err != nil {
+		// The cause is kept as text: whatever it wraps, this is a refusal, not a failure to try again.
+		return &Error{Reason: UnsignedImage, step: StepTalos, err: errors.New(err.Error())}
+	}
+	j.deps.Log.Info("the installer image is signed by the key of the release", "image", installer.Ref)
+	return nil
+}
+
+// checkNodeInstaller is checkInstaller for the i-th node of a cluster, run when the node's update starts: a refusal
+// fails the node's update, rolling back the nodes updated before it.
+func (j *Jobs) checkNodeInstaller(ctx context.Context, jb *job, i int) error {
+	md, dir, err := j.systemBundle(ctx, jb.status.To, StepTalos)
+	if err == nil {
+		err = j.checkInstaller(ctx, md, dir, jb.status.Nodes[i].Name)
+	}
+	if err != nil && !errors.Is(err, errInterrupted) {
+		return j.refuseNode(ctx, jb, i, Reason(err), err)
+	}
+	return err
+}
+
+// refuseNode fails the update of the i-th node for reason before anything on the node changed, so that it is not
+// drained or returned to service: the nodes updated before it are rolled back.
+func (j *Jobs) refuseNode(ctx context.Context, jb *job, i int, reason string, cause error) error {
+	j.deps.Log.Warn("the node's update is refused before it starts", "node", jb.status.Nodes[i].Name, "reason", reason, "error", cause)
+	return j.rollBackNodes(ctx, jb, -1, reason)
+}
+
+// nodeSecureBoot is the Secure Boot state the manager recorded for the node with host name name, or for the only
+// node when name is empty; unknown when it recorded none.
+func nodeSecureBoot(a *v1alpha1.Appliance, name string) string {
+	if a.Status.Cluster == nil {
+		return secureboot.Unknown
+	}
+	nodes := a.Status.Cluster.Nodes
+	for _, n := range nodes {
+		if (n.HostName == name || name == "" && len(nodes) == 1) && n.SecureBoot != "" {
+			return n.SecureBoot
+		}
+	}
+	return secureboot.Unknown
+}
+
+// secureBootPin is the fingerprint of the certificate the release manifest of the bundle stored in dir names as the
+// signer of its kernel image, empty when it names none.
+func secureBootPin(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, releaseFile)) //nolint:gosec // built from the verified bundle's version
+	if err != nil {
+		return "", fmt.Errorf("read the release manifest: %w", err)
+	}
+	var rel struct {
+		SecureBoot *release.SecureBootPin `json:"secureBoot"`
+	}
+	if err := yaml.Unmarshal(data, &rel); err != nil {
+		return "", fmt.Errorf("read the release manifest: %w", err)
+	}
+	switch {
+	case rel.SecureBoot == nil:
+		return "", nil
+	case rel.SecureBoot.SigningKeyFingerprint == "":
+		return "", errors.New("the release manifest names no signing key fingerprint under secureBoot")
+	}
+	return rel.SecureBoot.SigningKeyFingerprint, nil
 }
 
 // drain takes node of a out of service. Below three voting nodes the database has a single instance, which stays

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot test: boots the appliance offline, drives the onboarding wizard through its API and waits until it is ready.
 #
-#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] run.sh <iso|qcow2> <arch>
+#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] run.sh <iso|qcow2> <arch>
 #
 # The VM gets a random setup code preset through SMBIOS. While the node waits in maintenance mode, no resource Talos
 # serves without credentials may show the preset. test/boot/drive then answers both wizard parts, checks the
@@ -68,6 +68,18 @@
 # test/boot/drive/probe.go. A failed update keeps the cluster's state in diag/. A VM frozen in a reboot under HVF (a CPU
 # not brought up, the boot unfinished, serial quiet THAW_SECONDS, default 90, apid silent) is power-cycled and its log
 # kept as serial-frozen-<k>.log. Prints "PASS <seconds> sized <seconds> system updated <seconds> power-cycled <count>".
+# With SECUREBOOT=1 the VM boots the Secure Boot media of out/<arch>/ (make images with SECUREBOOT_KEY_DIR, files named
+# ...-secureboot.*) under OVMF that enforces Secure Boot; the media enrol their own certificate at first boot. While the
+# node waits in maintenance mode the run reads its security state, which must report secureBoot: true, so that a pass
+# cannot come from firmware that does not enforce. It combines with E2E=1 and SYSTEM_UPDATE=1 (then the FROM qcow2,
+# the system bundle and its installer are signed by the same key, see test/boot/previous.sh and bundle.sh) but not with
+# RESTORE=1, BUNDLE=1, PLATFORM_UPDATE=1 or CLUSTER=1.
+# SECUREBOOT=wrongkey boots the ISO of a SECUREBOOT=1 build with an unrelated certificate, made for the run and
+# deleted, enrolled as the only trusted key. It passes when the firmware refuses the ISO (the serial log holds "Access
+# Denied") and neither the status nor apid of the node ever answers; it runs no other scenario. Only amd64 enforces
+# Secure Boot: on Linux with KVM and, slowly under TCG, on macOS with Apple silicon (use PORT_OFFSET there and give
+# the scenario time; the ISO needs about 90 s to its maintenance mode); see test/boot/vm.sh for the hosts and the
+# firmware, and python3-virt-firmware for SECUREBOOT=wrongkey. Keys never enter the repository or a log.
 # Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
 # <seconds> updated <seconds> rolled back <seconds>", with SYSTEM_UPDATE=1 "PASS <seconds> system updated <seconds>
 # rebooted <seconds>") or "FAIL <reason>"; exits 0 or 1. The VMs are always stopped.
@@ -96,6 +108,9 @@ UI_ADDR=127.0.0.1:$UI_PORT
 COMPONENT=software-cryptography-provider
 CONNECTOR_NAME='Software Cryptography Provider'
 STATUS_TIMEOUT=180
+# SECUREBOOT=wrongkey: seconds to the firmware's refusal (under TCG too) and how long the node must stay silent after.
+WRONGKEY_TIMEOUT=600
+WRONGKEY_GRACE=60
 READY_TIMEOUT=1500
 # The second VM of RESTORE=1 installs the platform during the restore.
 RESTORE_READY_TIMEOUT=3000
@@ -119,6 +134,10 @@ BUNDLE="${BUNDLE:-0}"
 PLATFORM_UPDATE="${PLATFORM_UPDATE:-0}"
 SYSTEM_UPDATE="${SYSTEM_UPDATE:-0}"
 FROM="${FROM:-}"
+SECUREBOOT="${SECUREBOOT:-0}"
+# The suffix of the file names of the Secure Boot media, as build/lib.sh MEDIA_SUFFIX.
+media_suffix=""
+if [[ "$SECUREBOOT" != 0 ]]; then media_suffix=-secureboot; fi
 ILM_VERSION="${ILM_VERSION:-2.19.0}"
 # The second VM's node and ILM host name, which the restore sets instead of the backup's, and its administrator,
 # whose name differs from the backup's account so that the restore adds that account instead of replacing this one.
@@ -279,6 +298,43 @@ preset_hidden() {
   fi
 }
 
+# secureboot_enforced checks that the node in maintenance mode booted with Secure Boot enforced.
+secureboot_enforced() {
+  local state
+  state="$("$TALOSCTL" get securitystate --insecure --nodes "$APID" -o yaml)" ||
+    fail "talosctl could not read the security state in maintenance mode"
+  grep -q '^ *secureBoot: true$' <<<"$state" || fail "the node does not enforce Secure Boot"
+  log "the node enforces Secure Boot"
+}
+
+# wrongkey_test boots the ISO with an unrelated certificate as the only trusted key and passes only when the firmware
+# refuses it and the node never answers.
+wrongkey_test() {
+  local keys start=$SECONDS elapsed
+  # The private key is never written: only the certificate is kept, in a directory removed once the VM has started.
+  keys="$(mktemp -d)"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=unrelated-test-key -keyout /dev/null \
+    -out "$keys/cert.pem" 2>/dev/null || { rm -rf -- "$keys"; fail "could not make a certificate"; }
+  SECUREBOOT_ENROL="$keys/cert.pem" "$VM" start "$mode" "$arch" "$dir" || { rm -rf -- "$keys"; fail "VM did not start"; }
+  rm -rf -- "$keys"
+  while :; do
+    elapsed=$((SECONDS - start))
+    if curl -sf --max-time 5 "$STATUS_URL" >/dev/null; then fail "the node booted an image the enrolled key did not sign"; fi
+    if grep -qaE 'failed to load .*(CD|DVD)-ROM.*Access Denied' "$dir/serial.log"; then break; fi
+    [[ "$elapsed" -lt "$WRONGKEY_TIMEOUT" ]] || fail "the firmware did not refuse the image within ${WRONGKEY_TIMEOUT}s"
+    sleep 5
+  done
+  # The firmware has nothing else to boot; the node must stay silent while it waits.
+  sleep "$WRONGKEY_GRACE"
+  [[ "$("$VM" status "$dir")" == running ]] || fail "the VM stopped instead of waiting at the firmware"
+  if curl -sf --max-time 5 "$STATUS_URL" >/dev/null; then fail "the node booted after the firmware refused the image"; fi
+  if "$TALOSCTL" get securitystate --insecure --nodes "$APID" >/dev/null 2>&1; then
+    fail "the node answers on apid after the firmware refused the image"
+  fi
+  echo "PASS refused $elapsed"
+  exit 0
+}
+
 tar_blob() { # tar_blob <OCI layout tar> <digest>: prints the blob digest of the layout
   local file="$1" digest="$2"
   tar -xOf "$file" "blobs/sha256/${digest#sha256:}"
@@ -416,6 +472,7 @@ wizard() { # wizard <part1|part2>: answers that wizard part in the browser with 
 # set_up answers wizard part 1 of the VM under test once its first-boot service waits for it.
 set_up() {
   preset_hidden
+  if [[ "$SECUREBOOT" == 1 ]]; then secureboot_enforced; fi
   capture_setup_certificate
   if [[ "$setup_mode" == restore ]]; then drive_wizard part1; else wizard part1; fi
   seed="$(cat "$seed_file")"
@@ -973,6 +1030,14 @@ if [[ "$CLUSTER" == 1 && "$E2E$RESTORE$BUNDLE$PLATFORM_UPDATE" != 0000 ]]; then
   fail "CLUSTER=1 runs apart from E2E=1, RESTORE=1, BUNDLE=1 and PLATFORM_UPDATE=1"
 fi
 if [[ "$PLATFORM_UPDATE" == 1 && "$RESTORE" == 1 ]]; then fail "PLATFORM_UPDATE=1 and RESTORE=1 run apart"; fi
+case "$SECUREBOOT" in
+  0) ;;
+  1) [[ "$RESTORE$BUNDLE$PLATFORM_UPDATE$CLUSTER" == 0000 ]] ||
+    fail "SECUREBOOT=1 runs apart from RESTORE=1, BUNDLE=1, PLATFORM_UPDATE=1 and CLUSTER=1" ;;
+  wrongkey) [[ "$E2E$RESTORE$BUNDLE$PLATFORM_UPDATE$SYSTEM_UPDATE$CLUSTER" == 000000 && "$media" == iso ]] ||
+    fail "SECUREBOOT=wrongkey runs the ISO and no other scenario" ;;
+  *) fail "SECUREBOOT is 1 or wrongkey" ;;
+esac
 if [[ "$SYSTEM_UPDATE" == 1 ]]; then
   [[ "$RESTORE$PLATFORM_UPDATE" == 00 ]] || fail "SYSTEM_UPDATE=1 runs apart from RESTORE=1 and PLATFORM_UPDATE=1"
   [[ "$media" == qcow2 ]] || fail "SYSTEM_UPDATE=1 boots a qcow2"
@@ -985,7 +1050,7 @@ if [[ "$SYSTEM_UPDATE" == 1 ]]; then
   manager_image="${REGISTRY:-localhost:5005}/manager:$version-$arch"
   from_version="$FROM"
   if [[ "$FROM" == test ]]; then from_version=0.0.0-test; fi
-  export IMAGE="$REPO/out/$arch/previous/ilm-appliance-$from_version-$arch.qcow2"
+  export IMAGE="$REPO/out/$arch/previous/ilm-appliance-$from_version-$arch$media_suffix.qcow2"
   if [[ ! -f "$IMAGE" ]]; then
     "$REPO/test/boot/previous.sh" "$FROM" "$arch" || fail "could not build the appliance of $FROM"
   fi
@@ -1029,6 +1094,7 @@ trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret
     stop_cluster
     rm -f "$cluster_dir"/vm?.code "$cluster_dir"/vm?/totp.seed "$cluster_dir/diag.kubeconfig"
   fi' EXIT
+if [[ "$SECUREBOOT" == wrongkey ]]; then wrongkey_test; fi
 (umask 077 && printf '%s' "$kit_passphrase" >"$kit_passphrase_file" &&
   printf '%s' "$sftp_password" >"$sftp_password_file" && printf '%s' "$s3_secret" >"$s3_secret_file" &&
   printf '%s' "$p12_password" >"$p12_password_file") ||

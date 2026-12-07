@@ -447,7 +447,7 @@ func (j *Jobs) rebootAgain(ctx context.Context, node TalosNode, issued *time.Tim
 // reboots again; the recorded deadline bounds the tries. A node that booted again without the new Talos hands the
 // update back.
 func (j *Jobs) installTalos(ctx context.Context, jb *job) (TalosNode, *bundle.Metadata, error) {
-	md, _, err := j.systemBundle(ctx, jb.status.To, StepTalos)
+	md, dir, err := j.systemBundle(ctx, jb.status.To, StepTalos)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -461,6 +461,9 @@ func (j *Jobs) installTalos(ctx context.Context, jb *job) (TalosNode, *bundle.Me
 	}
 	st := &jb.status
 	if st.BootID == "" {
+		if err := j.checkInstaller(ctx, md, dir, ""); err != nil {
+			return nil, nil, err
+		}
 		if err := j.recordBoot(ctx, st); err != nil {
 			return nil, nil, err
 		}

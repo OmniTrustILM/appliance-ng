@@ -1859,8 +1859,11 @@ type ClusterNodeState struct {
 	// Ready The node's Kubernetes Ready condition.
 	Ready bool                 `json:"ready"`
 	Role  ClusterNodeStateRole `json:"role"`
-	Tags  []string             `json:"tags"`
-	Talos *string              `json:"talos,omitempty"`
+
+	// SecureBoot One of `enabled`, `disabled` or `unknown`: whether the node booted with Secure Boot enforced; `unknown` while the node cannot be read. Absent before the first reading.
+	SecureBoot *string  `json:"secureBoot,omitempty"`
+	Tags       []string `json:"tags"`
+	Talos      *string  `json:"talos,omitempty"`
 }
 
 // ClusterNodeStateRole defines model for ClusterNodeState.Role.

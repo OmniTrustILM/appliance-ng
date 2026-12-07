@@ -20,7 +20,12 @@ import (
 type volumeNode struct {
 	talos.Node
 	size, free uint64
+	secureBoot bool
 	err        error
+}
+
+func (n *volumeNode) SecurityState(context.Context) (talos.SecurityState, error) {
+	return talos.SecurityState{SecureBoot: n.secureBoot}, n.err
 }
 
 func (n *volumeNode) DataVolume(context.Context) (uint64, uint64, error) {
@@ -116,7 +121,7 @@ func TestClusterStatusPerNode(t *testing.T) {
 	cluster := &etcdCluster{
 		// Talos reaches a node by its Kubernetes node name, the first label of its host name.
 		fakeTalosCluster: fakeTalosCluster{nodes: map[string]talos.Node{
-			"ilm1": &volumeNode{size: 100 << 30, free: 60 << 30},
+			"ilm1": &volumeNode{size: 100 << 30, free: 60 << 30, secureBoot: true},
 			"ilm2": &volumeNode{size: 100 << 30, free: 10 << 30},
 		}, fallback: &volumeNode{err: errors.New("down")}},
 		members: []talos.EtcdMember{{HostName: "ilm1", Healthy: true}, {HostName: "ilm2", Healthy: true}},
@@ -132,16 +137,17 @@ func TestClusterStatusPerNode(t *testing.T) {
 			{
 				HostName: "ilm1.example.com", Role: v1alpha1.NodeRoleVoting, Address: "192.0.2.11", Ready: true, EtcdHealthy: true,
 				Talos: "v1.14.5", Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 16 << 30, DataVolume: volumeStatus(100<<30, 60<<30),
-				Tags: []string{"hsm"},
+				SecureBoot: "enabled",
+				Tags:       []string{"hsm"},
 			},
 			{
 				HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleVoting, Address: "192.0.2.12", Ready: true, EtcdHealthy: true,
 				Talos: "v1.14.5", Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 16 << 30, DataVolume: volumeStatus(100<<30, 10<<30),
-				CopyBehind: true, ConfigPending: true,
+				CopyBehind: true, ConfigPending: true, SecureBoot: "disabled",
 			},
 			{
 				HostName: "ilm3.example.com", Role: v1alpha1.NodeRoleWorker, Address: "192.0.2.13",
-				Talos: "v1.14.5", Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 16 << 30,
+				Talos: "v1.14.5", Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 16 << 30, SecureBoot: "unknown",
 			},
 			{HostName: "joining.example.com", ConfigPending: true},
 		},

@@ -11,6 +11,13 @@
 #       order, so an installed disk boots before the CD.
 # disk: boots a copy of out/<arch>/ilm-appliance-<version>-<arch>.qcow2.
 # IMAGE, when set, names the ISO or qcow2 file to boot instead.
+# SECUREBOOT=1 boots the Secure Boot media, out/<arch>/ilm-appliance-<version>-<arch>-secureboot.{iso,qcow2} (see
+# build/lib.sh SECUREBOOT_KEY_DIR), under OVMF that enforces Secure Boot with an empty variable store, in which the
+# media enrol their own signing certificate at first boot. SECUREBOOT_ENROL=<certificate PEM> enrols that certificate
+# as platform, key exchange and signature key instead (needs virt-fw-vars, python3-virt-firmware), so that media
+# signed by another key are refused. Only amd64 enforces: on Linux with KVM (ovmf package) and on macOS under TCG,
+# which is slow (about 90 s to the maintenance mode of the ISO). Elsewhere vm.sh refuses to start: arm64 firmware
+# under HVF does not enforce Secure Boot, and no arm64 variant was verified.
 # A disk already in <dir> is reused, so starting again resumes from it.
 #
 # Hosts: macOS on Apple silicon (arm64, HVF, edk2 from Homebrew's qemu); Linux with KVM (amd64 with OVMF from the
@@ -51,10 +58,40 @@ first_file() { # first_file <path>...: prints the first path that exists
   return 1
 }
 
+secureboot() { [[ -n "${SECUREBOOT:-}" && "$SECUREBOOT" != 0 ]]; }
+
+# secure_firmware <arch> <host> sets QEMU, MACHINE, CODE and VARS of a VM that enforces Secure Boot, or dies where
+# the host cannot run one. The vars template must be empty (setup mode), not the one that carries Microsoft's keys.
+secure_firmware() {
+  local arch="$1" host="$2" accel share
+  [[ "$arch" == amd64 ]] || die "SECUREBOOT runs amd64 VMs only, not $arch: no arm64 firmware was verified to enforce it"
+  QEMU=qemu-system-x86_64
+  case "$host" in
+    Linux/x86_64)
+      accel=(-accel kvm -cpu host)
+      CODE="$(first_file /usr/share/OVMF/OVMF_CODE_4M.secboot.fd)" ||
+        die "OVMF Secure Boot firmware not found, install the ovmf package"
+      VARS=/usr/share/OVMF/OVMF_VARS_4M.fd ;;
+    Darwin/arm64)
+      share="$(brew --prefix qemu)/share/qemu"
+      accel=(-accel tcg -cpu max)
+      CODE="$share/edk2-x86_64-secure-code.fd"
+      VARS="$share/edk2-i386-vars.fd" ;;
+    *) die "SECUREBOOT cannot run on $host: it needs Linux x86_64 with KVM or macOS on Apple silicon under TCG" ;;
+  esac
+  # The secure firmware needs system management mode and a flash that only that mode can write.
+  MACHINE=(-machine "q35,smm=on" "${accel[@]}" -global "driver=cfi.pflash01,property=secure,value=on")
+}
+
 # firmware <arch> sets QEMU, MACHINE, CODE and VARS for this host.
 firmware() {
   local arch="$1" host share
   host="$(uname -s)/$(uname -m)"
+  if secureboot; then
+    secure_firmware "$arch" "$host"
+    [[ -f "$CODE" && -f "$VARS" ]] || die "firmware $CODE or variables $VARS not found"
+    return
+  fi
   case "$host/$arch" in
     Darwin/arm64/arm64)
       share="$(brew --prefix qemu)/share/qemu"
@@ -79,6 +116,14 @@ firmware() {
   [[ -f "$VARS" ]] || die "UEFI variables template $VARS not found"
 }
 
+# enrol <certificate PEM> <vars file> makes the certificate the platform, key exchange and signature key of the store.
+enrol() {
+  local cert="$1" vars="$2" owner=11111111-2222-3333-4444-555555555555
+  command -v virt-fw-vars >/dev/null || die "virt-fw-vars is required to enrol a key, install python3-virt-firmware"
+  virt-fw-vars --inplace "$vars" --set-pk "$owner" "$cert" --add-kek "$owner" "$cert" --add-db "$owner" "$cert" --sb ||
+    die "could not enrol $cert"
+}
+
 running() { # running <dir>: true only if the pid file names a live QEMU started for <dir>
   local dir pid
   dir="$(cd "$1" 2>/dev/null && pwd)" || return 1 # same absolute spelling start gives QEMU
@@ -92,6 +137,7 @@ start() {
   local mode="$1" arch="$2" dir="$3" version name
   version="$(sed -n 's/^version: *//p' "$REPO/release.yaml")"
   name="ilm-appliance-$version-$arch"
+  if secureboot; then name+=-secureboot; fi
   firmware "$arch"
   mkdir -p "$dir"
   dir="$(cd "$dir" && pwd)"
@@ -123,7 +169,10 @@ start() {
     drives+=(-drive "if=none,id=hd1,file=$dir/extra.qcow2,format=qcow2,discard=unmap"
              -device "virtio-blk-pci,drive=hd1,addr=0x10,serial=ilm-data")
   fi
-  [[ -f "$dir/vars.fd" ]] || cp "$VARS" "$dir/vars.fd"
+  if [[ ! -f "$dir/vars.fd" ]]; then
+    cp "$VARS" "$dir/vars.fd"
+    if [[ -n "${SECUREBOOT_ENROL:-}" ]]; then enrol "$SECUREBOOT_ENROL" "$dir/vars.fd"; fi
+  fi
 
   local o="${PORT_OFFSET:-0}" nic
   if [[ -n "${SEGMENT:-}" ]]; then

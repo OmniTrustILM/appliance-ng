@@ -200,6 +200,10 @@ type fakeTagger struct {
 	mu     sync.Mutex
 	tagged [][]bundle.ImageRef
 	err    error
+	// staged are the fingerprints of each check of a staged image, which fails with stagedErr from the stagedFrom-th on.
+	staged     [][]string
+	stagedFrom int
+	stagedErr  error
 }
 
 func (f *fakeTagger) TagImages(_ context.Context, images []bundle.ImageRef) error {

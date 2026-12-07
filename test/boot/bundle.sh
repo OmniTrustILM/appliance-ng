@@ -16,6 +16,8 @@
 # localhost:5005, see build/lib.sh) as test/<kind>:<version>-<arch> for cosign to sign it, and signed with
 # --tlog-upload=false --use-signing-config=false, so nothing reaches a public log. Needs go, jq, cosign v3 and oras
 # 1.4 or later.
+# With SECUREBOOT_KEY_DIR set (see build/lib.sh) the images were signed with that key, and the system bundle's release
+# manifest pins the fingerprints of its certificate and PCR key, so that the update checks the installer's signature.
 set -euo pipefail
 
 usage() { sed -n '7p' "$0" >&2; exit 2; }
@@ -42,6 +44,12 @@ if [[ "$kind" == system ]]; then
     built+=(--image "$REGISTRY/$name:$VERSION-$ARCH@$digest")
   done
   cp release.yaml "$work/root/release.yaml"
+  if [[ -n "$SECUREBOOT_KEY_DIR" ]]; then
+    signing="$(build/secureboot.sh fingerprint cert "$SECUREBOOT_KEY_DIR/uki-signing-cert.pem")"
+    pcr="$(build/secureboot.sh fingerprint pcr "$SECUREBOOT_KEY_DIR/pcr-signing-key.pem")"
+    SIGNING="$signing" PCR="$pcr" yq -i '.secureBoot = {"signingKeyFingerprint": strenv(SIGNING), "pcrKeyFingerprint": strenv(PCR)}' \
+      "$work/root/release.yaml"
+  fi
 elif [[ "$kind" != platform ]]; then
   die "KIND must be platform or system, not $kind"
 elif [[ "${SAME_ILM:-0}" == 1 ]]; then

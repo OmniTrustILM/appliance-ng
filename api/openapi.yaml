@@ -3651,6 +3651,11 @@ components:
           format: int64
         dataVolume:
           $ref: '#/components/schemas/DataVolume'
+        secureBoot:
+          type: string
+          description: >-
+            One of `enabled`, `disabled` or `unknown`: whether the node booted with Secure Boot enforced; `unknown`
+            while the node cannot be read. Absent before the first reading.
         tags:
           type: array
           items:
