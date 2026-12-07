@@ -234,12 +234,14 @@ func (c *Client) HasImage(ctx context.Context, ref string) (bool, error) {
 	return true, nil
 }
 
-// CheckStaged refuses, with secureboot.ErrNotSigned, the installer image im of the registry unless its kernel image is
-// signed by a certificate whose fingerprint is among enrolled.
-func (c *Client) CheckStaged(ctx context.Context, im bundle.ImageRef, enrolled []string) error {
+// CheckStaged refuses, with secureboot.ErrNotSigned, the installer image im of the registry unless its boot binaries
+// are signed by a certificate whose fingerprint is among enrolled. The binary being checked is kept in scratch, a
+// writable directory.
+func (c *Client) CheckStaged(ctx context.Context, im bundle.ImageRef, enrolled []string, scratch string) error {
 	ref, _, err := c.imageRefs(im)
 	if err != nil {
 		return err
 	}
-	return secureboot.CheckStaged(ctx, ref.String(), enrolled, c.options(ctx)...)
+	return secureboot.CheckStaged(ctx, ref.String(), enrolled, secureboot.WithRegistry(c.options(ctx)...),
+		secureboot.WithScratchDir(scratch))
 }

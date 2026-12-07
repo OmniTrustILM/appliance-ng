@@ -144,7 +144,7 @@ func (f *fakeTagger) stagedErrFrom(n int, err error) {
 }
 
 // CheckStaged records the check and refuses it as the test set up.
-func (f *fakeTagger) CheckStaged(_ context.Context, _ bundle.ImageRef, enrolled []string) error {
+func (f *fakeTagger) CheckStaged(_ context.Context, _ bundle.ImageRef, enrolled []string, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.staged = append(f.staged, slices.Clone(enrolled))
@@ -165,4 +165,69 @@ func TestRollingRefusesAPinWithoutAFingerprint(t *testing.T) {
 	if got := c.of(nodeWorker); len(got) != 0 {
 		t.Errorf("calls of a node %q, want none", got)
 	}
+}
+
+// TestRollingRefusesAnUnsignedReleaseOnANodeThatEnforcesSecureBoot refuses a release that names no key on a node that
+// enforces Secure Boot, which cannot boot it; a node that reports nothing is not refused for it.
+func TestRollingRefusesAnUnsignedReleaseOnANodeThatEnforcesSecureBoot(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.reportSecureBoot(map[string]string{nodeWorker: secureboot.Enabled})
+	if u := e.update(); u.Message != update.UnsignedImage {
+		t.Errorf("update %+v, want failed with %s", u, update.UnsignedImage)
+	}
+	if got := c.of(nodeWorker); len(got) != 0 {
+		t.Errorf("calls of a node %q, want none", got)
+	}
+	if got := e.tagger.stagedCalls(); len(got) != 0 {
+		t.Errorf("staged checks %v, want none: there is no key to compare with", got)
+	}
+}
+
+// TestSingleNodeUpdateChecksTheStagedImage applies the same rules to the system update of a single node, before it
+// installs anything.
+func TestSingleNodeUpdateChecksTheStagedImage(t *testing.T) {
+	run := func(t *testing.T, pinned bool, state string, stagedErr error) *systemEnv {
+		t.Helper()
+		e := newSystemEnv(t)
+		if pinned {
+			e.pinSecureBoot(enrolledFingerprint)
+		}
+		e.reportSecureBoot(map[string]string{"node": state})
+		e.tagger.stagedErr = stagedErr
+		old := e.oldManager()
+		if err := old.StartSystem(t.Context(), systemTo, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		e.waitHandedOver()
+		return e
+	}
+	refuse := func(t *testing.T, e *systemEnv) {
+		t.Helper()
+		jobs := e.newManager()
+		if err := jobs.Resume(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		e.handedBack(jobs, update.UnsignedImage)
+		if e.node.count("upgrade") != 0 || e.node.count("set") != 0 {
+			t.Errorf("Talos calls %q, want none: nothing is installed", e.node.called())
+		}
+	}
+	t.Run("unsigned image", func(t *testing.T) {
+		refuse(t, run(t, true, secureboot.Enabled, secureboot.ErrNotSigned))
+	})
+	t.Run("unknown state", func(t *testing.T) {
+		refuse(t, run(t, true, secureboot.Unknown, secureboot.ErrNotSigned))
+	})
+	t.Run("unsigned release on a node that enforces", func(t *testing.T) {
+		refuse(t, run(t, false, secureboot.Enabled, nil))
+	})
+	t.Run("disabled", func(t *testing.T) {
+		e := run(t, true, secureboot.Disabled, secureboot.ErrNotSigned)
+		if u := e.takeOver(); u.Step != update.StepDone {
+			t.Errorf("update %+v, want done", u)
+		}
+		if got := e.tagger.stagedCalls(); len(got) != 0 {
+			t.Errorf("staged checks %v, want none", got)
+		}
+	})
 }

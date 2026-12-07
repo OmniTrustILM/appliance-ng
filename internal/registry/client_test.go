@@ -816,10 +816,10 @@ func TestCheckStagedRefusesAnInstallerWithoutASignedKernelImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	fingerprint := strings.Repeat("AA:", 31) + "AA"
-	if err := c.CheckStaged(t.Context(), bundle.ImageRef{Ref: "ghcr.io/installer:v1", Digest: digestOf(t, installer)}, []string{fingerprint}); err == nil {
+	if err := c.CheckStaged(t.Context(), bundle.ImageRef{Ref: "ghcr.io/installer:v1", Digest: digestOf(t, installer)}, []string{fingerprint}, t.TempDir()); err == nil {
 		t.Error("CheckStaged accepted an image that holds no signed kernel image")
 	}
-	if err := c.CheckStaged(t.Context(), bundle.ImageRef{Ref: "zz.io/", Digest: digestOf(t, installer)}, []string{fingerprint}); err == nil {
+	if err := c.CheckStaged(t.Context(), bundle.ImageRef{Ref: "zz.io/", Digest: digestOf(t, installer)}, []string{fingerprint}, t.TempDir()); err == nil {
 		t.Error("CheckStaged of a reference without a repository: want an error")
 	}
 }

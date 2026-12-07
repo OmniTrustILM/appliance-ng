@@ -13,9 +13,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,31 +93,50 @@ func (s signer) sign(t *testing.T) []byte {
 	return pe.Bytes()
 }
 
-// installer pushes an installer image whose layer holds files, by name, and returns its reference.
+// installer pushes an installer image for amd64 whose layer holds files, by name, and returns its reference.
 func installer(t *testing.T, files map[string][]byte) string {
 	t.Helper()
-	var layer bytes.Buffer
-	tw := tar.NewWriter(&layer)
-	for name, data := range files {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data))}); err != nil {
+	return installerLayers(t, "amd64", files)
+}
+
+// installerLayers pushes an installer image of architecture arch with one layer for each of layers, in order, each
+// holding its files by name, and returns its reference.
+func installerLayers(t *testing.T, arch string, layers ...map[string][]byte) string {
+	t.Helper()
+	img := empty.Image
+	for _, files := range layers {
+		var layer bytes.Buffer
+		tw := tar.NewWriter(&layer)
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			data := files[name]
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write(data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tw.Write(data); err != nil {
+		var err error
+		img, err = mutate.AppendLayers(img, static.NewLayer(layer.Bytes(), types.OCIUncompressedLayer))
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := tw.Close(); err != nil {
+	cfg, err := img.ConfigFile()
+	if err != nil {
 		t.Fatal(err)
 	}
-	data := layer.Bytes()
-	l := static.NewLayer(data, types.OCIUncompressedLayer)
-	img, err := mutate.AppendLayers(empty.Image, l)
+	cfg.Architecture = arch
+	img, err = mutate.ConfigFile(img, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(ggcr.New(ggcr.Logger(log.New(io.Discard, "", 0))))
 	t.Cleanup(srv.Close)
-	ref, err := name.ParseReference(strings.TrimPrefix(srv.URL, "http://") + "/installer:1.0.0-amd64")
+	ref, err := name.ParseReference(strings.TrimPrefix(srv.URL, "http://") + "/installer:1.0.0-" + arch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,5 +194,90 @@ func TestCheckStagedReportsAnImageThatCannotBeRead(t *testing.T) {
 	}
 	if err := secureboot.CheckStaged(context.Background(), "not a reference", nil); err == nil {
 		t.Error("an invalid reference was accepted")
+	}
+}
+
+const (
+	kernel = "usr/install/amd64/vmlinuz.efi"
+	loader = "usr/install/amd64/systemd-boot.efi"
+)
+
+func TestCheckStagedChecksTheBootLoaderToo(t *testing.T) {
+	enrolled, other := newSigner(t), newSigner(t)
+	fingerprints := []string{enrolled.fingerprint()}
+	both := installer(t, map[string][]byte{kernel: enrolled.sign(t), loader: enrolled.sign(t)})
+	if err := secureboot.CheckStaged(context.Background(), both, fingerprints); err != nil {
+		t.Errorf("both binaries signed by the enrolled key: %v", err)
+	}
+	mixed := installer(t, map[string][]byte{kernel: enrolled.sign(t), loader: other.sign(t)})
+	if err := secureboot.CheckStaged(context.Background(), mixed, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+		t.Errorf("a boot loader signed by another key: err %v, want ErrNotSigned", err)
+	}
+}
+
+func TestCheckStagedReadsTheFinalFileSystem(t *testing.T) {
+	enrolled, other := newSigner(t), newSigner(t)
+	fingerprints := []string{enrolled.fingerprint()}
+	t.Run("a later layer removes the kernel image", func(t *testing.T) {
+		ref := installerLayers(t, "amd64", map[string][]byte{kernel: enrolled.sign(t)},
+			map[string][]byte{"usr/install/amd64/.wh.vmlinuz.efi": nil})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+			t.Errorf("err %v, want ErrNotSigned", err)
+		}
+	})
+	t.Run("a later layer replaces the kernel image with another key's", func(t *testing.T) {
+		ref := installerLayers(t, "amd64", map[string][]byte{kernel: enrolled.sign(t)}, map[string][]byte{kernel: other.sign(t)})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+			t.Errorf("err %v, want ErrNotSigned", err)
+		}
+	})
+	t.Run("a later layer replaces an unsigned kernel image with the enrolled key's", func(t *testing.T) {
+		ref := installerLayers(t, "amd64", map[string][]byte{kernel: other.sign(t)}, map[string][]byte{kernel: enrolled.sign(t)})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); err != nil {
+			t.Errorf("err %v", err)
+		}
+	})
+	t.Run("the kernel image is for another architecture", func(t *testing.T) {
+		ref := installerLayers(t, "amd64", map[string][]byte{"usr/install/arm64/vmlinuz.efi": enrolled.sign(t)})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+			t.Errorf("err %v, want ErrNotSigned", err)
+		}
+	})
+}
+
+func TestCheckStagedKeepsTheBinaryInTheScratchDir(t *testing.T) {
+	s := newSigner(t)
+	ref := installer(t, map[string][]byte{kernel: s.sign(t)})
+	dir := t.TempDir()
+	if err := secureboot.CheckStaged(context.Background(), ref, []string{s.fingerprint()}, secureboot.WithScratchDir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("%d files left in the scratch dir", len(left))
+	}
+	missing := filepath.Join(dir, "missing")
+	err := secureboot.CheckStaged(context.Background(), ref, []string{s.fingerprint()}, secureboot.WithScratchDir(missing))
+	if err == nil || errors.Is(err, secureboot.ErrNotSigned) {
+		t.Errorf("err %v, want a failure to keep the binary", err)
+	}
+}
+
+// TestCheckSignatureRefusesCorruptedExecutables corrupts each word of the headers of a signed executable: none may
+// stop the process, and each is refused or still verifies.
+func TestCheckSignatureRefusesCorruptedExecutables(t *testing.T) {
+	s := newSigner(t)
+	signed := s.sign(t)
+	for off := 0; off < 512; off += 2 {
+		for _, word := range [][]byte{{0xFF, 0xFF}, {0x00, 0x00}} {
+			bad := slices.Clone(signed)
+			copy(bad[off:], word)
+			if bytes.Equal(bad, signed) {
+				continue
+			}
+			err := secureboot.CheckSignature(bytes.NewReader(bad), []string{s.fingerprint()}, "")
+			if err != nil && !errors.Is(err, secureboot.ErrNotSigned) {
+				t.Fatalf("offset %d: %v", off, err)
+			}
+		}
 	}
 }

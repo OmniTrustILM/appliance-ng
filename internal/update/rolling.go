@@ -240,7 +240,7 @@ func (j *Jobs) updateNode(ctx context.Context, jb *job, i int) error {
 func (j *Jobs) drainNode(ctx context.Context, jb *job, i int) error {
 	n := &jb.status.Nodes[i]
 	if n.Deadline == nil {
-		if err := j.checkInstaller(ctx, jb, i); err != nil {
+		if err := j.checkNodeInstaller(ctx, jb, i); err != nil {
 			return err
 		}
 		n.Deadline = j.nodeDeadline()
@@ -272,45 +272,58 @@ func (j *Jobs) drainNode(ctx context.Context, jb *job, i int) error {
 	return nil
 }
 
-// checkInstaller refuses the i-th node's update, before the node is drained or anything else on it changes, when the
-// bundle's installer image is not signed by the key the release names: the node then stays on its version in service,
-// and the nodes updated before it are rolled back. A node that reports Secure Boot disabled boots whatever it is
-// installed with, and a release that names no key has nothing to compare with; neither is checked. A node whose state
-// is unknown is checked, and so is an image that cannot be read: it is refused as well. It runs once, as the node's
-// first step, before the node's wait for the cluster begins.
-func (j *Jobs) checkInstaller(ctx context.Context, jb *job, i int) error {
-	name := jb.status.Nodes[i].Name
-	md, dir, err := j.systemBundle(ctx, jb.status.To, StepTalos)
-	if err != nil {
-		return j.refuseNode(ctx, jb, i, Reason(err), err)
-	}
+// checkInstaller refuses the update of the node with host name node, empty on a single node, before the node is
+// drained or anything else on it changes, when the installer image of the bundle md, stored in dir, is not signed by the
+// key the release names. The nodes that boot what is installed on them are not checked: one that reports Secure Boot
+// disabled, and, because it has nothing to compare with, one of a release that names no key and that is not known to
+// enforce it. A node that enforces Secure Boot cannot boot an unsigned release, so that is refused. A node whose state
+// is unknown is checked against a pinned key, and an image that cannot be read is refused as well. The errors are
+// *Error, but for a failure to read the Appliance, which wraps errInterrupted and is tried again.
+func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, node string) error {
 	pin, err := secureBootPin(dir)
 	if err != nil {
-		return j.refuseNode(ctx, jb, i, InvalidBundle, err)
-	}
-	if pin == "" {
-		return nil
+		return &Error{Reason: InvalidBundle, step: StepTalos, err: err}
 	}
 	a, err := j.appliance(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errInterrupted, err)
 	}
-	if nodeSecureBoot(a, name) == secureboot.Disabled {
+	state := nodeSecureBoot(a, node)
+	switch {
+	case state == secureboot.Disabled:
+		return nil
+	case pin == "" && state == secureboot.Enabled:
+		return &Error{Reason: UnsignedImage, step: StepTalos, err: errors.New("the node enforces Secure Boot and the release names no signing key")}
+	case pin == "":
 		return nil
 	}
 	installer, ok := builtImage(md, installerImage)
 	if !ok {
-		return j.refuseNode(ctx, jb, i, ImagesMissing, errors.New("the bundle carries no installer"))
+		return &Error{Reason: ImagesMissing, step: StepTalos, err: errors.New("the bundle carries no installer")}
 	}
 	reg, err := j.deps.Registry(ctx)
 	if err == nil {
-		err = reg.CheckStaged(ctx, installer, []string{pin})
+		err = reg.CheckStaged(ctx, installer, []string{pin}, j.deps.Dir)
 	}
 	if err != nil {
-		return j.refuseNode(ctx, jb, i, UnsignedImage, err)
+		// The cause is kept as text: whatever it wraps, this is a refusal, not a failure to try again.
+		return &Error{Reason: UnsignedImage, step: StepTalos, err: errors.New(err.Error())}
 	}
-	j.deps.Log.Info("the installer image is signed by the key of the release", "node", name, "image", installer.Ref)
+	j.deps.Log.Info("the installer image is signed by the key of the release", "image", installer.Ref)
 	return nil
+}
+
+// checkNodeInstaller is checkInstaller for the i-th node of a cluster, run when the node's update starts: a refusal
+// fails the node's update, rolling back the nodes updated before it.
+func (j *Jobs) checkNodeInstaller(ctx context.Context, jb *job, i int) error {
+	md, dir, err := j.systemBundle(ctx, jb.status.To, StepTalos)
+	if err == nil {
+		err = j.checkInstaller(ctx, md, dir, jb.status.Nodes[i].Name)
+	}
+	if err != nil && !errors.Is(err, errInterrupted) {
+		return j.refuseNode(ctx, jb, i, Reason(err), err)
+	}
+	return err
 }
 
 // refuseNode fails the update of the i-th node for reason before anything on the node changed, so that it is not
@@ -320,14 +333,16 @@ func (j *Jobs) refuseNode(ctx context.Context, jb *job, i int, reason string, ca
 	return j.rollBackNodes(ctx, jb, -1, reason)
 }
 
-// nodeSecureBoot is the Secure Boot state the manager recorded for the node with host name name, unknown when it
-// recorded none.
+// nodeSecureBoot is the Secure Boot state the manager recorded for the node with host name name, or for the only
+// node when name is empty; unknown when it recorded none.
 func nodeSecureBoot(a *v1alpha1.Appliance, name string) string {
-	if a.Status.Cluster != nil {
-		for _, n := range a.Status.Cluster.Nodes {
-			if n.HostName == name && n.SecureBoot != "" {
-				return n.SecureBoot
-			}
+	if a.Status.Cluster == nil {
+		return secureboot.Unknown
+	}
+	nodes := a.Status.Cluster.Nodes
+	for _, n := range nodes {
+		if (n.HostName == name || name == "" && len(nodes) == 1) && n.SecureBoot != "" {
+			return n.SecureBoot
 		}
 	}
 	return secureboot.Unknown
