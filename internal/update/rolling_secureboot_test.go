@@ -153,3 +153,16 @@ func (f *fakeTagger) CheckStaged(_ context.Context, _ bundle.ImageRef, enrolled 
 	}
 	return f.stagedErr
 }
+
+// TestRollingRefusesAPinWithoutAFingerprint does not take a secureBoot block with no fingerprint for a release that
+// names no key.
+func TestRollingRefusesAPinWithoutAFingerprint(t *testing.T) {
+	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+	e.pinSecureBoot(`""`)
+	if u := e.update(); u.Message != update.InvalidBundle {
+		t.Errorf("update %+v, want failed with %s", u, update.InvalidBundle)
+	}
+	if got := c.of(nodeWorker); len(got) != 0 {
+		t.Errorf("calls of a node %q, want none", got)
+	}
+}

@@ -346,8 +346,11 @@ func secureBootPin(dir string) (string, error) {
 	if err := yaml.Unmarshal(data, &rel); err != nil {
 		return "", fmt.Errorf("read the release manifest: %w", err)
 	}
-	if rel.SecureBoot == nil {
+	switch {
+	case rel.SecureBoot == nil:
 		return "", nil
+	case rel.SecureBoot.SigningKeyFingerprint == "":
+		return "", errors.New("the release manifest names no signing key fingerprint under secureBoot")
 	}
 	return rel.SecureBoot.SigningKeyFingerprint, nil
 }
