@@ -58,7 +58,8 @@ sign() {
 # asn1_span <der> <content|attrs|signature> prints "<offset> <header length> <length>" of one element of an Authenticode
 # signature: the signed content (SpcIndirectDataContent), the signer's signed attributes, or the signature value.
 asn1_span() {
-  openssl asn1parse -inform DER -in "$1" | awk -v what="$2" '
+  local der="$1" element="$2"
+  openssl asn1parse -inform DER -in "$der" | awk -v what="$element" '
     function span(  f, h, n) {
       split($0, f, ":")
       match($0, /hl= *[0-9]+/); h = substr($0, RSTART + 3, RLENGTH - 3) + 0
@@ -73,7 +74,10 @@ asn1_span() {
 }
 
 # der_bytes <file> <offset> <count> writes count bytes of the file from the offset.
-der_bytes() { dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null; }
+der_bytes() {
+  local file="$1" offset="$2" count="$3"
+  dd if="$file" bs=1 skip="$offset" count="$count" 2>/dev/null
+}
 
 # verify_efi <efi> <cert> <workdir> succeeds when <cert>'s key made the Authenticode signature of <efi> and the
 # signature covers the digest of <efi>.
