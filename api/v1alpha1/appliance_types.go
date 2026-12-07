@@ -977,6 +977,10 @@ type NodeStatus struct {
 	// DataVolume is the size and free space of the node's data volume; unset while it cannot be read.
 	// +optional
 	DataVolume *VolumeStatus `json:"dataVolume,omitempty"`
+	// SecureBoot tells whether the node booted with Secure Boot enforced; unknown while it cannot be read.
+	// +kubebuilder:validation:Enum=enabled;disabled;unknown
+	// +optional
+	SecureBoot string `json:"secureBoot,omitempty"`
 	// +optional
 	// +listType=set
 	Tags []string `json:"tags,omitempty"`

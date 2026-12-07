@@ -31,6 +31,23 @@ function NodeState({ node }: Readonly<{ node: ClusterNode }>) {
   );
 }
 
+/** Secure Boot as the node reports it; only an enforcing node reads "Enabled", and one that is not is warned about. */
+function SecureBoot({ node }: Readonly<{ node: ClusterNode }>) {
+  switch (node.secureBoot) {
+    case 'enabled':
+      return <Badge tone="ok">Enabled</Badge>;
+    case 'disabled':
+      return (
+        <>
+          <Badge tone="bad">Disabled</Badge>
+          <div className={NOTE}>This node does not check the signature of the software it boots.</div>
+        </>
+      );
+    default:
+      return <Badge tone="muted">Unknown</Badge>;
+  }
+}
+
 const SMALL = '!h-8 !px-3 !text-[13px]';
 
 /** The actions a node offers: Replace only for a node that is down. */
@@ -81,6 +98,7 @@ function NodeRow({ cluster, node, locked, onAsk, onEditTags }: RowProps) {
       <td className={`${CELL} text-[13px]`}>
         {node.dataVolume ? `${formatBytes(node.dataVolume.freeBytes)} free of ${formatBytes(node.dataVolume.sizeBytes)}` : 'Unknown'}
       </td>
+      <td className={CELL}><SecureBoot node={node} /></td>
       <td className={`${CELL} text-[13px]`}>
         <div className="font-mono">{node.tags.length > 0 ? node.tags.join(', ') : '—'}</div>
         <Button variant="secondary" className={`mt-1.5 ${SMALL}`} aria-label={`Edit the tags of ${node.hostName}`} onClick={() => onEditTags(node)}>Edit</Button>
@@ -93,16 +111,16 @@ function NodeRow({ cluster, node, locked, onAsk, onEditTags }: RowProps) {
 type TableProps = Readonly<{ cluster: Cluster; locked: boolean } & Handlers>;
 
 /**
- * The nodes of the cluster with their role, status, versions, size, free space, tags, the roles they hold and the
+ * The nodes of the cluster with their role, status, versions, size, free space, Secure Boot state, tags, the roles they hold and the
  * actions on them, which are off while locked; tags can be edited at any time.
  */
 export function NodeTable({ cluster, locked, onAsk, onEditTags }: TableProps) {
   return (
     <div className="-mx-5 overflow-x-auto sm:mx-0">
-      <table className="w-full min-w-[980px] border-collapse text-left text-sm">
+      <table className="w-full min-w-[1060px] border-collapse text-left text-sm">
         <thead className="text-xs uppercase tracking-[0.06em] text-content-subtle">
           <tr>
-            {['Node', 'Role', 'Status', 'Versions', 'Size', 'Data volume', 'Tags', 'Actions'].map((h) => (
+            {['Node', 'Role', 'Status', 'Versions', 'Size', 'Data volume', 'Secure Boot', 'Tags', 'Actions'].map((h) => (
               <th key={h} scope="col" className={`${CELL} font-semibold`}>{h}</th>
             ))}
           </tr>
