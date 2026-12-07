@@ -100,6 +100,21 @@ make_installer "$work/replaced.tar" "$layer" "$work/rep"
 check "verify checks the UKI a later layer replaced" "$script" verify "$work/replaced.tar" "$work/b/uki-signing-cert.pem"
 check_not "verify refuses the replaced UKI's old key" "$script" verify "$work/replaced.tar" "$work/a/uki-signing-cert.pem"
 
+# An opaque marker (.wh..wh..opq) hides everything below its directory that earlier layers hold, but not what its own
+# layer adds. It counts in the UKI's directory, in an ancestor of it and in the root.
+for dir in usr/install/amd64 usr/install usr .; do
+  name="opaque-${dir//\//_}"
+  mkdir -p "$work/$name/$dir"
+  touch "$work/$name/$dir/.wh..wh..opq"
+  make_installer "$work/$name.tar" "$layer" "$work/$name"
+  check_not "verify refuses an installer image whose UKI an opaque marker in $dir hid" "$script" verify "$work/$name.tar" "$work/a/uki-signing-cert.pem"
+  mkdir -p "$work/$name-keep/usr/install/amd64"
+  touch "$work/$name-keep/$dir/.wh..wh..opq"
+  cp "$work/signed.efi" "$work/$name-keep/usr/install/amd64/vmlinuz.efi"
+  make_installer "$work/$name-keep.tar" "$layer" "$work/$name-keep"
+  check "verify keeps the UKI added beside an opaque marker in $dir" "$script" verify "$work/$name-keep.tar" "$work/a/uki-signing-cert.pem"
+done
+
 want_cert="$(openssl x509 -in "$work/a/uki-signing-cert.pem" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 want_pcr="$(openssl pkey -in "$work/a/pcr-signing-key.pem" -pubout -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 # The script's temporary files must be gone after a successful and a failed verify.

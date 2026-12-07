@@ -105,7 +105,7 @@ verify_efi() {
 
 # uki_files <tar> <dir> extracts the signed UKIs of an installer image tar (docker save layout) into <dir> as the image
 # holds them: the layers are applied in order, so a later layer replaces a UKI of an earlier one, and a whiteout
-# (.wh.<name>, or an opaque directory .wh..wh..opaque) in a later layer removes it. A UKI is stored as
+# (.wh.<name>, or the opaque marker .wh..wh..opq of a directory, which may be the root) in a later layer removes it. A UKI is stored as
 # uki-<path with / as _>.efi.
 uki_files() {
   local tar="$1" dir="$2" layer member path target
@@ -115,7 +115,8 @@ uki_files() {
     while read -r member; do
       path="${member#./}"
       case "$path" in
-        */.wh..wh..opaque) target="${path%/.wh..wh..opaque}/" ;;
+        .wh..wh..opq) target="" ;;
+        */.wh..wh..opq) target="${path%/.wh..wh..opq}/" ;;
         .wh.*) target="${path#.wh.}" ;;
         */.wh.*) target="${path%/*}/${path##*/.wh.}" ;;
         *) continue ;;
