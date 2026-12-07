@@ -115,6 +115,31 @@ for dir in usr/install/amd64 usr/install usr .; do
   check "verify keeps the UKI added beside an opaque marker in $dir" "$script" verify "$work/$name-keep.tar" "$work/a/uki-signing-cert.pem"
 done
 
+# A layer that cannot be read must fail the check, not be skipped.
+corrupt="$work/corrupt"
+mkdir -p "$corrupt"
+(cd "$layer" && tar -czf "$corrupt/layer0.tar.gz" .)
+echo "not an archive" >"$corrupt/layer1.tar.gz"
+printf '[{"Layers":["layer0.tar.gz","layer1.tar.gz"]}]' >"$corrupt/manifest.json"
+(cd "$corrupt" && tar -cf "$work/corrupt.tar" manifest.json layer0.tar.gz layer1.tar.gz)
+check_not "verify refuses an installer image with an unreadable layer" "$script" verify "$work/corrupt.tar" "$work/a/uki-signing-cert.pem"
+
+# A later layer that puts a file or a symlink where a directory above the UKI was removes everything below it, and a
+# link in place of the UKI is no UKI.
+for dir in usr/install/amd64 usr/install usr; do
+  for kind in file symlink; do
+    name="replaced-${dir//\//_}-$kind"
+    mkdir -p "$work/$name/$(dirname "$dir")"
+    if [[ "$kind" == file ]]; then touch "$work/$name/$dir"; else ln -s /elsewhere "$work/$name/$dir"; fi
+    make_installer "$work/$name.tar" "$layer" "$work/$name"
+    check_not "verify refuses an installer image whose $dir became a $kind" "$script" verify "$work/$name.tar" "$work/a/uki-signing-cert.pem"
+  done
+done
+mkdir -p "$work/linked/usr/install/amd64"
+ln -s /elsewhere "$work/linked/usr/install/amd64/vmlinuz.efi"
+make_installer "$work/linked.tar" "$layer" "$work/linked"
+check_not "verify refuses a symlink in place of the UKI" "$script" verify "$work/linked.tar" "$work/a/uki-signing-cert.pem"
+
 want_cert="$(openssl x509 -in "$work/a/uki-signing-cert.pem" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 want_pcr="$(openssl pkey -in "$work/a/pcr-signing-key.pem" -pubout -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 # The script's temporary files must be gone after a successful and a failed verify.
