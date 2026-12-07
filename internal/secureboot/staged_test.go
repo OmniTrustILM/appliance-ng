@@ -18,7 +18,9 @@ import (
 	"math/big"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -311,5 +313,73 @@ func TestCheckStagedRefusesAChangedCodeSection(t *testing.T) {
 	ref = installer(t, map[string][]byte{kernel: changed})
 	if err := secureboot.CheckStaged(context.Background(), ref, []string{s.fingerprint()}); !errors.Is(err, secureboot.ErrNotSigned) {
 		t.Errorf("err %v, want ErrNotSigned", err)
+	}
+}
+
+// TestCheckStagedHonoursOpaqueDirectories treats the opaque marker of a directory, which may be an ancestor of the
+// kernel image's or the root, as hiding what earlier layers hold below it, but not what its own layer adds.
+func TestCheckStagedHonoursOpaqueDirectories(t *testing.T) {
+	s := newSigner(t)
+	fingerprints := []string{s.fingerprint()}
+	for _, dir := range []string{"usr/install/amd64", "usr/install", "usr", ""} {
+		marker := path.Join(dir, ".wh..wh..opq")
+		t.Run("hidden by "+marker, func(t *testing.T) {
+			ref := installerLayers(t, "amd64", map[string][]byte{kernel: s.sign(t)}, map[string][]byte{marker: nil})
+			if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+				t.Errorf("err %v, want ErrNotSigned", err)
+			}
+		})
+		t.Run("added beside "+marker, func(t *testing.T) {
+			ref := installerLayers(t, "amd64", map[string][]byte{marker: nil, kernel: s.sign(t)})
+			if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); err != nil {
+				t.Errorf("err %v", err)
+			}
+		})
+	}
+	t.Run("a directory whiteout above the kernel image", func(t *testing.T) {
+		ref := installerLayers(t, "amd64", map[string][]byte{kernel: s.sign(t)}, map[string][]byte{"usr/.wh.install": nil})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+			t.Errorf("err %v, want ErrNotSigned", err)
+		}
+	})
+	t.Run("an unsigned kernel image that a later layer removed", func(t *testing.T) {
+		other := newSigner(t)
+		ref := installerLayers(t, "amd64", map[string][]byte{kernel: other.sign(t)},
+			map[string][]byte{"usr/install/amd64/.wh.vmlinuz.efi": nil}, map[string][]byte{kernel: s.sign(t)})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); err != nil {
+			t.Errorf("err %v", err)
+		}
+	})
+}
+
+// TestCheckSignatureRefusesACertificateRecordWithoutALength refuses an executable whose certificate table holds a
+// record of length 0, which the parser would take for a request of about 4 GiB, without allocating it.
+func TestCheckSignatureRefusesACertificateRecordWithoutALength(t *testing.T) {
+	s := newSigner(t)
+	bad := s.sign(t)
+	f, err := pe.NewFile(bytes.NewReader(bad))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table uint32
+	switch h := f.OptionalHeader.(type) {
+	case *pe.OptionalHeader64:
+		table = h.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress
+	case *pe.OptionalHeader32:
+		table = h.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress
+	}
+	if table == 0 {
+		t.Fatal("the signed executable has no certificate table")
+	}
+	copy(bad[table:], []byte{0, 0, 0, 0}) // the record's length; its revision stays 0x0200
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err = secureboot.CheckSignature(bytes.NewReader(bad), []string{s.fingerprint()}, "")
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, secureboot.ErrNotSigned) {
+		t.Errorf("err %v, want ErrNotSigned", err)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+		t.Errorf("%d bytes allocated for a refused executable", got)
 	}
 }
