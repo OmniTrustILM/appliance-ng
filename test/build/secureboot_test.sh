@@ -25,16 +25,18 @@ check_not() { # check_not <name> <command...>: the command must fail; if it succ
 # make_keys <dir> <name> writes the three files the imager reads: the UKI signing key and certificate (a CA
 # certificate with TLS but no code-signing usage, as talosctl makes it) and the PCR signing key.
 make_keys() {
-  mkdir -p "$1"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/O=$2" -keyout "$1/uki-signing-key.pem" \
-    -out "$1/uki-signing-cert.pem" -addext basicConstraints=critical,CA:TRUE \
+  local dir="$1" name="$2"
+  mkdir -p "$dir"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/O=$name" -keyout "$dir/uki-signing-key.pem" \
+    -out "$dir/uki-signing-cert.pem" -addext basicConstraints=critical,CA:TRUE \
     -addext keyUsage=critical,digitalSignature,keyCertSign -addext extendedKeyUsage=serverAuth,clientAuth 2>/dev/null
-  openssl genrsa -out "$1/pcr-signing-key.pem" 2048 2>/dev/null
+  openssl genrsa -out "$dir/pcr-signing-key.pem" 2048 2>/dev/null
 }
 
 # make_efi <file> writes a minimal PE32+ EFI application, which Authenticode can sign.
 make_efi() {
-  python3 - "$1" <<'PY'
+  local file="$1"
+  python3 - "$file" <<'PY'
 import struct, sys
 opt = struct.pack("<HBBIIIIIQIIHHHHHHIIIIHHQQQQII", 0x20B, 0, 0, 0x200, 0, 0, 0x1000, 0x1000, 0x400000, 0x1000, 0x200,
                   0, 0, 0, 0, 0, 0, 0x2000, 0x200, 0, 10, 0, 0, 0, 0, 0, 0, 0, 16)

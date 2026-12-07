@@ -17,19 +17,23 @@ export LC_ALL=C
 
 log() { echo "[secureboot] $*" >&2; }
 die() { log "error: $*"; exit 1; }
-need() { command -v "$1" >/dev/null || die "$1 is required"; }
+need() {
+  local tool="$1"
+  command -v "$tool" >/dev/null || die "$tool is required"
+}
 
 # colon_hex prints the hex digest on stdin as upper-case pairs separated by colons.
 colon_hex() { tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//'; }
 digest_hex() { openssl dgst -sha256 -r | cut -d' ' -f1; }
 
 fingerprint() {
+  local kind="${1:-}" file="${2:-}"
   need openssl
-  [[ -f "${2:-}" ]] || die "fingerprint $1: $2 is not a file"
-  case "$1" in
-    cert) openssl x509 -in "$2" -outform DER | digest_hex | colon_hex ;;
-    pcr) openssl pkey -in "$2" -pubout -outform DER | digest_hex | colon_hex ;;
-    *) die "fingerprint: want cert or pcr, not $1" ;;
+  [[ -f "$file" ]] || die "fingerprint $kind: $file is not a file"
+  case "$kind" in
+    cert) openssl x509 -in "$file" -outform DER | digest_hex | colon_hex ;;
+    pcr) openssl pkey -in "$file" -pubout -outform DER | digest_hex | colon_hex ;;
+    *) die "fingerprint: want cert or pcr, not $kind" ;;
   esac
 }
 
