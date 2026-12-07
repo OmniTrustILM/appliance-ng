@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path"
 	"slices"
@@ -192,7 +191,13 @@ func (e *layerEdit) binary(name string, h *tar.Header, body io.Reader) error {
 	if _, ok := bootBinary(name); !ok {
 		return nil
 	}
-	if h.Typeflag != tar.TypeReg {
+	switch h.Typeflag {
+	case tar.TypeReg:
+	case tar.TypeDir:
+		// The path becomes a directory: the file lower layers hold there is gone.
+		e.removed = append(e.removed, func(file string) bool { return file == name || strings.HasPrefix(file, name+"/") })
+		return nil
+	default:
 		e.added[name] = fmt.Errorf("%w: not a regular file", ErrNotSigned)
 		return nil
 	}
@@ -204,14 +209,19 @@ func (e *layerEdit) binary(name string, h *tar.Header, body io.Reader) error {
 	return nil
 }
 
-// applyTo removes from final what the layer hides, then adds the boot binaries the layer holds.
+// applyTo removes from final what the layer hides, then adds the boot binaries the layer holds that it leaves reachable:
+// an ancestor that the layer makes a file or a link hides them whatever the order in the archive.
 func (e *layerEdit) applyTo(final map[string]error) {
 	for file := range final {
 		if slices.ContainsFunc(e.removed, func(gone func(string) bool) bool { return gone(file) }) || underNotDir(file, e.notDirs) {
 			delete(final, file)
 		}
 	}
-	maps.Copy(final, e.added)
+	for file, err := range e.added {
+		if !underNotDir(file, e.notDirs) {
+			final[file] = err
+		}
+	}
 }
 
 // hasKernel tells whether kernels, by architecture, holds the kernel image of arch, or of any when arch is empty.

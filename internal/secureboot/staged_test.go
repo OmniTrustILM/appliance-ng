@@ -555,3 +555,44 @@ func certificateTable(t *testing.T, executable []byte) uint32 {
 	t.Fatal("the executable has no optional header")
 	return 0
 }
+
+// TestCheckStagedMasksWithinTheLayerAndKeepsMetadataDirectories hides a kernel image behind an ancestor that its own
+// layer makes a file or a link, in either order, keeps it behind directory entries that only carry metadata, and drops
+// it where a later layer puts a directory on its path.
+func TestCheckStagedMasksWithinTheLayerAndKeepsMetadataDirectories(t *testing.T) {
+	s := newSigner(t)
+	fingerprints := []string{s.fingerprint()}
+	signed := tarEntry{hdr: tar.Header{Name: kernel, Mode: 0o644, Size: int64(len(s.sign(t)))}, data: s.sign(t)}
+	symlink := tarEntry{hdr: tar.Header{Name: "usr/install/amd64", Typeflag: tar.TypeSymlink, Linkname: "elsewhere", Mode: 0o777}}
+	file := tarEntry{hdr: tar.Header{Name: "usr/install", Mode: 0o644, Size: 1}, data: []byte("x")}
+	dir := func(name string) tarEntry {
+		return tarEntry{hdr: tar.Header{Name: name, Typeflag: tar.TypeDir, Mode: 0o755}}
+	}
+	refused := map[string][]tarEntry{
+		"the kernel image, then a link to its directory": {signed, symlink},
+		"a link to its directory, then the kernel image": {symlink, signed},
+		"the kernel image, then a file for usr/install":  {signed, file},
+		"a file for usr/install, then the kernel image":  {file, signed},
+	}
+	for name, entries := range refused {
+		t.Run(name, func(t *testing.T) {
+			ref := installerEntries(t, "amd64", entries)
+			if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+				t.Errorf("err %v, want ErrNotSigned", err)
+			}
+		})
+	}
+	t.Run("directory entries that only carry metadata", func(t *testing.T) {
+		ref := installerEntries(t, "amd64", []tarEntry{signed},
+			[]tarEntry{dir("usr"), dir("usr/install"), dir("usr/install/amd64")}, []tarEntry{dir("usr/install/amd64/")})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); err != nil {
+			t.Errorf("err %v", err)
+		}
+	})
+	t.Run("a directory on the kernel image's path", func(t *testing.T) {
+		ref := installerEntries(t, "amd64", []tarEntry{signed}, []tarEntry{dir(kernel)})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+			t.Errorf("err %v, want ErrNotSigned", err)
+		}
+	})
+}
