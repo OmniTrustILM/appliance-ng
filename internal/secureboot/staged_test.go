@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"debug/pe"
 	"errors"
 	"fmt"
 	"io"
@@ -279,5 +280,36 @@ func TestCheckSignatureRefusesCorruptedExecutables(t *testing.T) {
 				t.Fatalf("offset %d: %v", off, err)
 			}
 		}
+	}
+}
+
+// TestCheckStagedRefusesAChangedCodeSection flips one byte inside a section of an executable signed with the enrolled
+// key, leaving its headers and certificate as they are: the signature no longer covers the file.
+func TestCheckStagedRefusesAChangedCodeSection(t *testing.T) {
+	s := newSigner(t)
+	signed := s.sign(t)
+	f, err := pe.NewFile(bytes.NewReader(signed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var section *pe.Section
+	for _, sec := range f.Sections {
+		if sec.Size > 0 {
+			section = sec
+			break
+		}
+	}
+	if section == nil {
+		t.Fatal("the test executable has no section with content")
+	}
+	changed := slices.Clone(signed)
+	changed[section.Offset+section.Size/2] ^= 0xFF
+	ref := installer(t, map[string][]byte{kernel: signed})
+	if err := secureboot.CheckStaged(context.Background(), ref, []string{s.fingerprint()}); err != nil {
+		t.Fatalf("the unchanged executable: %v", err)
+	}
+	ref = installer(t, map[string][]byte{kernel: changed})
+	if err := secureboot.CheckStaged(context.Background(), ref, []string{s.fingerprint()}); !errors.Is(err, secureboot.ErrNotSigned) {
+		t.Errorf("err %v, want ErrNotSigned", err)
 	}
 }

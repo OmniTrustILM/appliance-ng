@@ -73,6 +73,7 @@ func TestRollingAbortsNodeOnUnsignedImage(t *testing.T) {
 func TestRollingChecksTheImageOfEachNode(t *testing.T) {
 	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
 	e.pinSecureBoot(enrolledFingerprint)
+	e.reportSecureBoot(map[string]string{nodeName: secureboot.Enabled, nodeB: secureboot.Enabled, nodeC: secureboot.Enabled, nodeWorker: secureboot.Enabled})
 	e.tagger.stagedErrFrom(2, secureboot.ErrNotSigned)
 	u := e.update()
 	if u.Message != update.UnsignedImage {
@@ -120,6 +121,7 @@ func TestRollingSkipsTheCheckWithoutSecureBoot(t *testing.T) {
 func TestRollingReportsAnImageThatCannotBeChecked(t *testing.T) {
 	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
 	e.pinSecureBoot(enrolledFingerprint)
+	e.reportSecureBoot(map[string]string{nodeWorker: secureboot.Unknown})
 	e.tagger.stagedErr = errors.New("registry unreachable")
 	if u := e.update(); u.Message != update.UnsignedImage {
 		t.Errorf("update %+v, want failed with %s", u, update.UnsignedImage)
@@ -167,19 +169,23 @@ func TestRollingRefusesAPinWithoutAFingerprint(t *testing.T) {
 	}
 }
 
-// TestRollingRefusesAnUnsignedReleaseOnANodeThatEnforcesSecureBoot refuses a release that names no key on a node that
-// enforces Secure Boot, which cannot boot it; a node that reports nothing is not refused for it.
-func TestRollingRefusesAnUnsignedReleaseOnANodeThatEnforcesSecureBoot(t *testing.T) {
-	e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
-	e.reportSecureBoot(map[string]string{nodeWorker: secureboot.Enabled})
-	if u := e.update(); u.Message != update.UnsignedImage {
-		t.Errorf("update %+v, want failed with %s", u, update.UnsignedImage)
-	}
-	if got := c.of(nodeWorker); len(got) != 0 {
-		t.Errorf("calls of a node %q, want none", got)
-	}
-	if got := e.tagger.stagedCalls(); len(got) != 0 {
-		t.Errorf("staged checks %v, want none: there is no key to compare with", got)
+// TestRollingRefusesAnUnsignedReleaseUnlessTheNodeIsKnownToBoot refuses a release that names no key on a node that
+// enforces Secure Boot, which cannot boot it, and on one whose state is unknown or unrecorded.
+func TestRollingRefusesAnUnsignedReleaseUnlessTheNodeIsKnownToBoot(t *testing.T) {
+	for _, state := range []string{secureboot.Enabled, secureboot.Unknown, ""} {
+		t.Run("node "+state, func(t *testing.T) {
+			e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+			e.reportSecureBoot(map[string]string{nodeWorker: state})
+			if u := e.update(); u.Message != update.UnsignedImage {
+				t.Errorf("update %+v, want failed with %s", u, update.UnsignedImage)
+			}
+			if got := c.of(nodeWorker); len(got) != 0 {
+				t.Errorf("calls of a node %q, want none", got)
+			}
+			if got := e.tagger.stagedCalls(); len(got) != 0 {
+				t.Errorf("staged checks %v, want none: there is no key to compare with", got)
+			}
+		})
 	}
 }
 
@@ -220,6 +226,9 @@ func TestSingleNodeUpdateChecksTheStagedImage(t *testing.T) {
 	})
 	t.Run("unsigned release on a node that enforces", func(t *testing.T) {
 		refuse(t, run(t, false, secureboot.Enabled, nil))
+	})
+	t.Run("unsigned release on a node of unknown state", func(t *testing.T) {
+		refuse(t, run(t, false, secureboot.Unknown, nil))
 	})
 	t.Run("disabled", func(t *testing.T) {
 		e := run(t, true, secureboot.Disabled, secureboot.ErrNotSigned)

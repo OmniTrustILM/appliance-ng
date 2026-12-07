@@ -27,6 +27,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/bundle"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 	"github.com/OmniTrustILM/appliance-ng/internal/update"
 )
@@ -332,6 +333,7 @@ func newSystemEnvWith(t *testing.T, kubernetes string) *systemEnv {
 	e.talos, e.applier, e.console = e.node, e.manifests, e.consoleCheck
 	e.resetNode()
 	e.storeSystemBundle()
+	e.reportSecureBoot(map[string]string{"node": secureboot.Disabled})
 	e.updateStatus(func(st *v1alpha1.ApplianceStatus) {
 		st.Versions.Kubernetes = oldKubernetes
 		st.Updates.Loaded = append(st.Updates.Loaded, v1alpha1.BundleInfo{

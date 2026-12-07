@@ -274,11 +274,11 @@ func (j *Jobs) drainNode(ctx context.Context, jb *job, i int) error {
 
 // checkInstaller refuses the update of the node with host name node, empty on a single node, before the node is
 // drained or anything else on it changes, when the installer image of the bundle md, stored in dir, is not signed by the
-// key the release names. The nodes that boot what is installed on them are not checked: one that reports Secure Boot
-// disabled, and, because it has nothing to compare with, one of a release that names no key and that is not known to
-// enforce it. A node that enforces Secure Boot cannot boot an unsigned release, so that is refused. A node whose state
-// is unknown is checked against a pinned key, and an image that cannot be read is refused as well. The errors are
-// *Error, but for a failure to read the Appliance, which wraps errInterrupted and is tried again.
+// key the release names. Only a node that positively reports Secure Boot disabled is not checked: it boots what is
+// installed on it. Any other node, one that enforces it or whose state is unknown or unrecorded, cannot be told to boot
+// an unsigned image, so a release that names no key is refused for it; the refusal is cheap to repeat once the state
+// is read again. An image that cannot be read is refused as well. The errors are *Error, but for a failure to read the
+// Appliance, which wraps errInterrupted and is tried again.
 func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, node string) error {
 	pin, err := secureBootPin(dir)
 	if err != nil {
@@ -292,10 +292,9 @@ func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, nod
 	switch {
 	case state == secureboot.Disabled:
 		return nil
-	case pin == "" && state == secureboot.Enabled:
-		return &Error{Reason: UnsignedImage, step: StepTalos, err: errors.New("the node enforces Secure Boot and the release names no signing key")}
 	case pin == "":
-		return nil
+		return &Error{Reason: UnsignedImage, step: StepTalos, err: fmt.Errorf(
+			"the release names no signing key and the node does not report Secure Boot disabled (%s)", state)}
 	}
 	installer, ok := builtImage(md, installerImage)
 	if !ok {

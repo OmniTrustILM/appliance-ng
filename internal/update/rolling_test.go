@@ -26,6 +26,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 	"github.com/OmniTrustILM/appliance-ng/internal/update"
 )
@@ -208,6 +209,11 @@ func newClusterEnv(t *testing.T, voting []string, workers ...string) (*systemEnv
 		c.nodes[name] = &fakeNode{e: e, name: name, log: c.log, kube: oldKubernetes, talos: oldTalos, extension: fromBundle}
 		e.addNode(name, role == v1alpha1.NodeRoleVoting)
 	}
+	states := map[string]string{}
+	for _, entry := range entries {
+		states[strings.TrimSuffix(entry.HostName, domain)] = secureboot.Disabled
+	}
+	e.reportSecureBoot(states)
 	ds := e.createDaemonSet()
 	for _, name := range append([]string{nodeName}, append(slices.Clone(voting), workers...)...) {
 		e.createDaemonSetPod(ds, name)
@@ -293,6 +299,9 @@ func (c *fakeCluster) join(name string) {
 	e.createDaemonSetPod(e.daemonSet(), name)
 	e.setSpec(func(a *v1alpha1.Appliance) {
 		a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes, v1alpha1.ClusterNode{HostName: name + domain, Role: v1alpha1.NodeRoleWorker})
+	})
+	e.updateStatus(func(st *v1alpha1.ApplianceStatus) {
+		st.Cluster.Nodes = append(st.Cluster.Nodes, v1alpha1.NodeStatus{HostName: name + domain, SecureBoot: secureboot.Disabled})
 	})
 	e.t.Cleanup(func() { _ = e.c.Delete(context.Background(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}) })
 }
