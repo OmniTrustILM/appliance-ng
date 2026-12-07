@@ -126,57 +126,92 @@ func scanLayer(l v1.Layer, final map[string]error, enrolled []string, scratch st
 			err = fmt.Errorf("read a layer of the installer image: %w", cerr)
 		}
 	}()
-	var removed []func(file string) bool
-	added := map[string]error{}
-	// notDirs are the paths the layer makes anything but a directory: nothing below them is reachable any more.
-	notDirs := map[string]bool{}
-	tr := tar.NewReader(rc)
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("read a layer of the installer image: %w", err)
-		}
-		name := strings.TrimPrefix(path.Clean(h.Name), "/")
-		dir, base := path.Split(name)
-		dir = strings.TrimSuffix(dir, "/")
-		switch {
-		case base == opaque:
-			removed = append(removed, func(file string) bool { return dir == "" || strings.HasPrefix(file, dir+"/") })
-		case strings.HasPrefix(base, ".wh."):
-			target := path.Join(dir, strings.TrimPrefix(base, ".wh."))
-			removed = append(removed, func(file string) bool { return file == target || strings.HasPrefix(file, target+"/") })
-		default:
-			if h.Typeflag != tar.TypeDir {
-				notDirs[name] = true
-			}
-			if _, ok := bootBinary(name); !ok {
-				continue
-			}
-			if h.Typeflag != tar.TypeReg {
-				added[name] = fmt.Errorf("%w: not a regular file", ErrNotSigned)
-				continue
-			}
-			err := checkSignature(tr, enrolled, scratch)
-			if err != nil && !errors.Is(err, ErrNotSigned) {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			added[name] = err
-		}
+	edit := layerEdit{added: map[string]error{}, notDirs: map[string]bool{}, enrolled: enrolled, scratch: scratch}
+	if err := edit.read(rc); err != nil {
+		return err
 	}
-	for file := range final {
-		if slices.ContainsFunc(removed, func(gone func(string) bool) bool { return gone(file) }) || underNotDir(file, notDirs) {
-			delete(final, file)
-		}
-	}
-	maps.Copy(final, added)
+	edit.applyTo(final)
 	// Drain what the archive reader left, so that the layer's digest is verified.
 	if _, err := io.Copy(io.Discard, rc); err != nil {
 		return fmt.Errorf("read a layer of the installer image: %w", err)
 	}
 	return nil
+}
+
+// layerEdit is what a layer does to the file system below it, as far as the boot binaries go.
+type layerEdit struct {
+	// removed tell whether a file is hidden by a whiteout or an opaque marker of the layer.
+	removed []func(file string) bool
+	// added are the boot binaries the layer holds, each with the outcome of its check.
+	added map[string]error
+	// notDirs are the paths the layer makes anything but a directory: nothing below them is reachable any more.
+	notDirs  map[string]bool
+	enrolled []string
+	scratch  string
+}
+
+// read collects the edit from the layer archive r.
+func (e *layerEdit) read(r io.Reader) error {
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read a layer of the installer image: %w", err)
+		}
+		if err := e.entry(h, tr); err != nil {
+			return err
+		}
+	}
+}
+
+// entry collects the edit one archive entry makes; body reads its content.
+func (e *layerEdit) entry(h *tar.Header, body io.Reader) error {
+	name := strings.TrimPrefix(path.Clean(h.Name), "/")
+	dir, base := path.Split(name)
+	dir = strings.TrimSuffix(dir, "/")
+	switch {
+	case base == opaque:
+		e.removed = append(e.removed, func(file string) bool { return dir == "" || strings.HasPrefix(file, dir+"/") })
+	case strings.HasPrefix(base, ".wh."):
+		target := path.Join(dir, strings.TrimPrefix(base, ".wh."))
+		e.removed = append(e.removed, func(file string) bool { return file == target || strings.HasPrefix(file, target+"/") })
+	default:
+		if h.Typeflag != tar.TypeDir {
+			e.notDirs[name] = true
+		}
+		return e.binary(name, h, body)
+	}
+	return nil
+}
+
+// binary checks the entry name, when it is a boot binary, and records the outcome.
+func (e *layerEdit) binary(name string, h *tar.Header, body io.Reader) error {
+	if _, ok := bootBinary(name); !ok {
+		return nil
+	}
+	if h.Typeflag != tar.TypeReg {
+		e.added[name] = fmt.Errorf("%w: not a regular file", ErrNotSigned)
+		return nil
+	}
+	err := checkSignature(body, e.enrolled, e.scratch)
+	if err != nil && !errors.Is(err, ErrNotSigned) {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	e.added[name] = err
+	return nil
+}
+
+// applyTo removes from final what the layer hides, then adds the boot binaries the layer holds.
+func (e *layerEdit) applyTo(final map[string]error) {
+	for file := range final {
+		if slices.ContainsFunc(e.removed, func(gone func(string) bool) bool { return gone(file) }) || underNotDir(file, e.notDirs) {
+			delete(final, file)
+		}
+	}
+	maps.Copy(final, e.added)
 }
 
 // hasKernel tells whether kernels, by architecture, holds the kernel image of arch, or of any when arch is empty.
@@ -230,20 +265,29 @@ func checkSignature(pe io.Reader, enrolled []string, scratch string) (err error)
 		return fmt.Errorf("%w: %w", ErrNotSigned, err)
 	}
 	for _, sig := range sigs {
-		auth, err := authenticode.ParseAuthenticode(sig.Certificate)
-		if err != nil {
-			continue
-		}
-		for _, cert := range auth.Pkcs.Certs {
-			if !isEnrolled(cert, enrolled) {
-				continue
-			}
-			if ok, err := bin.Verify(cert); ok && err == nil {
-				return nil
-			}
+		if signedByEnrolled(bin, sig.Certificate, enrolled) {
+			return nil
 		}
 	}
 	return ErrNotSigned
+}
+
+// signedByEnrolled tells whether the Authenticode signature sig of bin carries a certificate among enrolled that
+// the signature verifies against.
+func signedByEnrolled(bin *authenticode.PECOFFBinary, sig []byte, enrolled []string) bool {
+	auth, err := authenticode.ParseAuthenticode(sig)
+	if err != nil {
+		return false
+	}
+	for _, cert := range auth.Pkcs.Certs {
+		if !isEnrolled(cert, enrolled) {
+			continue
+		}
+		if ok, err := bin.Verify(cert); ok && err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // isEnrolled tells whether the SHA-256 fingerprint of cert is among enrolled.

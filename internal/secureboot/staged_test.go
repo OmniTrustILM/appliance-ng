@@ -128,22 +128,8 @@ func installerEntries(t *testing.T, arch string, layers ...[]tarEntry) string {
 	t.Helper()
 	img := empty.Image
 	for _, entries := range layers {
-		var layer bytes.Buffer
-		tw := tar.NewWriter(&layer)
-		for _, e := range entries {
-			if err := tw.WriteHeader(&e.hdr); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := tw.Write(e.data); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := tw.Close(); err != nil {
-			t.Fatal(err)
-		}
 		var err error
-		img, err = mutate.AppendLayers(img, static.NewLayer(layer.Bytes(), types.OCIUncompressedLayer))
-		if err != nil {
+		if img, err = mutate.AppendLayers(img, static.NewLayer(archive(t, entries), types.OCIUncompressedLayer)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -152,8 +138,7 @@ func installerEntries(t *testing.T, arch string, layers ...[]tarEntry) string {
 		t.Fatal(err)
 	}
 	cfg.Architecture = arch
-	img, err = mutate.ConfigFile(img, cfg)
-	if err != nil {
+	if img, err = mutate.ConfigFile(img, cfg); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(ggcr.New(ggcr.Logger(log.New(io.Discard, "", 0))))
@@ -166,6 +151,25 @@ func installerEntries(t *testing.T, arch string, layers ...[]tarEntry) string {
 		t.Fatal(err)
 	}
 	return ref.String()
+}
+
+// archive is the tar archive of entries.
+func archive(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	var layer bytes.Buffer
+	tw := tar.NewWriter(&layer)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&e.hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(e.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return layer.Bytes()
 }
 
 func TestCheckStagedSignedByEnrolledKey(t *testing.T) {
