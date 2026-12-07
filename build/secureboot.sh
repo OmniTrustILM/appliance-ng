@@ -55,19 +55,52 @@ sign() {
   log "signed $(basename "$image") with certificate $(fingerprint cert "$keydir/uki-signing-cert.pem")"
 }
 
-# verify_efi <efi> <cert> <workdir>
+# asn1_span <der> <content|attrs|signature> prints "<offset> <header length> <length>" of one element of an Authenticode
+# signature: the signed content (SpcIndirectDataContent), the signer's signed attributes, or the signature value.
+asn1_span() {
+  openssl asn1parse -inform DER -in "$1" | awk -v what="$2" '
+    function span(  f, h, n) {
+      split($0, f, ":")
+      match($0, /hl= *[0-9]+/); h = substr($0, RSTART + 3, RLENGTH - 3) + 0
+      match($0, / l= *[0-9]+/); n = substr($0, RSTART + 3, RLENGTH - 3) + 0
+      return (f[1] + 0) " " h " " n
+    }
+    what == "content" && !found && /:1\.3\.6\.1\.4\.1\.311\.2\.1\.4$/ { found = NR }
+    what == "content" && found && NR == found + 2 { out = span() }
+    what == "attrs" && /:d=5 .*cont \[ 0 \]/ { out = span() }
+    what == "signature" && /:d=5 .*prim: OCTET STRING/ { out = span() }
+    END { if (out != "") print out }'
+}
+
+# der_bytes <file> <offset> <count> writes count bytes of the file from the offset.
+der_bytes() { dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null; }
+
+# verify_efi <efi> <cert> <workdir> succeeds when <cert>'s key made the Authenticode signature of <efi> and the
+# signature covers the digest of <efi>.
 verify_efi() {
-  local efi="$1" cert="$2" work="$3" want calculated
-  # The signature is checked with openssl and the digest it covers with osslsigncode, as neither accepts the
-  # certificate's purpose together with its digest in one call.
+  local efi="$1" cert="$2" work="$3" calculated signed_digest off hl len
   osslsigncode extract-signature -in "$efi" -out "$work/signature.der" >/dev/null 2>&1 || return 1
-  openssl smime -verify -inform DER -in "$work/signature.der" -noverify -binary -signer "$work/signer.pem" \
-    -out "$work/signed-content.bin" >/dev/null 2>&1 || return 1
-  want="$(fingerprint cert "$cert")"
-  [[ "$(fingerprint cert "$work/signer.pem")" == "$want" ]] || return 1
+  # The signature is checked here, not with openssl smime: the content of an Authenticode signature is not wrapped as
+  # a PKCS#7 reader expects, and OpenSSL 3.0 rejects it. The signed attributes are signed with the signer's key
+  # (SHA-256 here, as osslsigncode and the imager sign); the messageDigest attribute is the digest of the content,
+  # and the content holds the digest of the image.
+  read -r off hl len < <(asn1_span "$work/signature.der" attrs) || return 1
+  [[ -n "${len:-}" ]] || return 1
+  { printf '\061'; der_bytes "$work/signature.der" $((off + 1)) $((hl + len - 1)); } >"$work/attrs.der"
+  read -r off hl len < <(asn1_span "$work/signature.der" signature) || return 1
+  [[ -n "${len:-}" ]] || return 1
+  der_bytes "$work/signature.der" $((off + hl)) "$len" >"$work/signature.bin"
+  openssl x509 -in "$cert" -pubkey -noout >"$work/signer.pub" || return 1
+  openssl dgst -sha256 -verify "$work/signer.pub" -signature "$work/signature.bin" "$work/attrs.der" >/dev/null 2>&1 || return 1
+  read -r off hl len < <(asn1_span "$work/signature.der" content) || return 1
+  [[ -n "${len:-}" ]] || return 1
+  der_bytes "$work/signature.der" $((off + hl)) "$len" >"$work/content.bin"
+  signed_digest="$(openssl asn1parse -inform DER -in "$work/signature.der" |
+    awk '/:messageDigest$/ { f = 1; next } f && /HEX DUMP/ { sub(/.*HEX DUMP\]:/, ""); print tolower($0); exit }')"
+  [[ -n "$signed_digest" && "$signed_digest" == "$(openssl dgst -sha256 -r "$work/content.bin" | cut -d' ' -f1)" ]] || return 1
   calculated="$(osslsigncode verify -in "$efi" 2>/dev/null | sed -n 's/^Calculated message digest *: *\([0-9A-Fa-f]*\).*/\1/p' | head -n1)"
   [[ -n "$calculated" ]] || return 1
-  od -An -v -tx1 "$work/signed-content.bin" | tr -d ' \n' | tr 'A-F' 'a-f' | grep -q "$(tr 'A-F' 'a-f' <<<"$calculated")"
+  [[ "$(od -An -v -tx1 "$work/content.bin" | tr -d ' \n')" == *"$(tr 'A-F' 'a-f' <<<"$calculated")"* ]]
 }
 
 # uki_files <tar> <dir> extracts the signed UKIs of an installer image tar (docker save layout) into <dir> as the image

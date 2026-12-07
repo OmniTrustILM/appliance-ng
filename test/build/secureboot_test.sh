@@ -63,29 +63,29 @@ printf '\xc4' | dd of="$work/tampered.efi" bs=1 seek=$((0x200)) conv=notrunc 2>/
 check_not "verify refuses a changed image" "$script" verify "$work/tampered.efi" "$work/a/uki-signing-cert.pem"
 check_not "verify refuses an unsigned image" "$script" verify "$work/unsigned.efi" "$work/a/uki-signing-cert.pem"
 
-# The signed UKI travels in the installer image at usr/install/<arch>/vmlinuz.efi, inside a layer of a docker-save tar.
-layer="$work/tar/layer"
-mkdir -p "$layer/usr/install/amd64"
-cp "$work/signed.efi" "$layer/usr/install/amd64/vmlinuz.efi"
-(cd "$layer" && tar -cf ../layer.tar usr)
-printf '[{"Layers":["layer.tar"]}]' >"$work/tar/manifest.json"
-(cd "$work/tar" && tar -cf ../installer.tar manifest.json layer.tar)
-check "verify reads the UKI of an installer image" "$script" verify "$work/installer.tar" "$work/a/uki-signing-cert.pem"
-check_not "verify refuses an installer image of another key" "$script" verify "$work/installer.tar" "$work/b/uki-signing-cert.pem"
-
-# make_installer <tar> <layer>...: an installer image tar of the layer directories, in this order.
+# make_installer <tar> <layer>...: an installer image tar of the layer directories, in this order, shaped like the
+# imager's: docker-save layout, gzip-compressed layers named by hash, entries under ./ with directory entries.
 make_installer() {
   local out="$1" layers="" n=0 layer stage
   shift
   stage="$(mktemp -d "$work/stage.XXXXXX")"
   for layer in "$@"; do
-    (cd "$layer" && tar -cf "$stage/layer$n.tar" .)
-    layers="$layers${layers:+,}\"layer$n.tar\""
+    (cd "$layer" && tar -czf "$stage/layer$n.tar.gz" .)
+    layers="$layers${layers:+,}\"layer$n.tar.gz\""
     n=$((n + 1))
   done
   printf '[{"Layers":[%s]}]' "$layers" >"$stage/manifest.json"
-  (cd "$stage" && tar -cf "$out" manifest.json layer*.tar)
+  (cd "$stage" && tar -cf "$out" manifest.json layer*.tar.gz)
 }
+
+# The signed UKI travels in the installer image at usr/install/<arch>/vmlinuz.efi, in a layer after the base layer.
+layer="$work/layer"
+mkdir -p "$layer/usr/install/amd64" "$work/base/usr/lib"
+touch "$work/base/usr/lib/base-file"
+cp "$work/signed.efi" "$layer/usr/install/amd64/vmlinuz.efi"
+make_installer "$work/installer.tar" "$work/base" "$layer"
+check "verify reads the UKI of an installer image" "$script" verify "$work/installer.tar" "$work/a/uki-signing-cert.pem"
+check_not "verify refuses an installer image of another key" "$script" verify "$work/installer.tar" "$work/b/uki-signing-cert.pem"
 
 # A later layer that deletes the UKI leaves the image without one; one that replaces it decides which key signs it.
 mkdir -p "$work/del/usr/install/amd64"
