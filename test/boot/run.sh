@@ -107,7 +107,7 @@ UI_ADDR=127.0.0.1:$UI_PORT
 # connector, so it has to serve the v2 info, health and metrics interfaces.
 COMPONENT=software-cryptography-provider
 CONNECTOR_NAME='Software Cryptography Provider'
-STATUS_TIMEOUT="${STATUS_TIMEOUT:-180}"
+STATUS_TIMEOUT=180
 # SECUREBOOT=wrongkey: seconds to the firmware's refusal (under TCG too) and how long the node must stay silent after.
 WRONGKEY_TIMEOUT=600
 WRONGKEY_GRACE=60
@@ -311,8 +311,10 @@ secureboot_enforced() {
 # refuses it and the node never answers.
 wrongkey_test() {
   local keys start=$SECONDS elapsed
+  # The private key is never written: only the certificate is kept, in a directory removed once the VM has started.
   keys="$(mktemp -d)"
-  (umask 077 && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=unrelated-test-key     -keyout "$keys/key.pem" -out "$keys/cert.pem" 2>/dev/null) || { rm -rf -- "$keys"; fail "could not make a certificate"; }
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=unrelated-test-key -keyout /dev/null \
+    -out "$keys/cert.pem" 2>/dev/null || { rm -rf -- "$keys"; fail "could not make a certificate"; }
   SECUREBOOT_ENROL="$keys/cert.pem" "$VM" start "$mode" "$arch" "$dir" || { rm -rf -- "$keys"; fail "VM did not start"; }
   rm -rf -- "$keys"
   while :; do
@@ -324,6 +326,7 @@ wrongkey_test() {
   done
   # The firmware has nothing else to boot; the node must stay silent while it waits.
   sleep "$WRONGKEY_GRACE"
+  [[ "$("$VM" status "$dir")" == running ]] || fail "the VM stopped instead of waiting at the firmware"
   if curl -sf --max-time 5 "$STATUS_URL" >/dev/null; then fail "the node booted after the firmware refused the image"; fi
   if "$TALOSCTL" get securitystate --insecure --nodes "$APID" >/dev/null 2>&1; then
     fail "the node answers on apid after the firmware refused the image"

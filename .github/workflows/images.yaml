@@ -146,15 +146,16 @@ jobs:
         if: inputs.secureboot
         env:
           PUBLISH: ${{ inputs.publish }}
+          RELEASE_SIGNING: ${{ inputs.release-signing }}
         run: |
-          if [ "$PUBLISH" = true ] || [ "$ARCH" != amd64 ]; then
-            echo "::error::A Secure Boot test key is made only for amd64 images that are not published."
+          if [ "$PUBLISH" = true ] || [ "$RELEASE_SIGNING" = true ] || [ "$ARCH" != amd64 ]; then
+            echo "::error::A Secure Boot test key is made only for amd64 images that are neither published nor release-signed."
             exit 1
           fi
           umask 077
           keys="$(mktemp -d -p /dev/shm)"
-          talosctl gen secureboot uki --output "$keys" >/dev/null 2>&1
-          talosctl gen secureboot pcr --output "$keys" >/dev/null 2>&1
+          talosctl gen secureboot uki --output "$keys" >/dev/null
+          talosctl gen secureboot pcr --output "$keys" >/dev/null
           echo "SECUREBOOT_KEY_DIR=$keys" >>"$GITHUB_ENV"
           echo "Secure Boot certificate $(build/secureboot.sh fingerprint cert "$keys/uki-signing-cert.pem")," \
             "PCR key $(build/secureboot.sh fingerprint pcr "$keys/pcr-signing-key.pem")"
@@ -278,16 +279,16 @@ jobs:
         if: always() && inputs.bundle-test-key
         run: rm -rf -- "$RUNNER_TEMP/bundle-key"
 
-      - name: Delete the throw-away Secure Boot key
-        if: always() && inputs.secureboot
-        run: rm -rf -- "$SECUREBOOT_KEY_DIR"
-
       # A second image build in a throw-away worktree; it shares the image layer cache of the first.
       - name: Build the appliance the system update test starts from
         if: inputs.bundle-test-key && inputs.system-update-from != ''
         env:
           FROM: ${{ inputs.system-update-from }}
         run: ./test/boot/previous.sh "$FROM" "$ARCH"
+
+      - name: Delete the throw-away Secure Boot key
+        if: always() && inputs.secureboot
+        run: rm -rf -- "$SECUREBOOT_KEY_DIR"
 
       # The boot test answers the wizard and changes settings in Chromium; the browser leaves no trace, video or
       # screenshot to upload. Only lock-file packages run here, after the registry log-in: CI type-checks the test
