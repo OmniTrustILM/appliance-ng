@@ -99,6 +99,16 @@ func CheckStaged(ctx context.Context, installerRef string, enrolled []string, op
 	return nil
 }
 
+// underNotDir tells whether a proper ancestor of file is one of notDirs.
+func underNotDir(file string, notDirs map[string]bool) bool {
+	for dir := path.Dir(file); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if notDirs[dir] {
+			return true
+		}
+	}
+	return false
+}
+
 // opaque is the name of the marker that hides what the layers below hold in its directory.
 const opaque = ".wh..wh..opq"
 
@@ -118,6 +128,8 @@ func scanLayer(l v1.Layer, final map[string]error, enrolled []string, scratch st
 	}()
 	var removed []func(file string) bool
 	added := map[string]error{}
+	// notDirs are the paths the layer makes anything but a directory: nothing below them is reachable any more.
+	notDirs := map[string]bool{}
 	tr := tar.NewReader(rc)
 	for {
 		h, err := tr.Next()
@@ -137,7 +149,14 @@ func scanLayer(l v1.Layer, final map[string]error, enrolled []string, scratch st
 			target := path.Join(dir, strings.TrimPrefix(base, ".wh."))
 			removed = append(removed, func(file string) bool { return file == target || strings.HasPrefix(file, target+"/") })
 		default:
+			if h.Typeflag != tar.TypeDir {
+				notDirs[name] = true
+			}
 			if _, ok := bootBinary(name); !ok {
+				continue
+			}
+			if h.Typeflag != tar.TypeReg {
+				added[name] = fmt.Errorf("%w: not a regular file", ErrNotSigned)
 				continue
 			}
 			err := checkSignature(tr, enrolled, scratch)
@@ -148,7 +167,7 @@ func scanLayer(l v1.Layer, final map[string]error, enrolled []string, scratch st
 		}
 	}
 	for file := range final {
-		if slices.ContainsFunc(removed, func(gone func(string) bool) bool { return gone(file) }) {
+		if slices.ContainsFunc(removed, func(gone func(string) bool) bool { return gone(file) }) || underNotDir(file, notDirs) {
 			delete(final, file)
 		}
 	}

@@ -107,16 +107,34 @@ func installer(t *testing.T, files map[string][]byte) string {
 // holding its files by name, and returns its reference.
 func installerLayers(t *testing.T, arch string, layers ...map[string][]byte) string {
 	t.Helper()
+	entries := make([][]tarEntry, len(layers))
+	for i, files := range layers {
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			entries[i] = append(entries[i], tarEntry{hdr: tar.Header{Name: name, Mode: 0o644, Size: int64(len(files[name]))}, data: files[name]})
+		}
+	}
+	return installerEntries(t, arch, entries...)
+}
+
+// tarEntry is an entry of a layer: a regular file unless its header says otherwise.
+type tarEntry struct {
+	hdr  tar.Header
+	data []byte
+}
+
+// installerEntries pushes an installer image of architecture arch with one layer for each of layers, in order, and
+// returns its reference.
+func installerEntries(t *testing.T, arch string, layers ...[]tarEntry) string {
+	t.Helper()
 	img := empty.Image
-	for _, files := range layers {
+	for _, entries := range layers {
 		var layer bytes.Buffer
 		tw := tar.NewWriter(&layer)
-		for _, name := range slices.Sorted(maps.Keys(files)) {
-			data := files[name]
-			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data))}); err != nil {
+		for _, e := range entries {
+			if err := tw.WriteHeader(&e.hdr); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := tw.Write(data); err != nil {
+			if _, err := tw.Write(e.data); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -444,4 +462,47 @@ func TestScanLayerRefusesALayerThatFailsAfterItsArchive(t *testing.T) {
 	if err := secureboot.ScanLayer(brokenLayer{archive: archive.Bytes(), closeErr: closing}, map[string]error{}, fingerprints, ""); !errors.Is(err, closing) {
 		t.Errorf("a layer that fails to close: err %v, want the close error", err)
 	}
+}
+
+// TestCheckStagedRefusesWhatAnAncestorThatIsNoDirectoryHides takes a kernel image that a later layer put beyond a regular
+// file or a symbolic link in place of one of its directories for gone, and a link in place of the kernel image itself
+// for unverified; a sibling directory is not affected.
+func TestCheckStagedRefusesWhatAnAncestorThatIsNoDirectoryHides(t *testing.T) {
+	s := newSigner(t)
+	fingerprints := []string{s.fingerprint()}
+	signed := tarEntry{hdr: tar.Header{Name: kernel, Mode: 0o644, Size: int64(len(s.sign(t)))}, data: s.sign(t)}
+	file := func(name string) tarEntry {
+		return tarEntry{hdr: tar.Header{Name: name, Mode: 0o644, Size: 1}, data: []byte("x")}
+	}
+	link := func(name string, flag byte) tarEntry {
+		return tarEntry{hdr: tar.Header{Name: name, Typeflag: flag, Linkname: "elsewhere", Mode: 0o777}}
+	}
+	for name, replacement := range map[string]tarEntry{
+		"usr/install/amd64 as a file":     file("usr/install/amd64"),
+		"usr/install as a file":           file("usr/install"),
+		"usr as a symbolic link":          link("usr", tar.TypeSymlink),
+		"usr/install as a symbolic link":  link("usr/install", tar.TypeSymlink),
+		"usr/install/amd64 as a hardlink": link("usr/install/amd64", tar.TypeLink),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := installerEntries(t, "amd64", []tarEntry{signed}, []tarEntry{replacement})
+			if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+				t.Errorf("err %v, want ErrNotSigned", err)
+			}
+		})
+	}
+	for _, flag := range []byte{tar.TypeSymlink, tar.TypeLink} {
+		t.Run("the kernel image as a link", func(t *testing.T) {
+			ref := installerEntries(t, "amd64", []tarEntry{link(kernel, flag)})
+			if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); !errors.Is(err, secureboot.ErrNotSigned) {
+				t.Errorf("err %v, want ErrNotSigned", err)
+			}
+		})
+	}
+	t.Run("a sibling directory replaced by a file", func(t *testing.T) {
+		ref := installerEntries(t, "amd64", []tarEntry{signed}, []tarEntry{file("usr/install/arm64"), file("usr/installer")})
+		if err := secureboot.CheckStaged(context.Background(), ref, fingerprints); err != nil {
+			t.Errorf("err %v", err)
+		}
+	})
 }
