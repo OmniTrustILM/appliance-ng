@@ -73,6 +73,13 @@ check_not "verify refuses an installer image of another key" "$script" verify "$
 
 want_cert="$(openssl x509 -in "$work/a/uki-signing-cert.pem" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 want_pcr="$(openssl pkey -in "$work/a/pcr-signing-key.pem" -pubout -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
+# The script's temporary files must be gone after a successful and a failed verify.
+mkdir "$work/tmp"
+TMPDIR="$work/tmp" "$script" verify "$work/signed.efi" "$work/a/uki-signing-cert.pem" >/dev/null 2>&1
+check "verify leaves no temporary file after success" test -z "$(ls -A "$work/tmp")"
+TMPDIR="$work/tmp" "$script" verify "$work/signed.efi" "$work/b/uki-signing-cert.pem" >/dev/null 2>&1 || true
+check "verify leaves no temporary file after failure" test -z "$(ls -A "$work/tmp")"
+
 check "certificate fingerprint" test "$("$script" fingerprint cert "$work/a/uki-signing-cert.pem")" == "$want_cert"
 check "PCR key fingerprint" test "$("$script" fingerprint pcr "$work/a/pcr-signing-key.pem")" == "$want_pcr"
 

@@ -33,8 +33,11 @@ fingerprint() {
   esac
 }
 
+# tmp and work are global: the EXIT trap runs after the function returned, when its locals are gone.
+tmp="" work=""
+
 sign() {
-  local image="$1" keydir="$2" tmp
+  local image="$1" keydir="$2"
   need osslsigncode
   [[ -f "$image" ]] || die "sign: $image is not a file"
   [[ -f "$keydir/uki-signing-key.pem" && -f "$keydir/uki-signing-cert.pem" ]] ||
@@ -79,7 +82,7 @@ uki_files() {
 }
 
 verify() {
-  local image="$1" cert="$2" work efi checked=0
+  local image="$1" cert="$2" efi checked=0
   need osslsigncode
   need openssl
   [[ -f "$image" ]] || die "verify: $image is not a file"

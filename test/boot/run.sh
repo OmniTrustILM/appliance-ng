@@ -320,7 +320,7 @@ wrongkey_test() {
   while :; do
     elapsed=$((SECONDS - start))
     if curl -sf --max-time 5 "$STATUS_URL" >/dev/null; then fail "the node booted an image the enrolled key did not sign"; fi
-    if grep -qa 'Access Denied' "$dir/serial.log"; then break; fi
+    if grep -qaE 'failed to load .*(CD|DVD)-ROM.*Access Denied' "$dir/serial.log"; then break; fi
     [[ "$elapsed" -lt "$WRONGKEY_TIMEOUT" ]] || fail "the firmware did not refuse the image within ${WRONGKEY_TIMEOUT}s"
     sleep 5
   done
