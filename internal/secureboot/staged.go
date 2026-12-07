@@ -106,12 +106,16 @@ const opaque = ".wh..wh..opq"
 // opaque, are removed from what lower layers left, then the boot binaries it holds are checked and put in. What the
 // layer adds survives its own markers whatever the order in the archive. A failure to read is returned; a boot binary
 // that is not signed by an enrolled key is kept in final with ErrNotSigned, as a later layer may remove it.
-func scanLayer(l v1.Layer, final map[string]error, enrolled []string, scratch string) error {
+func scanLayer(l v1.Layer, final map[string]error, enrolled []string, scratch string) (err error) {
 	rc, err := l.Uncompressed()
 	if err != nil {
 		return fmt.Errorf("read a layer of the installer image: %w", err)
 	}
-	defer func() { _ = rc.Close() }()
+	defer func() {
+		if cerr := rc.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("read a layer of the installer image: %w", cerr)
+		}
+	}()
 	var removed []func(file string) bool
 	added := map[string]error{}
 	tr := tar.NewReader(rc)

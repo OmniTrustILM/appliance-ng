@@ -28,6 +28,7 @@ import (
 
 	"github.com/foxboron/go-uefi/authenticode"
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -381,5 +382,66 @@ func TestCheckSignatureRefusesACertificateRecordWithoutALength(t *testing.T) {
 	}
 	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
 		t.Errorf("%d bytes allocated for a refused executable", got)
+	}
+}
+
+// brokenLayer serves its archive, then fails as a layer whose blob is unavailable or whose digest does not match
+// fails once its stream is read to the end; closeErr fails the close.
+type brokenLayer struct {
+	v1.Layer
+	archive  []byte
+	readErr  error
+	closeErr error
+}
+
+func (b brokenLayer) Uncompressed() (io.ReadCloser, error) {
+	return &brokenReader{Reader: io.MultiReader(bytes.NewReader(b.archive), errReader{b.readErr}), err: b.closeErr}, nil
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) {
+	if e.err == nil {
+		return 0, io.EOF
+	}
+	return 0, e.err
+}
+
+type brokenReader struct {
+	io.Reader
+	err error
+}
+
+func (r *brokenReader) Close() error { return r.err }
+
+// TestScanLayerRefusesALayerThatFailsAfterItsArchive reads each layer to its end: a failure past the end-of-archive
+// marker, as a layer digest that does not match, or a failed close, is an error even when a signed kernel image was
+// read before it.
+func TestScanLayerRefusesALayerThatFailsAfterItsArchive(t *testing.T) {
+	s := newSigner(t)
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	signed := s.sign(t)
+	if err := tw.WriteHeader(&tar.Header{Name: kernel, Mode: 0o644, Size: int64(len(signed))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(signed); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fingerprints := []string{s.fingerprint()}
+	ok := brokenLayer{archive: archive.Bytes()}
+	if err := secureboot.ScanLayer(ok, map[string]error{}, fingerprints, ""); err != nil {
+		t.Fatalf("a sound layer: %v", err)
+	}
+	digest := errors.New("layer digest mismatch")
+	if err := secureboot.ScanLayer(brokenLayer{archive: archive.Bytes(), readErr: digest}, map[string]error{}, fingerprints, ""); !errors.Is(err, digest) {
+		t.Errorf("a layer that fails after its archive: err %v, want the digest error", err)
+	}
+	closing := errors.New("close failed")
+	if err := secureboot.ScanLayer(brokenLayer{archive: archive.Bytes(), closeErr: closing}, map[string]error{}, fingerprints, ""); !errors.Is(err, closing) {
+		t.Errorf("a layer that fails to close: err %v, want the close error", err)
 	}
 }
