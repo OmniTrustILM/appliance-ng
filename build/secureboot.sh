@@ -70,19 +70,32 @@ verify_efi() {
   od -An -v -tx1 "$work/signed-content.bin" | tr -d ' \n' | tr 'A-F' 'a-f' | grep -q "$(tr 'A-F' 'a-f' <<<"$calculated")"
 }
 
-# uki_files <tar> <dir> extracts the signed UKIs of an installer image tar (docker save layout) into <dir>.
+# uki_files <tar> <dir> extracts the signed UKIs of an installer image tar (docker save layout) into <dir> as the image
+# holds them: the layers are applied in order, so a later layer replaces a UKI of an earlier one, and a whiteout
+# (.wh.<name>, or an opaque directory .wh..wh..opaque) in a later layer removes it. A UKI is stored as
+# uki-<path with / as _>.efi.
 uki_files() {
-  local tar="$1" dir="$2" layer member n=0
+  local tar="$1" dir="$2" layer member path target
   need jq
   while read -r layer; do
     tar -xOf "$tar" "$layer" >"$dir/layer.tar"
     while read -r member; do
-      tar -xOf "$dir/layer.tar" "$member" >"$dir/uki-$n.efi"
-      n=$((n + 1))
+      path="${member#./}"
+      case "$path" in
+        */.wh..wh..opaque) target="${path%/.wh..wh..opaque}/" ;;
+        .wh.*) target="${path#.wh.}" ;;
+        */.wh.*) target="${path%/*}/${path##*/.wh.}" ;;
+        *) continue ;;
+      esac
+      rm -f -- "$dir"/uki-"${target//\//_}"*
+    done < <(tar -tf "$dir/layer.tar")
+    while read -r member; do
+      path="${member#./}"
+      tar -xOf "$dir/layer.tar" "$member" >"$dir/uki-${path//\//_}"
     done < <(tar -tf "$dir/layer.tar" | grep -E '^(\./)?usr/install/[^/]+/vmlinuz\.efi$' || true)
   done < <(tar -xOf "$tar" manifest.json | jq -r '.[].Layers[]')
   rm -f -- "$dir/layer.tar"
-  [[ "$n" -gt 0 ]] || die "verify: $tar has no usr/install/<arch>/vmlinuz.efi"
+  compgen -G "$dir/uki-*.efi" >/dev/null || die "verify: $tar has no usr/install/<arch>/vmlinuz.efi"
 }
 
 verify() {
@@ -95,7 +108,7 @@ verify() {
   trap '[[ -z "${work:-}" ]] || rm -rf -- "$work"' EXIT
   case "$image" in
     *.tar) uki_files "$image" "$work" ;;
-    *) cp -- "$image" "$work/uki-0.efi" ;;
+    *) cp -- "$image" "$work/uki-image.efi" ;;
   esac
   for efi in "$work"/uki-*.efi; do
     verify_efi "$efi" "$cert" "$work" || die "verify: $(basename "$image") is not signed by the certificate $(fingerprint cert "$cert")"

@@ -73,6 +73,33 @@ printf '[{"Layers":["layer.tar"]}]' >"$work/tar/manifest.json"
 check "verify reads the UKI of an installer image" "$script" verify "$work/installer.tar" "$work/a/uki-signing-cert.pem"
 check_not "verify refuses an installer image of another key" "$script" verify "$work/installer.tar" "$work/b/uki-signing-cert.pem"
 
+# make_installer <tar> <layer>...: an installer image tar of the layer directories, in this order.
+make_installer() {
+  local out="$1" layers="" n=0 layer stage
+  shift
+  stage="$(mktemp -d "$work/stage.XXXXXX")"
+  for layer in "$@"; do
+    (cd "$layer" && tar -cf "$stage/layer$n.tar" .)
+    layers="$layers${layers:+,}\"layer$n.tar\""
+    n=$((n + 1))
+  done
+  printf '[{"Layers":[%s]}]' "$layers" >"$stage/manifest.json"
+  (cd "$stage" && tar -cf "$out" manifest.json layer*.tar)
+}
+
+# A later layer that deletes the UKI leaves the image without one; one that replaces it decides which key signs it.
+mkdir -p "$work/del/usr/install/amd64"
+touch "$work/del/usr/install/amd64/.wh.vmlinuz.efi"
+make_installer "$work/deleted.tar" "$layer" "$work/del"
+check_not "verify refuses an installer image whose UKI a later layer deleted" "$script" verify "$work/deleted.tar" "$work/a/uki-signing-cert.pem"
+
+mkdir -p "$work/rep/usr/install/amd64"
+cp "$work/unsigned.efi" "$work/rep/usr/install/amd64/vmlinuz.efi"
+"$script" sign "$work/rep/usr/install/amd64/vmlinuz.efi" "$work/b" >/dev/null 2>&1
+make_installer "$work/replaced.tar" "$layer" "$work/rep"
+check "verify checks the UKI a later layer replaced" "$script" verify "$work/replaced.tar" "$work/b/uki-signing-cert.pem"
+check_not "verify refuses the replaced UKI's old key" "$script" verify "$work/replaced.tar" "$work/a/uki-signing-cert.pem"
+
 want_cert="$(openssl x509 -in "$work/a/uki-signing-cert.pem" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 want_pcr="$(openssl pkey -in "$work/a/pcr-signing-key.pem" -pubout -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
 # The script's temporary files must be gone after a successful and a failed verify.
