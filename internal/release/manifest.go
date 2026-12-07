@@ -4,8 +4,10 @@ package release
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -26,6 +28,29 @@ type Manifest struct {
 	Charts     []Chart     `json:"charts,omitempty"`
 	Images     []Image     `json:"images"`
 	Connectors []Connector `json:"connectors,omitempty"`
+	// SecureBoot names the keys the Secure Boot media of the release are signed with; absent for an unsigned release.
+	SecureBoot *SecureBootPin `json:"secureBoot,omitempty"`
+}
+
+// SecureBootPin identifies the Secure Boot keys of a release by fingerprint, never by key material. Both are SHA-256
+// fingerprints as colon-separated upper-case hex, in the form build/secureboot.sh prints.
+type SecureBootPin struct {
+	// SigningKeyFingerprint is the fingerprint of the certificate that signs the kernel image (UKI).
+	SigningKeyFingerprint string `json:"signingKeyFingerprint"`
+	// PCRKeyFingerprint is the fingerprint of the public key of the PCR signing key, as a node reports it.
+	PCRKeyFingerprint string `json:"pcrKeyFingerprint"`
+}
+
+var fingerprintPattern = regexp.MustCompile(`^([0-9A-F]{2}:){31}[0-9A-F]{2}$`)
+
+func (p SecureBootPin) check() error {
+	if !fingerprintPattern.MatchString(p.SigningKeyFingerprint) {
+		return errors.New("secureBoot signingKeyFingerprint: want a SHA-256 fingerprint as colon-separated upper-case hex")
+	}
+	if !fingerprintPattern.MatchString(p.PCRKeyFingerprint) {
+		return errors.New("secureBoot pcrKeyFingerprint: want a SHA-256 fingerprint as colon-separated upper-case hex")
+	}
+	return nil
 }
 
 // Compatibility states what the release works with.
@@ -164,6 +189,11 @@ func Parse(data []byte, source string) (*Manifest, error) {
 	}
 	for _, img := range m.Images {
 		if err := img.check(); err != nil {
+			return nil, err
+		}
+	}
+	if m.SecureBoot != nil {
+		if err := m.SecureBoot.check(); err != nil {
 			return nil, err
 		}
 	}

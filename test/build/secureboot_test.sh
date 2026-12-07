@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Tests build/secureboot.sh: sign then verify with the same and with another certificate, the key identities, and that
+# no key bytes reach the script's output. Needs openssl, osslsigncode, python3 and tar.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+script="$PWD/build/secureboot.sh"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+failures=0
+
+pass() { echo "ok   $1"; }
+fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
+check() { # check <name> <command...>: the command must succeed
+  local name="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi
+}
+check_not() { # check_not <name> <command...>: the command must fail
+  local name="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then fail "$name"; else pass "$name"; fi
+}
+
+# make_keys <dir> <name> writes the three files the imager reads: the UKI signing key and certificate (a CA
+# certificate with TLS but no code-signing usage, as talosctl makes it) and the PCR signing key.
+make_keys() {
+  mkdir -p "$1"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/O=$2" -keyout "$1/uki-signing-key.pem" \
+    -out "$1/uki-signing-cert.pem" -addext basicConstraints=critical,CA:TRUE \
+    -addext keyUsage=critical,digitalSignature,keyCertSign -addext extendedKeyUsage=serverAuth,clientAuth 2>/dev/null
+  openssl genrsa -out "$1/pcr-signing-key.pem" 2048 2>/dev/null
+}
+
+# make_efi <file> writes a minimal PE32+ EFI application, which Authenticode can sign.
+make_efi() {
+  python3 - "$1" <<'PY'
+import struct, sys
+opt = struct.pack("<HBBIIIIIQIIHHHHHHIIIIHHQQQQII", 0x20B, 0, 0, 0x200, 0, 0, 0x1000, 0x1000, 0x400000, 0x1000, 0x200,
+                  0, 0, 0, 0, 0, 0, 0x2000, 0x200, 0, 10, 0, 0, 0, 0, 0, 0, 0, 16)
+opt += b"\0" * (16 * 8)
+coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, len(opt), 0x22)
+section = struct.pack("<8sIIIIIIHHI", b".text", 0x10, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0x60000020)
+dos = b"MZ" + b"\0" * 58 + struct.pack("<I", 0x40)
+image = dos + b"PE\0\0" + coff + opt + section
+image = image.ljust(0x200, b"\0") + b"\xc3".ljust(0x200, b"\0")
+open(sys.argv[1], "wb").write(image)
+PY
+}
+
+make_keys "$work/a" key-a
+make_keys "$work/b" key-b
+make_efi "$work/unsigned.efi"
+cp "$work/unsigned.efi" "$work/signed.efi"
+
+check "sign succeeds" "$script" sign "$work/signed.efi" "$work/a"
+check "verify accepts the signing certificate" "$script" verify "$work/signed.efi" "$work/a/uki-signing-cert.pem"
+check_not "verify refuses another certificate" "$script" verify "$work/signed.efi" "$work/b/uki-signing-cert.pem"
+cp "$work/signed.efi" "$work/tampered.efi"
+printf '\xc4' | dd of="$work/tampered.efi" bs=1 seek=$((0x200)) conv=notrunc 2>/dev/null
+check_not "verify refuses a changed image" "$script" verify "$work/tampered.efi" "$work/a/uki-signing-cert.pem"
+check_not "verify refuses an unsigned image" "$script" verify "$work/unsigned.efi" "$work/a/uki-signing-cert.pem"
+
+# The signed UKI travels in the installer image at usr/install/<arch>/vmlinuz.efi, inside a layer of a docker-save tar.
+layer="$work/tar/layer"
+mkdir -p "$layer/usr/install/amd64"
+cp "$work/signed.efi" "$layer/usr/install/amd64/vmlinuz.efi"
+(cd "$layer" && tar -cf ../layer.tar usr)
+printf '[{"Layers":["layer.tar"]}]' >"$work/tar/manifest.json"
+(cd "$work/tar" && tar -cf ../installer.tar manifest.json layer.tar)
+check "verify reads the UKI of an installer image" "$script" verify "$work/installer.tar" "$work/a/uki-signing-cert.pem"
+check_not "verify refuses an installer image of another key" "$script" verify "$work/installer.tar" "$work/b/uki-signing-cert.pem"
+
+want_cert="$(openssl x509 -in "$work/a/uki-signing-cert.pem" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
+want_pcr="$(openssl pkey -in "$work/a/pcr-signing-key.pem" -pubout -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//')"
+check "certificate fingerprint" test "$("$script" fingerprint cert "$work/a/uki-signing-cert.pem")" == "$want_cert"
+check "PCR key fingerprint" test "$("$script" fingerprint pcr "$work/a/pcr-signing-key.pem")" == "$want_pcr"
+
+# The output of every command must hold no key bytes: neither a PEM header nor a line of a key body.
+output="$({ "$script" sign "$work/signed.efi" "$work/a" && "$script" verify "$work/signed.efi" "$work/a/uki-signing-cert.pem" &&
+  "$script" fingerprint pcr "$work/a/pcr-signing-key.pem"; } 2>&1)"
+if grep -q -e 'PRIVATE KEY' <<<"$output"; then fail "output has no PEM header"; else pass "output has no PEM header"; fi
+leaked=0
+for key in "$work/a/uki-signing-key.pem" "$work/a/pcr-signing-key.pem"; do
+  while read -r line; do
+    [[ "${#line}" -lt 32 ]] || ! grep -qF -e "$line" <<<"$output" || leaked=1
+  done < <(grep -v -e '^-----' "$key")
+done
+if [[ "$leaked" == 0 ]]; then pass "output has no key body"; else fail "output has no key body"; fi
+
+check_not "sign refuses a key directory without the key" "$script" sign "$work/signed.efi" "$work/missing"
+
+[[ "$failures" == 0 ]] || { echo "$failures check(s) failed" >&2; exit 1; }
+echo "all checks passed"

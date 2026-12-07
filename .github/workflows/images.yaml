@@ -26,6 +26,12 @@ on:
           only, never with publish.
         type: boolean
         default: false
+      release-signing:
+        description: >-
+          Sign the Secure Boot installer check with the release key of the release-signing environment, which must match
+          the fingerprints release.yaml pins, instead of a throw-away key.
+        type: boolean
+        default: false
       arches:
         description: JSON array of the architectures to build.
         type: string
@@ -54,6 +60,8 @@ jobs:
     name: images (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 150
+    # The protected environment holds the Secure Boot release key; the other runs use a key made in the job.
+    environment: ${{ inputs.release-signing && 'release-signing' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -92,7 +100,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils zstd
+          sudo apt-get install -y --no-install-recommends qemu-utils zstd osslsigncode
           fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
           dir="$(mktemp -d)"
           crane_asset="go-containerregistry_Linux_$([ "$ARCH" = amd64 ] && echo x86_64 || echo arm64).tar.gz"
@@ -168,6 +176,43 @@ jobs:
         env:
           ILM_VERSION: ${{ inputs.ilm-version }}
         run: make images ARCH="$ARCH" REGISTRY="$REGISTRY"
+
+      # Builds the signed installer image with a throw-away key (or the release key) and verifies the signature of its
+      # kernel image. The key sits in a RAM disk, reaches the imager through a read-only mount and is removed at the
+      # end; only the fingerprints are printed.
+      - name: Check the Secure Boot signing
+        env:
+          RELEASE_SIGNING: ${{ inputs.release-signing }}
+          UKI_KEY: ${{ inputs.release-signing && secrets.SECUREBOOT_UKI_KEY || '' }}
+          UKI_CERT: ${{ inputs.release-signing && secrets.SECUREBOOT_UKI_CERT || '' }}
+          PCR_KEY: ${{ inputs.release-signing && secrets.SECUREBOOT_PCR_KEY || '' }}
+        run: |
+          keys="$(mktemp -d -p /dev/shm)"
+          trap 'rm -rf -- "$keys"' EXIT
+          if [ "$RELEASE_SIGNING" = true ]; then
+            printf '%s\n' "$UKI_KEY" >"$keys/uki-signing-key.pem"
+            printf '%s\n' "$UKI_CERT" >"$keys/uki-signing-cert.pem"
+            printf '%s\n' "$PCR_KEY" >"$keys/pcr-signing-key.pem"
+          else
+            talosctl gen secureboot uki --output "$keys" >/dev/null
+            talosctl gen secureboot pcr --output "$keys" >/dev/null
+          fi
+          signing="$(build/secureboot.sh fingerprint cert "$keys/uki-signing-cert.pem")"
+          pcr="$(build/secureboot.sh fingerprint pcr "$keys/pcr-signing-key.pem")"
+          echo "Secure Boot certificate $signing, PCR key $pcr"
+          if [ "$RELEASE_SIGNING" = true ]; then
+            yq() { go run github.com/mikefarah/yq/v4@v4.54.1 "$@"; }
+            if [ "$(yq '.secureBoot.signingKeyFingerprint' release.yaml)" != "$signing" ] ||
+               [ "$(yq '.secureBoot.pcrKeyFingerprint' release.yaml)" != "$pcr" ]; then
+              echo "::error::The release key does not match the secureBoot fingerprints in release.yaml."
+              exit 1
+            fi
+          fi
+          export SECUREBOOT_KEY_DIR="$keys"
+          bash -c 'source build/lib.sh
+            imager installer --platform metal
+            build/secureboot.sh verify "$OUT/installer-$ARCH-secureboot.tar" "$SECUREBOOT_KEY_DIR/uki-signing-cert.pem"
+            rm -f -- "$OUT/installer-$ARCH-secureboot.tar"'
 
       # A published manager must trust only cosign.pub: no base64 PEM public key may be linked into it.
       - name: Check the manager has no bundle test key

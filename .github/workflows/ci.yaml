@@ -151,6 +151,17 @@ jobs:
       - name: Check licences
         run: npm run licenses
 
+  build-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Install osslsigncode
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends osslsigncode
+      - name: Test the Secure Boot signing script
+        run: ./test/build/secureboot_test.sh
+
   lint:
     runs-on: ubuntu-latest
     steps:
