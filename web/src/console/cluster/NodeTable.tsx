@@ -31,7 +31,7 @@ function NodeState({ node }: Readonly<{ node: ClusterNode }>) {
   );
 }
 
-/** Secure Boot as the node reports it; only an enforcing node reads "Enabled", and one that is not is warned about. */
+/** Secure Boot as the node reports it; only an enforcing node reads "Enabled", and one that is not is flagged. */
 function SecureBoot({ node }: Readonly<{ node: ClusterNode }>) {
   switch (node.secureBoot) {
     case 'enabled':
@@ -39,8 +39,8 @@ function SecureBoot({ node }: Readonly<{ node: ClusterNode }>) {
     case 'disabled':
       return (
         <>
-          <Badge tone="bad">Disabled</Badge>
-          <div className={NOTE}>This node does not check the signature of the software it boots.</div>
+          <Badge tone="wait">Disabled</Badge>
+          <div className={NOTE}>Secure Boot is not enforced on this node.</div>
         </>
       );
     default:

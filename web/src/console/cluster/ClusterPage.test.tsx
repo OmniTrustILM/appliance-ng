@@ -96,7 +96,7 @@ describe('ClusterPage', () => {
     expect(rows[2]).toHaveTextContent('Unknown');
   });
 
-  it('shows Secure Boot per node and warns about one that does not enforce it', async () => {
+  it('shows Secure Boot per node and flags one that does not enforce it', async () => {
     const disabled = { ...first, hostName: 'ilm2.example.com', secureBoot: 'disabled' };
     const unreadable = { ...first, hostName: 'ilm3.example.com', secureBoot: undefined };
     stubApi({ [CLUSTER]: [200, cluster({ nodes: [{ ...first, secureBoot: 'enabled' }, disabled, unreadable] })] });
@@ -104,10 +104,10 @@ describe('ClusterPage', () => {
     const rows = await screen.findAllByRole('row');
     expect(within(rows[1]).getByText('Enabled')).toBeInTheDocument();
     expect(within(rows[2]).getByText('Disabled')).toBeInTheDocument();
-    expect(rows[2]).toHaveTextContent(/does not check the signature/i);
+    expect(rows[2]).toHaveTextContent(/Secure Boot is not enforced on this node/i);
     expect(within(rows[3]).queryByText('Enabled')).not.toBeInTheDocument();
     expect(rows[3]).toHaveTextContent('Unknown');
-    expect(rows[1]).not.toHaveTextContent(/does not check the signature/i);
+    expect(rows[1]).not.toHaveTextContent(/Secure Boot is not enforced on this node/i);
   });
 
   it('warns while the cluster has two voting nodes', async () => {

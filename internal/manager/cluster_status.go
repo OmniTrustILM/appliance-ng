@@ -27,7 +27,8 @@ import (
 // clusterStatusPeriod is how often the leader observes the nodes.
 const clusterStatusPeriod = 30 * time.Second
 
-// volumeTimeout bounds the read of one node's data volume, so that a node that is down does not hold up the others.
+// volumeTimeout bounds the reads of one node's data volume and Secure Boot state, so that a node
+// that is down does not hold up the others.
 const volumeTimeout = 10 * time.Second
 
 // ClusterObserver records the nodes of the cluster in status.cluster: each node's role, readiness, etcd health,
@@ -122,6 +123,9 @@ func (o *ClusterObserver) readNode(ctx context.Context, node talos.Node, host st
 		obs.volumes[host] = volumeStatus(size, free)
 	}
 	state, err := secureboot.State(ctx, node)
+	if err != nil {
+		log.FromContext(ctx).Info("could not read the Secure Boot state of the node", "node", host, "error", err)
+	}
 	obs.secureBoot[host] = secureboot.Label(state, err)
 }
 
