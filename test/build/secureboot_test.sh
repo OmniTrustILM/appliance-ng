@@ -11,15 +11,15 @@ failures=0
 
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
-check() { # check <name> <command...>: the command must succeed
-  local name="$1"
+check() { # check <name> <command...>: the command must succeed; on failure its output is shown
+  local name="$1" out
   shift
-  if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi
+  if out="$("$@" 2>&1)"; then pass "$name"; else fail "$name"; printf "     %s\n" "${out//$'\n'/$'\n     '}" >&2; fi
 }
-check_not() { # check_not <name> <command...>: the command must fail
-  local name="$1"
+check_not() { # check_not <name> <command...>: the command must fail; if it succeeds its output is shown
+  local name="$1" out
   shift
-  if "$@" >/dev/null 2>&1; then fail "$name"; else pass "$name"; fi
+  if out="$("$@" 2>&1)"; then fail "$name"; printf "     %s\n" "${out//$'\n'/$'\n     '}" >&2; else pass "$name"; fi
 }
 
 # make_keys <dir> <name> writes the three files the imager reads: the UKI signing key and certificate (a CA

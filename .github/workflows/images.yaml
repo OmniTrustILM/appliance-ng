@@ -190,6 +190,7 @@ jobs:
           keys="$(mktemp -d -p /dev/shm)"
           trap 'rm -rf -- "$keys"' EXIT
           if [ "$RELEASE_SIGNING" = true ]; then
+            umask 077
             printf '%s\n' "$UKI_KEY" >"$keys/uki-signing-key.pem"
             printf '%s\n' "$UKI_CERT" >"$keys/uki-signing-cert.pem"
             printf '%s\n' "$PCR_KEY" >"$keys/pcr-signing-key.pem"
