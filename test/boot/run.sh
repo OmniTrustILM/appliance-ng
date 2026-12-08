@@ -648,9 +648,9 @@ encryption_checked() { [[ "$SYSTEM_UPDATE" != 1 || "$FROM" == test ]]; }
 # node_encryption <console URL> <host>: waits until the Cluster status reports the volumes of the node host sealed as
 # expected, when encryption_checked.
 node_encryption() {
-  local url="$1" host="$2"
+  local url="$1" name="$2"
   encryption_checked || return 0
-  drive_cluster encryption "$url" --name "$host" --encryption "$encryption"
+  drive_cluster encryption "$url" --name "$name" --encryption "$encryption"
 }
 
 # http_answers <URL>: true when a server answers the URL with any HTTP status. Through a QEMU forward the connection

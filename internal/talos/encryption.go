@@ -21,8 +21,8 @@ const (
 )
 
 // VolumeEncryption returns how the STATE volume of docs, a node's running volume documents, is protected: by a TPM
-// key only when that is the key of its configuration. A STATE volume with a key of another kind is an error, never
-// reported as a TPM.
+// only when every key that can unlock it is a TPM key. A STATE volume with a key that is neither a TPM nor a node key
+// is an error, never reported as a TPM.
 func VolumeEncryption(docs []configdoc.Document) (string, error) {
 	for _, doc := range docs {
 		state, ok := doc.(*block.VolumeConfigV1Alpha1)
@@ -34,16 +34,17 @@ func VolumeEncryption(docs []configdoc.Document) (string, error) {
 	return EncryptionNone, nil
 }
 
-// keyEncryption returns how the STATE volume with keys is protected: a TPM key in slot 0 wins over a node key there.
+// keyEncryption returns how the STATE volume with keys is protected, by its weakest key: one node key among them
+// unlocks the volume without the TPM.
 func keyEncryption(keys []block.EncryptionKey) (string, error) {
 	if len(keys) == 0 {
 		return EncryptionNone, nil
 	}
-	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool { return k.KeySlot == 0 && k.KeyTPM != nil }) {
-		return EncryptionTPM, nil
+	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool { return k.KeyTPM == nil && k.KeyNodeID == nil }) {
+		return "", errors.New("the STATE volume has a key that is neither a TPM nor a node key")
 	}
-	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool { return k.KeySlot == 0 && k.KeyNodeID != nil }) {
+	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool { return k.KeyNodeID != nil }) {
 		return EncryptionNodeKey, nil
 	}
-	return "", errors.New("the STATE volume is sealed with a key that is neither a TPM nor a node key")
+	return EncryptionTPM, nil
 }

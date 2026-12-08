@@ -17,6 +17,8 @@ func stateWith(keys ...block.EncryptionKey) []configdoc.Document {
 	return []configdoc.Document{state}
 }
 
+var tpmKey = block.EncryptionKey{KeySlot: 0, KeyTPM: &block.EncryptionKeyTPM{}}
+
 func TestVolumeEncryptionFollowsTheStateKey(t *testing.T) {
 	p, err := diskkey.New()
 	if err != nil {
@@ -29,11 +31,12 @@ func TestVolumeEncryptionFollowsTheStateKey(t *testing.T) {
 		docs []configdoc.Document
 		want string
 	}{
-		"generated with a TPM":        {generated(true), EncryptionTPM},
-		"generated without a TPM":     {generated(false), EncryptionNodeKey},
-		"no STATE document":           {nil, EncryptionNone},
-		"STATE without encryption":    {stateWith(), EncryptionNone},
-		"the recovery slot is no key": {stateWith(block.EncryptionKey{KeySlot: 0, KeyNodeID: &block.EncryptionKeyNodeID{}}, block.EncryptionKey{KeySlot: diskkey.Slot, KeyStatic: &block.EncryptionKeyStatic{KeyData: "x"}}), EncryptionNodeKey},
+		"generated with a TPM":     {generated(true), EncryptionTPM},
+		"generated without a TPM":  {generated(false), EncryptionNodeKey},
+		"no STATE document":        {nil, EncryptionNone},
+		"STATE without encryption": {stateWith(), EncryptionNone},
+		"a TPM and a node key":     {stateWith(tpmKey, block.EncryptionKey{KeySlot: 1, KeyNodeID: &block.EncryptionKeyNodeID{}}), EncryptionNodeKey},
+		"a node key and a TPM":     {stateWith(block.EncryptionKey{KeySlot: 0, KeyNodeID: &block.EncryptionKeyNodeID{}}, block.EncryptionKey{KeySlot: 1, KeyTPM: &block.EncryptionKeyTPM{}}), EncryptionNodeKey},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := VolumeEncryption(tc.docs)
@@ -45,13 +48,14 @@ func TestVolumeEncryptionFollowsTheStateKey(t *testing.T) {
 }
 
 func TestVolumeEncryptionNeverClaimsATPMForAnotherKey(t *testing.T) {
-	for name, key := range map[string]block.EncryptionKey{
-		"static": {KeySlot: 0, KeyStatic: &block.EncryptionKeyStatic{KeyData: "x"}},
-		"kms":    {KeySlot: 0, KeyKMS: &block.EncryptionKeyKMS{}},
-		"empty":  {KeySlot: 0},
+	for name, keys := range map[string][]block.EncryptionKey{
+		"static":                 {{KeySlot: 0, KeyStatic: &block.EncryptionKeyStatic{KeyData: "x"}}},
+		"kms":                    {{KeySlot: 0, KeyKMS: &block.EncryptionKeyKMS{}}},
+		"empty":                  {{KeySlot: 0}},
+		"a TPM and a static key": {tpmKey, {KeySlot: diskkey.Slot, KeyStatic: &block.EncryptionKeyStatic{KeyData: "x"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := VolumeEncryption(stateWith(key)); err == nil {
+			if got, err := VolumeEncryption(stateWith(keys...)); err == nil {
 				t.Errorf("VolumeEncryption = %q, nil; want an error for a key that is neither TPM nor node key", got)
 			}
 		})
