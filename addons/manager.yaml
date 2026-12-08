@@ -1368,6 +1368,11 @@ spec:
                     description: Confirmed is set once the administrator confirms
                       that the latest kit is stored safely.
                     type: boolean
+                  confirmedBefore:
+                    description: |-
+                      ConfirmedBefore is set once a kit was confirmed, and stays when a kit is issued since: it then covers only
+                      ConfirmedNodes, which may be none after their nodes were replaced.
+                    type: boolean
                   confirmedNodes:
                     description: |-
                       ConfirmedNodes are the Nodes of the latest kit the administrator confirmed; they stay until a kit issued since is

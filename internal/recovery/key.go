@@ -105,7 +105,7 @@ func ReissueRecommended(st *v1alpha1.RecoveryKitStatus, server string, talosEndp
 // names of the cluster's nodes, as after a node joined or replaced another. A kit never confirmed is not judged, as
 // the administrator is asked to confirm it anyway; a confirmed kit from before the passphrases covers no node.
 func OutOfDate(st *v1alpha1.RecoveryKitStatus, nodes []string) bool {
-	if st == nil || (!st.Confirmed && len(st.ConfirmedNodes) == 0) {
+	if st == nil || (!st.Confirmed && !st.ConfirmedBefore && len(st.ConfirmedNodes) == 0) {
 		return false
 	}
 	for _, n := range nodes {
@@ -119,9 +119,10 @@ func OutOfDate(st *v1alpha1.RecoveryKitStatus, nodes []string) bool {
 // Issued returns the status of the newly issued kit next, which keeps the nodes of the kit confirmed before it, in
 // prev, until it is confirmed itself.
 func Issued(prev *v1alpha1.RecoveryKitStatus, next v1alpha1.RecoveryKitStatus) *v1alpha1.RecoveryKitStatus {
-	next.Confirmed, next.ConfirmedNodes = false, nil
+	next.Confirmed, next.ConfirmedNodes, next.ConfirmedBefore = false, nil, false
 	if prev != nil {
 		next.ConfirmedNodes = slices.Clone(prev.ConfirmedNodes)
+		next.ConfirmedBefore = prev.Confirmed || prev.ConfirmedBefore
 	}
 	return &next
 }

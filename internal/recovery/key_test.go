@@ -171,8 +171,23 @@ func TestKitConfirmationClearsOutOfDate(t *testing.T) {
 		t.Errorf("the confirmed kit %+v is still out of date", st)
 	}
 
+	// Every node the confirmed kit covered was replaced: the kit issued since stays out of date until confirmed.
+	st = &v1alpha1.RecoveryKitStatus{Confirmed: true, Nodes: []string{"ilm1"}, ConfirmedNodes: []string{"ilm1"}}
+	ForgetNode(st, "ilm1")
+	st = Issued(st, v1alpha1.RecoveryKitStatus{Nodes: []string{"ilm1"}})
+	if !OutOfDate(st, []string{"ilm1"}) {
+		t.Errorf("a kit issued after every confirmed node was replaced, %+v, is not out of date", st)
+	}
+	if st = Issued(st, v1alpha1.RecoveryKitStatus{Nodes: []string{"ilm1"}}); !OutOfDate(st, []string{"ilm1"}) {
+		t.Errorf("a second kit issued before confirming, %+v, is not out of date", st)
+	}
+	Confirm(st)
+	if OutOfDate(st, []string{"ilm1"}) {
+		t.Errorf("the confirmed kit %+v is still out of date", st)
+	}
+
 	// The first kit takes no confirmed nodes from before.
-	if first := Issued(nil, v1alpha1.RecoveryKitStatus{Nodes: nodes}); first.ConfirmedNodes != nil || OutOfDate(first, nodes) {
+	if first := Issued(nil, v1alpha1.RecoveryKitStatus{Nodes: nodes}); first.ConfirmedNodes != nil || first.ConfirmedBefore || OutOfDate(first, nodes) {
 		t.Errorf("first kit %+v", first)
 	}
 }

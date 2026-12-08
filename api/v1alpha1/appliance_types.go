@@ -1262,6 +1262,10 @@ type RecoveryKitStatus struct {
 	// +listType=set
 	// +optional
 	ConfirmedNodes []string `json:"confirmedNodes,omitempty"`
+	// ConfirmedBefore is set once a kit was confirmed, and stays when a kit is issued since: it then covers only
+	// ConfirmedNodes, which may be none after their nodes were replaced.
+	// +optional
+	ConfirmedBefore bool `json:"confirmedBefore,omitempty"`
 }
 
 // VolumeStatus is the size and free space of a volume, in bytes. FreeBytes is rounded down to coarse steps.
