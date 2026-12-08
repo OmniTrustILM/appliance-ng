@@ -28,6 +28,8 @@ const (
 	managerSelector  = "app.kubernetes.io/name=appliance-manager"
 	// logLimit bounds how much of a container's log is searched.
 	logLimit = 64 << 20
+	// kitTimeout bounds a kit's issue or reissue, which the console answers within a minute and a margin.
+	kitTimeout = 90 * time.Second
 	// backupKeyPrefix starts every age private key.
 	backupKeyPrefix = "AGE-SECRET-KEY-"
 )
@@ -105,7 +107,7 @@ func (c *client) ensureKit(ctx context.Context, out, passphrase string) (string,
 	if !state.Issued {
 		step("issue the recovery kit")
 		var data []byte
-		if err := c.call(ctx, http.MethodPost, "/appliance/api/v1/recovery-kit", map[string]string{"passphrase": passphrase}, &data); err != nil {
+		if err := c.withTimeout(kitTimeout).call(ctx, http.MethodPost, "/appliance/api/v1/recovery-kit", map[string]string{"passphrase": passphrase}, &data); err != nil {
 			return "", err
 		}
 		if err := writeSecret(out, data); err != nil {

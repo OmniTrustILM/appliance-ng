@@ -1154,6 +1154,15 @@ func (c *client) call(ctx context.Context, method, path string, body, out any) e
 	return c.do(req, path, out)
 }
 
+// withTimeout returns a copy of c, sharing its session, whose requests time out after d.
+func (c *client) withTimeout(d time.Duration) *client {
+	bounded := *c
+	h := *c.http
+	h.Timeout = d
+	bounded.http = &h
+	return &bounded
+}
+
 // do sends req, a request of path, with the CSRF token and handles the answer like call.
 func (c *client) do(req *http.Request, path string, out any) error {
 	method := req.Method

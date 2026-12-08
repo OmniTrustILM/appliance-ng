@@ -14,7 +14,9 @@ import (
 // Passphrase is a node's recovery passphrase. Every way of printing, encoding or logging it shows a redaction; only
 // Reveal returns the value.
 type Passphrase struct {
-	value string
+	// value is a pointer so that fmt, which cannot call the redacting methods of an unexported field, prints an
+	// address for a Passphrase held in one.
+	value *string
 }
 
 // Slot is the LUKS key slot of the recovery passphrase on the EPHEMERAL and data volumes.
@@ -46,7 +48,8 @@ func New() (Passphrase, error) {
 		// 256 is a multiple of 32, so every character is equally likely.
 		b.WriteByte(alphabet[r%byte(len(alphabet))])
 	}
-	return Passphrase{value: b.String()}, nil
+	value := b.String()
+	return Passphrase{value: &value}, nil
 }
 
 // Parse returns the passphrase s, which must have the form New gives; the error never quotes s.
@@ -60,22 +63,27 @@ func Parse(s string) (Passphrase, error) {
 			return Passphrase{}, errors.New("the disk passphrase is not in its format")
 		}
 	}
-	return Passphrase{value: s}, nil
+	return Passphrase{value: &s}, nil
 }
 
 // Reveal returns the passphrase itself.
-func (p Passphrase) Reveal() string { return p.value }
+func (p Passphrase) Reveal() string {
+	if p.value == nil {
+		return ""
+	}
+	return *p.value
+}
 
 // IsZero reports whether p holds no passphrase.
-func (p Passphrase) IsZero() bool { return p.value == "" }
+func (p Passphrase) IsZero() bool { return p.Reveal() == "" }
 
 // Check returns a short value derived from the passphrase that tells whether a written-down copy is right; it does
 // not reveal the passphrase. The zero Passphrase has none.
 func (p Passphrase) Check() string {
-	if p.value == "" {
+	if p.IsZero() {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(checkDomain + p.value))
+	sum := sha256.Sum256([]byte(checkDomain + p.Reveal()))
 	return hex.EncodeToString(sum[:4])
 }
 

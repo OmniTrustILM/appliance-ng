@@ -60,6 +60,15 @@ func TestPassphraseRedacted(t *testing.T) {
 			t.Errorf("output %q is not redacted", out)
 		}
 	}
+	// fmt cannot call the methods of an unexported field, so such a field must not hold the value inline.
+	hidden := struct{ p Passphrase }{p}
+	logged.Reset()
+	slog.New(slog.NewTextHandler(&logged, nil)).Info("passphrase", "struct", hidden)
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v", hidden, hidden, hidden), logged.String()} {
+		if strings.Contains(out, secret) {
+			t.Errorf("output %q of an unexported field shows the passphrase", out)
+		}
+	}
 }
 
 func TestPassphraseParse(t *testing.T) {
