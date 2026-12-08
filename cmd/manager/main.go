@@ -251,6 +251,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		Release:    rel,
 		Log:        log,
 		Talos:      talosAccess,
+		Nodes:      nodesAccess,
 		Backups:    backups,
 		Restore:    ops.restorer,
 		RestoreDir: filepath.Join(data, restoreDir),

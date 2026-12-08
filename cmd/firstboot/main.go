@@ -105,6 +105,7 @@ func run(log *slog.Logger, socket, listen, setupListen, clusterName string) erro
 		NewCluster:     firstboot.NewLocalCluster,
 		Manager:        manager,
 		Generate:       machineconfig.Generate,
+		TPMPresent:     firstboot.TPMPresent,
 		Console:        tty,
 		SwitchVT:       switchVT,
 		Log:            log,

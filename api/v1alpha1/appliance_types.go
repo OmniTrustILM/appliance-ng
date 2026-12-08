@@ -981,6 +981,12 @@ type NodeStatus struct {
 	// +kubebuilder:validation:Enum=enabled;disabled;unknown
 	// +optional
 	SecureBoot string `json:"secureBoot,omitempty"`
+	// Encryption tells how the node's volumes are protected, from its applied configuration: sealed to the TPM, to a
+	// key derived from the node's identity that a copy of the virtual disk does not protect against, or not at
+	// all; unset while it cannot be read.
+	// +kubebuilder:validation:Enum=tpm;node-key;none
+	// +optional
+	Encryption string `json:"encryption,omitempty"`
 	// +optional
 	// +listType=set
 	Tags []string `json:"tags,omitempty"`
@@ -1246,6 +1252,16 @@ type RecoveryKitStatus struct {
 	// TalosEndpoints are the node addresses the kit's talosconfig lists.
 	// +optional
 	TalosEndpoints []string `json:"talosEndpoints,omitempty"`
+	// Nodes are the host names of the nodes the kit was issued for, which it holds the disk passphrases of; a node
+	// without one is among them. A node leaves them when it leaves the cluster.
+	// +listType=set
+	// +optional
+	Nodes []string `json:"nodes,omitempty"`
+	// ConfirmedNodes are the Nodes of the latest kit the administrator confirmed; they stay until a kit issued since is
+	// confirmed.
+	// +listType=set
+	// +optional
+	ConfirmedNodes []string `json:"confirmedNodes,omitempty"`
 }
 
 // VolumeStatus is the size and free space of a volume, in bytes. FreeBytes is rounded down to coarse steps.

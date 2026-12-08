@@ -74,3 +74,18 @@ func TestHardwareErrors(t *testing.T) {
 		t.Error("hardware without the system disk")
 	}
 }
+
+func TestMachineUUID(t *testing.T) {
+	n := &node{st: newState(t)}
+	if _, err := n.MachineUUID(context.Background()); err == nil {
+		t.Fatal("no error without the resource")
+	}
+	r := hardware.NewSystemInformation(hardware.SystemInformationID)
+	r.TypedSpec().UUID = "8c3a1f52-6b1e-4d7a-9e2f-0b5c4d3e2a19"
+	if err := n.st.Create(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := n.MachineUUID(context.Background()); err != nil || got != r.TypedSpec().UUID {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

@@ -11,8 +11,11 @@ import (
 // dataMount is where Talos mounts the user volume "data".
 const dataMount = "/var/mnt/data"
 
+// dataVolumeName is the name of the user volume that holds the appliance's data.
+const dataVolumeName = "data"
+
 // dataVolumeID is the ID of the user volume "data", by which a reset wipes it.
-const dataVolumeID = constants.UserVolumePrefix + "data"
+const dataVolumeID = constants.UserVolumePrefix + dataVolumeName
 
 // DataVolume returns the size and free space of the node's data volume.
 func (n *node) DataVolume(ctx context.Context) (size, free uint64, err error) {

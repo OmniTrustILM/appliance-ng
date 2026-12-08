@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"filippo.io/age"
@@ -19,7 +21,10 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/access"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
+	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
+	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
 const (
@@ -100,7 +105,22 @@ func (s *Server) recoveryKitInfo(ctx context.Context, st *v1alpha1.RecoveryKitSt
 		reissue := recovery.ReissueRecommended(st, to.server, to.talos)
 		out.ReissueRecommended = &reissue
 	}
+	if a, err := s.appliance(ctx); err == nil {
+		outOfDate := recovery.OutOfDate(st, hostNames(a))
+		out.OutOfDate = &outOfDate
+	} else {
+		s.deps.Log.Warn("the nodes the recovery kit covers not compared", "error", err)
+	}
 	return out, nil
+}
+
+// hostNames returns the host names of the nodes of a.
+func hostNames(a *v1alpha1.Appliance) []string {
+	hosts := make([]string, 0, len(a.Spec.Cluster.Nodes))
+	for _, n := range a.Spec.Cluster.Nodes {
+		hosts = append(hosts, n.HostName)
+	}
+	return hosts
 }
 
 // PostRecoveryKit issues the first recovery kit with a new backup key.
@@ -146,7 +166,7 @@ func (a kitAnswer) VisitPostRecoveryKitResponse(w http.ResponseWriter) error {
 	switch {
 	case a.ref == nil:
 		return PostRecoveryKit200ApplicationoctetStreamResponse{kitFile(a.kit)}.VisitPostRecoveryKitResponse(w)
-	case a.ref == refusedKitUnavailable:
+	case a.ref.code == codeUnavailable:
 		return PostRecoveryKit503JSONResponse{ServiceUnavailableJSONResponse(a.ref.badRequest())}.VisitPostRecoveryKitResponse(w)
 	case a.ref.conflict:
 		return PostRecoveryKit409JSONResponse{ConflictJSONResponse(a.ref.badRequest())}.VisitPostRecoveryKitResponse(w)
@@ -266,6 +286,10 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 		s.deps.Log.Warn("no access to the Talos API", "action", "recovery kit", "error", err)
 		return issuedKit{}, refusedKitUnavailable, nil
 	}
+	entries, nodes, ref, err := s.diskEntries(ctx)
+	if ref != nil || err != nil {
+		return issuedKit{}, ref, err
+	}
 	talosconfig, notAfter, err := access.BreakGlassTalosconfig(ctx, node, to.talos)
 	if err != nil {
 		// The error names no secret: a talosconfig that does not parse is reported without its content.
@@ -284,7 +308,7 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 	if err != nil {
 		return issuedKit{}, nil, err
 	}
-	kit := recovery.Kit{BackupKey: key, Kubeconfig: kubeconfig, Talosconfig: talosconfig, Identity: recovery.Identity{
+	kit := recovery.Kit{BackupKey: key, Kubeconfig: kubeconfig, Talosconfig: talosconfig, Entries: entries, Identity: recovery.Identity{
 		HostName: a.Spec.HostName(), Address: to.node, ApplianceVersion: a.Status.Versions.Appliance,
 	}}
 	if a.Spec.Platform != nil {
@@ -314,17 +338,87 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 	// The status names the recipient last: a kit whose status write fails is not handed out and cannot be confirmed.
 	issued := metav1.NewTime(s.deps.Now().UTC().Truncate(time.Second))
 	expires := metav1.NewTime(notAfter)
-	err = s.updateRecoveryKit(ctx, func(*v1alpha1.RecoveryKitStatus) *v1alpha1.RecoveryKitStatus {
-		return &v1alpha1.RecoveryKitStatus{
+	err = s.updateRecoveryKit(ctx, func(a *v1alpha1.Appliance) *v1alpha1.RecoveryKitStatus {
+		return recovery.Issued(a.Status.RecoveryKit, v1alpha1.RecoveryKitStatus{
 			IssuedAt: &issued, TalosconfigNotAfter: &expires, Recipient: recipient, Issuance: issuance,
-			Server: to.server, TalosEndpoints: to.talos,
-		}
+			Server: to.server, TalosEndpoints: to.talos, Nodes: stillCovered(a, nodes),
+		})
 	})
 	if err != nil {
 		return issuedKit{}, nil, err
 	}
-	s.deps.Log.Info("recovery kit issued", "recipient", recipient, "issuance", issuance, "newKey", newKey, "talosconfigNotAfter", notAfter)
+	s.deps.Log.Info("recovery kit issued", "recipient", recipient, "issuance", issuance, "newKey", newKey,
+		"talosconfigNotAfter", notAfter, "nodes", nodes, "diskPassphrases", len(entries))
 	return issuedKit{data: data, issuance: issuance}, nil, nil
+}
+
+// stillCovered returns the hosts the kit read the passphrases of that it still covers in a, read in the same update
+// that records them: a node that left the spec, or that a running remove or replace takes out, may have forgotten its
+// coverage since, and a node that takes its place under its name has a passphrase of its own.
+func stillCovered(a *v1alpha1.Appliance, hosts []string) []string {
+	var leaving string
+	if c := a.Status.Cluster; c != nil && c.Action.Running() &&
+		(c.Action.Action == v1alpha1.NodeActionRemove || c.Action.Action == v1alpha1.NodeActionReplace) {
+		leaving = c.Action.Node
+	}
+	return slices.DeleteFunc(slices.Clone(hosts), func(h string) bool { return h == leaving || a.Spec.NodeNamed(h) == nil })
+}
+
+// kitReadTimeout bounds the reads of all the nodes' recovery passphrases for one kit.
+var kitReadTimeout = 15 * time.Second
+
+// diskEntries reads the recovery passphrase of every node of the cluster from its running configuration, and returns
+// them with the host names of all the nodes; a node installed before its volumes were encrypted has none. A node whose
+// configuration cannot be read within kitReadTimeout refuses the kit, which would lack its passphrase. Neither the
+// configuration nor a passphrase is logged.
+func (s *Server) diskEntries(ctx context.Context) ([]recovery.Entry, []string, *refusal, error) {
+	a, err := s.appliance(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if s.deps.Nodes == nil {
+		return nil, nil, refusedKitUnavailable, nil
+	}
+	nodes, err := s.deps.Nodes(ctx)
+	if err != nil {
+		s.deps.Log.Warn("no access to the Talos API of the nodes", "action", "recovery kit", "error", err)
+		return nil, nil, refusedKitUnavailable, nil
+	}
+	kube := &corev1.NodeList{}
+	if err := s.deps.Reader.List(ctx, kube); err != nil {
+		return nil, nil, nil, fmt.Errorf("list the nodes: %w", err)
+	}
+	// The reads share one deadline, so that slow nodes leave the time to rotate the credentials and deliver the kit
+	// within the console's write deadline.
+	readCtx, cancel := context.WithTimeout(ctx, kitReadTimeout)
+	defer cancel()
+	var entries []recovery.Entry
+	for _, n := range a.Spec.Cluster.Nodes {
+		p, err := readPassphrase(readCtx, nodes, kube.Items, n)
+		if err != nil {
+			s.deps.Log.Warn("the disk passphrase of a node not read", "node", n.HostName, "error", err)
+			return nil, nil, &refusal{code: codeUnavailable,
+				message: "The disk passphrase of node " + n.HostName + " cannot be read at the moment; try again once the node is up."}, nil
+		}
+		if !p.IsZero() {
+			entries = append(entries, recovery.Entry{Node: n.HostName, Passphrase: p, Check: p.Check()})
+		}
+	}
+	return entries, hostNames(a), nil, nil
+}
+
+// readPassphrase reads the recovery passphrase of the cluster node n; no error quotes its configuration. Talos reaches a node by its Kubernetes node
+// name, the first label of its host name unless its Kubernetes node is named otherwise.
+func readPassphrase(ctx context.Context, nodes talos.Cluster, kube []corev1.Node, n v1alpha1.ClusterNode) (diskkey.Passphrase, error) {
+	name, _, _ := strings.Cut(n.HostName, ".")
+	if kn := peer.KubeNode(kube, n); kn != nil {
+		name = kn.Name
+	}
+	docs, err := nodes.Node(name).Documents(ctx, talos.VolumeKinds...)
+	if err != nil {
+		return diskkey.Passphrase{}, errors.New("read the configuration: " + talos.ReadErrorCategory(err))
+	}
+	return talos.RecoveryPassphrase(docs)
 }
 
 // buildKit encrypts the kit; it takes a password slot, as its scrypt takes as much memory as a password hash.
@@ -372,11 +466,12 @@ func (s *Server) PostRecoveryKitConfirm(ctx context.Context, req PostRecoveryKit
 	case req.Body.Issuance != stored.Issuance:
 		return confirmRefused(refusedKitSuperseded), nil
 	}
-	err = s.updateRecoveryKit(ctx, func(st *v1alpha1.RecoveryKitStatus) *v1alpha1.RecoveryKitStatus {
+	err = s.updateRecoveryKit(ctx, func(a *v1alpha1.Appliance) *v1alpha1.RecoveryKitStatus {
+		st := a.Status.RecoveryKit
 		if !recovery.HandedOut(st, stored) {
 			return nil
 		}
-		st.Confirmed = true
+		recovery.Confirm(st)
 		return st
 	})
 	if errors.Is(err, recovery.ErrNoRecipient) {
@@ -420,15 +515,15 @@ func confirmRefused(ref *refusal) PostRecoveryKitConfirm409JSONResponse {
 	return PostRecoveryKitConfirm409JSONResponse{ConflictJSONResponse: ConflictJSONResponse(ref.badRequest())}
 }
 
-// updateRecoveryKit replaces the recovery kit status with what change makes of it; recovery.ErrNoRecipient when it
-// makes nil.
-func (s *Server) updateRecoveryKit(ctx context.Context, change func(*v1alpha1.RecoveryKitStatus) *v1alpha1.RecoveryKitStatus) error {
+// updateRecoveryKit replaces the recovery kit status with what change makes of it from the current Appliance;
+// recovery.ErrNoRecipient when it makes nil.
+func (s *Server) updateRecoveryKit(ctx context.Context, change func(*v1alpha1.Appliance) *v1alpha1.RecoveryKitStatus) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		a, err := s.appliance(ctx)
 		if err != nil {
 			return err
 		}
-		if a.Status.RecoveryKit = change(a.Status.RecoveryKit); a.Status.RecoveryKit == nil {
+		if a.Status.RecoveryKit = change(a); a.Status.RecoveryKit == nil {
 			return recovery.ErrNoRecipient
 		}
 		return s.deps.Client.Status().Update(ctx, a, client.FieldOwner(FieldManager))

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
+	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
+	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/meta"
 	"google.golang.org/grpc/codes"
@@ -27,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
@@ -72,6 +75,11 @@ type fakeNode struct {
 	markedErr    error
 	markFail     error // fails every MarkReady call while set
 	network      talos.Network
+	security     talos.SecurityState
+	securityErr  error
+	uuid         string // the SMBIOS UUID; empty answers testUUID unless noUUID is set
+	noUUID       bool
+	uuidErr      error
 	networkErr   error
 	handover     []byte // the hand-over file in the machine configuration
 	handoverErr  error
@@ -204,8 +212,17 @@ func (*fakeNode) Hardware(context.Context) (talos.Hardware, error) {
 func (*fakeNode) DataVolume(context.Context) (uint64, uint64, error) {
 	return 0, 0, errNotUsed
 }
-func (*fakeNode) SecurityState(context.Context) (talos.SecurityState, error) {
-	return talos.SecurityState{}, errNotUsed
+func (n *fakeNode) SecurityState(context.Context) (talos.SecurityState, error) {
+	return n.security, n.securityErr
+}
+func (n *fakeNode) MachineUUID(context.Context) (string, error) {
+	switch {
+	case n.uuidErr != nil || n.noUUID:
+		return "", n.uuidErr
+	case n.uuid == "":
+		return testUUID, nil
+	}
+	return n.uuid, nil
 }
 func (*fakeNode) Versions(context.Context) (string, string, error) { return "", "", errNotUsed }
 func (*fakeNode) Reboot(context.Context) error                     { return errNotUsed }
@@ -629,6 +646,10 @@ func TestRunConfiguresFromMaintenance(t *testing.T) {
 	}
 	want := wizardAnswers()
 	want.ClusterName, want.NodeIP, want.InstallerImage = "ilm", "10.0.2.15", testInstaller
+	if len(h.inputs) == 1 {
+		// The passphrase is random; TestRunGivesEveryNodeItsOwnPassphrase checks it.
+		want.Passphrase = h.inputs[0].Passphrase
+	}
 	if len(h.inputs) != 1 || !reflect.DeepEqual(h.inputs[0], want) {
 		t.Errorf("Generate inputs %+v, want [%+v]", h.inputs, want)
 	}
@@ -1493,16 +1514,207 @@ func TestJoinedNodeNeverAppliesTheManifest(t *testing.T) {
 	}
 }
 
-// TestRunAppliesTheJoinConfiguration: a join request through the wizard applies the cluster's configuration as it is.
+// TestRunAppliesTheJoinConfiguration: a join request through the wizard applies the cluster's configuration with the
+// node's own volume encryption and recovery passphrase.
 func TestRunAppliesTheJoinConfiguration(t *testing.T) {
 	node := &fakeNode{stage: talos.StageMaintenance, addrs: [][]netip.Prefix{globalAddr}}
 	h := newHarness(node, nil)
+	h.deps.TPMPresent = func() bool { return false }
 	h.wizard.in = machineconfig.Input{Join: []byte("cluster-config")}
 	h.start(t)
 	eventually(t, "apply", func() bool { return len(node.snapshot().applied) == 1 })
 	h.waitState(t, StateInstalling)
 	h.stop(t)
-	if s := node.snapshot(); string(s.applied[0]) != "cluster-config" || len(h.inputs) != 0 {
-		t.Errorf("applied %q after generating %d times, want the cluster's configuration", s.applied, len(h.inputs))
+	if s := node.snapshot(); string(s.applied[0]) != "generated-config" || len(h.inputs) != 1 {
+		t.Fatalf("applied %q after generating %d times, want the cluster's configuration with the encryption", s.applied, len(h.inputs))
+	}
+	in := h.inputs[0]
+	if string(in.Join) != "cluster-config" || in.Passphrase.IsZero() || in.Encryption.TPM {
+		t.Errorf("Generate input %+v, want the cluster's configuration with a passphrase and the node key", in)
+	}
+}
+
+// TestRunGivesEveryNodeItsOwnPassphrase: every configuration the service generates, of a new node or of a joining
+// one, has a passphrase of its own.
+func TestRunGivesEveryNodeItsOwnPassphrase(t *testing.T) {
+	seen := map[string]bool{}
+	for _, join := range []bool{false, false, true, true} {
+		node := &fakeNode{stage: talos.StageMaintenance, addrs: [][]netip.Prefix{globalAddr}}
+		h := newHarness(node, nil)
+		if join {
+			h.wizard.in = machineconfig.Input{Join: []byte("cluster-config")}
+		}
+		h.start(t)
+		eventually(t, "apply", func() bool { return len(node.snapshot().applied) == 1 })
+		h.stop(t)
+		p := h.inputs[0].Passphrase
+		if p.IsZero() || seen[p.Reveal()] {
+			t.Fatal("a node has no passphrase of its own")
+		}
+		seen[p.Reveal()] = true
+	}
+}
+
+// TestPassphraseNotInLogs: the configuration of a new node, of a joining node and of a node that replaces another,
+// which joins the same way, are generated and applied without the passphrase or the configuration in any log.
+func TestPassphraseNotInLogs(t *testing.T) {
+	var global syncBuffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&global, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	joinConfig := realJoinConfig(t)
+	for _, tc := range []struct {
+		name string
+		in   machineconfig.Input
+	}{{"generate", wizardAnswers()}, {"join", machineconfig.Input{Join: joinConfig}}, {"replace", machineconfig.Input{Join: joinConfig}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &fakeNode{stage: talos.StageMaintenance, addrs: [][]netip.Prefix{globalAddr}}
+			h := newHarness(node, nil)
+			h.wizard.in = tc.in
+			var applied []byte
+			h.deps.Generate = func(in machineconfig.Input) ([]byte, error) {
+				h.inMu.Lock()
+				h.inputs = append(h.inputs, in)
+				h.inMu.Unlock()
+				out, err := machineconfig.Generate(in)
+				applied = out
+				return out, err
+			}
+			h.start(t)
+			eventually(t, "apply", func() bool { return len(node.snapshot().applied) == 1 })
+			h.stop(t)
+
+			secret := h.inputs[0].Passphrase.Reveal()
+			if !bytes.Contains(applied, []byte(secret)) {
+				t.Fatal("the applied configuration has no recovery passphrase")
+			}
+			for name, out := range map[string]string{"service": h.log.String(), "default": global.String(), "console": h.console.String()} {
+				if strings.Contains(out, secret) || strings.Contains(out, "passphrase:") || strings.Contains(out, "machine:") {
+					t.Errorf("the %s log holds the passphrase or the configuration: %s", name, out)
+				}
+			}
+		})
+	}
+}
+
+// realJoinConfig returns a cluster's configuration for a joining worker, with the join request.
+func realJoinConfig(t *testing.T) []byte {
+	t.Helper()
+	passphrase, err := diskkey.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := machineconfig.Generate(machineconfig.Input{
+		ClusterName: "ilm", NodeIP: "10.0.2.15", InstallerImage: testInstaller, Passphrase: passphrase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := configloader.NewFromBytes(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := secrets.NewBundleFromConfig(secrets.NewFixedClock(time.Now()), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := cfg.Machine().Security().IssuingCA().Crt
+	joined, err := machineconfig.Join(bundle, machineconfig.JoinInput{
+		Role: v1alpha1.NodeRoleWorker, ClusterName: "ilm", HostName: "ilm2.example.com", Endpoint: machineconfig.Endpoint("10.0.2.100"),
+		InstallerImage: testInstaller, TrustedCA: ca, Mirrors: machineconfig.Mirrors{Voting: []netip.Addr{netip.MustParseAddr("10.0.2.15")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, _, err := machineconfig.WithJoinRequest(joined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return marked
+}
+
+// testUUID is a usable SMBIOS UUID.
+const testUUID = "8c3a1f52-6b1e-4d7a-9e2f-0b5c4d3e2a19"
+
+func TestRunChoosesVolumeEncryption(t *testing.T) {
+	sealed := talos.SecurityState{SecureBoot: true, BootedWithUKI: true, PCRSigningKeyFingerprint: "1C:34"}
+	tests := []struct {
+		name    string
+		tpm     func() bool
+		state   talos.SecurityState
+		stateEr error
+		want    machineconfig.Encryption
+		mode    string
+	}{
+		{"TPM, Secure Boot and UKI", func() bool { return true }, sealed, nil, machineconfig.Encryption{TPM: true}, "tpm"},
+		{"no TPM", func() bool { return false }, sealed, nil, machineconfig.Encryption{}, "node-key"},
+		{"no TPM probe", nil, sealed, nil, machineconfig.Encryption{}, "node-key"},
+		{"no Secure Boot", func() bool { return true }, talos.SecurityState{BootedWithUKI: true}, nil, machineconfig.Encryption{}, "node-key"},
+		{"no UKI", func() bool { return true }, talos.SecurityState{SecureBoot: true}, nil, machineconfig.Encryption{}, "node-key"},
+		{"no PCR signing key", func() bool { return true }, talos.SecurityState{SecureBoot: true, BootedWithUKI: true}, nil, machineconfig.Encryption{}, "node-key"},
+		{"state unreadable", func() bool { return true }, sealed, errors.New("down"), machineconfig.Encryption{}, "node-key"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &fakeNode{
+				stage: talos.StageMaintenance, addrs: [][]netip.Prefix{globalAddr}, security: tc.state, securityErr: tc.stateEr,
+			}
+			h := newHarness(node, nil)
+			h.deps.TPMPresent = tc.tpm
+			h.start(t)
+			eventually(t, "apply", func() bool { return len(node.snapshot().applied) == 1 })
+			h.stop(t)
+
+			if len(h.inputs) != 1 || h.inputs[0].Encryption != tc.want || h.inputs[0].Passphrase.IsZero() {
+				t.Errorf("Generate inputs %+v, want encryption %+v", h.inputs, tc.want)
+			}
+			if got := h.log.String(); !strings.Contains(got, "mode="+tc.mode) {
+				t.Errorf("log does not record mode %s: %s", tc.mode, got)
+			}
+		})
+	}
+}
+
+// TestRunRefusesNodeKeyWithoutUsableUUID: a node whose volumes would take the key derived from its SMBIOS UUID gets
+// no configuration while that UUID is missing, unreadable or one Talos rejects, and the status tells why.
+func TestRunRefusesNodeKeyWithoutUsableUUID(t *testing.T) {
+	for _, tc := range []struct {
+		name, uuid string
+		noUUID     bool
+		uuidErr    error
+		want       string
+	}{
+		{"missing", "", true, nil, "SMBIOS UUID"},
+		{"all zeros", "00000000-0000-0000-0000-000000000000", false, nil, "SMBIOS UUID"},
+		{"low entropy", "11111111-1111-1111-1111-111111111111", false, nil, "SMBIOS UUID"},
+		{"unreadable", "", false, errors.New("down"), "read the SMBIOS UUID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &fakeNode{
+				stage: talos.StageMaintenance, addrs: [][]netip.Prefix{globalAddr}, uuid: tc.uuid, noUUID: tc.noUUID, uuidErr: tc.uuidErr,
+			}
+			h := newHarness(node, nil)
+			h.deps.TPMPresent = func() bool { return false }
+			h.start(t)
+			eventually(t, "the refusal", func() bool { return strings.Contains(h.store.Get().Message, tc.want) })
+			h.stop(t)
+			if s := node.snapshot(); len(s.applied) != 0 || len(h.inputs) != 0 {
+				t.Errorf("applied %d configurations from %d inputs on a node without a usable UUID", len(s.applied), len(h.inputs))
+			}
+			if tc.uuidErr == nil && !strings.Contains(h.console.String(), "SMBIOS UUID") {
+				t.Errorf("the console does not tell why the setup stopped: %s", h.console.String())
+			}
+		})
+	}
+}
+
+func TestUsableMachineUUID(t *testing.T) {
+	for uuid, want := range map[string]bool{
+		testUUID: true, "": false, "00000000-0000-0000-0000-000000000000": false,
+		"ffffffff-ffff-ffff-ffff-ffffffffffff": false, "aaaaaaaa-aaaa-aaaa-aaaa-123456789abc": false,
+	} {
+		if got := usableMachineUUID(uuid); got != want {
+			t.Errorf("usableMachineUUID(%q) = %v, want %v", uuid, got, want)
+		}
 	}
 }

@@ -12,6 +12,8 @@ import (
 type SecurityState struct {
 	// SecureBoot tells whether the node booted with Secure Boot enforced.
 	SecureBoot bool
+	// BootedWithUKI tells whether the node booted a unified kernel image, whose PCR 11 measurements the TPM keys bind to.
+	BootedWithUKI bool
 	// PCRSigningKeyFingerprint identifies the key of the node's PCR signatures; empty when the node reports none.
 	PCRSigningKeyFingerprint string
 }
@@ -23,5 +25,7 @@ func (n *node) SecurityState(ctx context.Context) (SecurityState, error) {
 		return SecurityState{}, fmt.Errorf("read the security state: %w", err)
 	}
 	spec := r.TypedSpec()
-	return SecurityState{SecureBoot: spec.SecureBoot, PCRSigningKeyFingerprint: spec.PCRSigningKeyFingerprint}, nil
+	return SecurityState{
+		SecureBoot: spec.SecureBoot, BootedWithUKI: spec.BootedWithUKI, PCRSigningKeyFingerprint: spec.PCRSigningKeyFingerprint,
+	}, nil
 }

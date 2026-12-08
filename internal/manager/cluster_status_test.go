@@ -6,10 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
+	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/block"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -21,7 +25,29 @@ type volumeNode struct {
 	talos.Node
 	size, free uint64
 	secureBoot bool
-	err        error
+	// stateKey is the key the node's STATE volume is sealed with: the TPM, a node key or, when empty, none.
+	stateKey string
+	err      error
+	// docsErr fails the read of the machine configuration alone.
+	docsErr error
+}
+
+func (n *volumeNode) Documents(context.Context, ...string) ([]configdoc.Document, error) {
+	if n.err != nil {
+		return nil, n.err
+	}
+	if n.docsErr != nil {
+		return nil, n.docsErr
+	}
+	state := block.NewVolumeConfigV1Alpha1()
+	state.MetaName = "STATE"
+	switch n.stateKey {
+	case talos.EncryptionTPM:
+		state.EncryptionSpec.EncryptionKeys = []block.EncryptionKey{{KeyTPM: &block.EncryptionKeyTPM{}}}
+	case talos.EncryptionNodeKey:
+		state.EncryptionSpec.EncryptionKeys = []block.EncryptionKey{{KeyNodeID: &block.EncryptionKeyNodeID{}}}
+	}
+	return []configdoc.Document{state}, nil
 }
 
 func (n *volumeNode) SecurityState(context.Context) (talos.SecurityState, error) {
@@ -121,8 +147,8 @@ func TestClusterStatusPerNode(t *testing.T) {
 	cluster := &etcdCluster{
 		// Talos reaches a node by its Kubernetes node name, the first label of its host name.
 		fakeTalosCluster: fakeTalosCluster{nodes: map[string]talos.Node{
-			"ilm1": &volumeNode{size: 100 << 30, free: 60 << 30, secureBoot: true},
-			"ilm2": &volumeNode{size: 100 << 30, free: 10 << 30},
+			"ilm1": &volumeNode{size: 100 << 30, free: 60 << 30, secureBoot: true, stateKey: talos.EncryptionTPM},
+			"ilm2": &volumeNode{size: 100 << 30, free: 10 << 30, stateKey: talos.EncryptionNodeKey},
 		}, fallback: &volumeNode{err: errors.New("down")}},
 		members: []talos.EtcdMember{{HostName: "ilm1", Healthy: true}, {HostName: "ilm2", Healthy: true}},
 	}
@@ -137,13 +163,13 @@ func TestClusterStatusPerNode(t *testing.T) {
 			{
 				HostName: "ilm1.example.com", Role: v1alpha1.NodeRoleVoting, Address: "192.0.2.11", Ready: true, EtcdHealthy: true,
 				Talos: "v1.14.5", Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 16 << 30, DataVolume: volumeStatus(100<<30, 60<<30),
-				SecureBoot: "enabled",
-				Tags:       []string{"hsm"},
+				SecureBoot: "enabled", Encryption: "tpm",
+				Tags: []string{"hsm"},
 			},
 			{
 				HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleVoting, Address: "192.0.2.12", Ready: true, EtcdHealthy: true,
 				Talos: "v1.14.5", Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 16 << 30, DataVolume: volumeStatus(100<<30, 10<<30),
-				CopyBehind: true, ConfigPending: true, SecureBoot: "disabled",
+				CopyBehind: true, ConfigPending: true, SecureBoot: "disabled", Encryption: "node-key",
 			},
 			{
 				HostName: "ilm3.example.com", Role: v1alpha1.NodeRoleWorker, Address: "192.0.2.13",
@@ -158,6 +184,43 @@ func TestClusterStatusPerNode(t *testing.T) {
 	c := condition(t, getAppliance(t), v1alpha1.ConditionClusterHealthy)
 	if c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonNodeDown || !strings.Contains(c.Message, "ilm3.example.com") {
 		t.Errorf("ClusterHealthy %+v, want nodeDown naming ilm3.example.com", c)
+	}
+}
+
+// TestClusterStatusReportsAnUnencryptedNode shows a node whose STATE volume has no encryption as unencrypted.
+func TestClusterStatusReportsAnUnencryptedNode(t *testing.T) {
+	spec := threeNodeSpec()
+	spec.Cluster.Nodes = spec.Cluster.Nodes[:1]
+	createAppliance(t, spec)
+	createReadyNode(t, "ilm1", "192.0.2.11", true)
+	cluster := &etcdCluster{fakeTalosCluster: fakeTalosCluster{fallback: &volumeNode{size: 1 << 30, free: 1 << 29}}}
+	if err := newObserver(cluster, "ilm1").Observe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := getAppliance(t).Status.Cluster.Nodes[0].Encryption; got != "none" {
+		t.Errorf("encryption %q, want none", got)
+	}
+}
+
+// TestClusterStatusDoesNotLogAConfigurationReadError: an error reading a node's configuration can quote its values,
+// so only its category is logged, with the node.
+func TestClusterStatusDoesNotLogAConfigurationReadError(t *testing.T) {
+	spec := threeNodeSpec()
+	spec.Cluster.Nodes = spec.Cluster.Nodes[:1]
+	createAppliance(t, spec)
+	createReadyNode(t, "ilm1", "192.0.2.11", true)
+	const quoted = "secret-volume-value"
+	node := &volumeNode{size: 1 << 30, free: 1 << 29, docsErr: errors.New(`yaml: unmarshal: unknown value "` + quoted + `"`)}
+	cluster := &etcdCluster{fakeTalosCluster: fakeTalosCluster{fallback: node}}
+	var logs strings.Builder
+	ctx := log.IntoContext(context.Background(), funcr.New(func(prefix, args string) {
+		logs.WriteString(prefix + args + "\n")
+	}, funcr.Options{Verbosity: 10}))
+	if err := newObserver(cluster, "ilm1").Observe(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.String(); strings.Contains(got, quoted) || !strings.Contains(got, "ilm1.example.com") {
+		t.Errorf("the log quotes the read error or does not name the node: %s", got)
 	}
 }
 

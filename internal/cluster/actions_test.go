@@ -29,6 +29,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
+	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -692,6 +693,33 @@ func TestReplaceDeadVotingNode(t *testing.T) {
 		t.Errorf("stray %+v, calls %v: want its member and node removed without reaching it", act, w.snapshot())
 	}
 	wantReason(t, w.jobs.Start(ctx, v1alpha1.NodeActionRemove, "ilm9", "admin"), ReasonUnknownNode)
+}
+
+// TestKitOutOfDateAfterReplace: a removed or replaced node leaves the nodes the recovery kit covers, so the node that
+// takes its place, under the same name and with a passphrase of its own, makes the kit out of date.
+func TestKitOutOfDateAfterReplace(t *testing.T) {
+	ctx := context.Background()
+	a := actionAppliance()
+	covered := []string{"ilm.example.com", "ilm2.example.com", "ilm3.example.com", "ilm4.example.com"}
+	a.Status.RecoveryKit = &v1alpha1.RecoveryKitStatus{Recipient: "age1abc", Issuance: "one", Confirmed: true,
+		Nodes: slices.Clone(covered), ConfirmedNodes: slices.Clone(covered)}
+	w := newActionWorld(t, a)
+	wantDone(t, w.start(v1alpha1.NodeActionRemove, "ilm4.example.com"))
+	w.talos.setHealthy("ilm3", false)
+	kn := w.kubeNode("ilm3")
+	kn.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionUnknown}}
+	if err := w.c.Status().Update(ctx, kn); err != nil {
+		t.Fatal(err)
+	}
+	wantDone(t, w.start(v1alpha1.NodeActionReplace, "ilm3.example.com"))
+
+	st := w.appliance().Status.RecoveryKit
+	if want := covered[:2]; !slices.Equal(st.Nodes, want) || !slices.Equal(st.ConfirmedNodes, want) {
+		t.Errorf("kit status %+v, want it to cover %v", st, want)
+	}
+	if recovery.OutOfDate(st, covered[:2]) || !recovery.OutOfDate(st, covered[:3]) {
+		t.Error("the kit is not out of date once the replacement joined, or out of date before")
+	}
 }
 
 // TestActionsWaitForTheReplacement: once a voting node was replaced, no other node action and no cluster shutdown

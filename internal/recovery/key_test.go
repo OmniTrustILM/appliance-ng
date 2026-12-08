@@ -3,6 +3,7 @@ package recovery
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -114,5 +115,64 @@ func TestKitReissueWarning(t *testing.T) {
 		if got := ReissueRecommended(tc.st, tc.server, tc.endpoints); got != tc.want {
 			t.Errorf("%s: reissue recommended = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestKitOutOfDateAfterJoin(t *testing.T) {
+	confirmed := func() *v1alpha1.RecoveryKitStatus {
+		return &v1alpha1.RecoveryKitStatus{Recipient: "age1abc", Issuance: "one", Confirmed: true,
+			Nodes: []string{"ilm1", "ilm2"}, ConfirmedNodes: []string{"ilm1", "ilm2"}}
+	}
+	for _, tc := range []struct {
+		name  string
+		st    *v1alpha1.RecoveryKitStatus
+		nodes []string
+		want  bool
+	}{
+		{"no kit", nil, []string{"ilm1"}, false},
+		{"covers every node", confirmed(), []string{"ilm2", "ilm1"}, false},
+		{"node removed", confirmed(), []string{"ilm1"}, false},
+		{"node joined", confirmed(), []string{"ilm1", "ilm2", "ilm3"}, true},
+		{"first kit not confirmed yet", &v1alpha1.RecoveryKitStatus{Recipient: "age1abc", Nodes: []string{"ilm1"}}, []string{"ilm1", "ilm2"}, false},
+		{"kit from before the entries", &v1alpha1.RecoveryKitStatus{Recipient: "age1abc", Confirmed: true}, []string{"ilm1"}, true},
+	} {
+		if got := OutOfDate(tc.st, tc.nodes); got != tc.want {
+			t.Errorf("%s: OutOfDate = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// A replaced node leaves the kit, so the node that takes its place, under the same name, is not covered.
+	st := confirmed()
+	if !Covers(st, "ilm2") || Covers(st, "ilm3") || Covers(nil, "ilm2") {
+		t.Error("Covers is wrong")
+	}
+	ForgetNode(st, "ilm2")
+	ForgetNode(nil, "ilm2")
+	if !OutOfDate(st, []string{"ilm1", "ilm2"}) || slices.Contains(st.Nodes, "ilm2") || slices.Contains(st.ConfirmedNodes, "ilm2") {
+		t.Errorf("after replacing ilm2: %+v", st)
+	}
+}
+
+func TestKitConfirmationClearsOutOfDate(t *testing.T) {
+	nodes := []string{"ilm1", "ilm2"}
+	st := &v1alpha1.RecoveryKitStatus{Recipient: "age1abc", Issuance: "one", Confirmed: true, Nodes: []string{"ilm1"}, ConfirmedNodes: []string{"ilm1"}}
+	if !OutOfDate(st, nodes) {
+		t.Fatal("the kit is not out of date after ilm2 joined")
+	}
+
+	// A new kit covers ilm2, but the administrator holds the old one until confirming the new one.
+	st = Issued(st, v1alpha1.RecoveryKitStatus{Recipient: "age1abc", Issuance: "two", Nodes: nodes})
+	if st.Confirmed || !OutOfDate(st, nodes) {
+		t.Errorf("a new kit not yet confirmed: %+v is not out of date", st)
+	}
+
+	Confirm(st)
+	if !st.Confirmed || OutOfDate(st, nodes) {
+		t.Errorf("the confirmed kit %+v is still out of date", st)
+	}
+
+	// The first kit takes no confirmed nodes from before.
+	if first := Issued(nil, v1alpha1.RecoveryKitStatus{Nodes: nodes}); first.ConfirmedNodes != nil || OutOfDate(first, nodes) {
+		t.Errorf("first kit %+v", first)
 	}
 }

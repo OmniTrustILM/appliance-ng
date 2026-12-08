@@ -495,9 +495,14 @@ func (j *Joins) checkArch(info setupapi.JoinInfo) error {
 	return &Error{Reason: ReasonArchMismatch, Arch: j.deps.Arch, err: fmt.Errorf("node architecture %q", info.Arch)}
 }
 
-// checkRelease refuses a node of another release unless it runs from the ISO, which installs the cluster's
-// installer, and zot holds that installer. The manager never pushes an installer itself.
+// checkRelease refuses a node whose first-boot service does not add the encryption of its volumes, which would
+// apply the cluster's configuration with plaintext volumes, and a node of another release unless it runs from the
+// ISO, which installs the cluster's installer, and zot holds that installer. The manager never pushes an installer
+// itself.
 func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, installer string) error {
+	if info.EncryptsVolumes == nil || !*info.EncryptsVolumes {
+		return &Error{Reason: ReasonNodeTooOld, err: fmt.Errorf("release %s does not encrypt its volumes", info.Release)}
+	}
 	if info.Release == j.deps.Release {
 		return nil
 	}

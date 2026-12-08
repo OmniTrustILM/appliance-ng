@@ -48,6 +48,25 @@ function SecureBoot({ node }: Readonly<{ node: ClusterNode }>) {
   }
 }
 
+/** How the node's volumes are protected; a node-key node is flagged, as a copy of its virtual disk opens them. */
+function Encryption({ node }: Readonly<{ node: ClusterNode }>) {
+  switch (node.encryption) {
+    case 'tpm':
+      return <Badge tone="ok">TPM</Badge>;
+    case 'node-key':
+      return (
+        <>
+          <Badge tone="wait">Node key</Badge>
+          <div className={NOTE}>disk not protected against theft of the virtual disk</div>
+        </>
+      );
+    case 'none':
+      return <Badge tone="bad">Unencrypted</Badge>;
+    default:
+      return <Badge tone="muted">Unknown</Badge>;
+  }
+}
+
 const SMALL = '!h-8 !px-3 !text-[13px]';
 
 /** The actions a node offers: Replace only for a node that is down. */
@@ -99,6 +118,7 @@ function NodeRow({ cluster, node, locked, onAsk, onEditTags }: RowProps) {
         {node.dataVolume ? `${formatBytes(node.dataVolume.freeBytes)} free of ${formatBytes(node.dataVolume.sizeBytes)}` : 'Unknown'}
       </td>
       <td className={CELL}><SecureBoot node={node} /></td>
+      <td className={CELL}><Encryption node={node} /></td>
       <td className={`${CELL} text-[13px]`}>
         <div className="font-mono">{node.tags.length > 0 ? node.tags.join(', ') : '—'}</div>
         <Button variant="secondary" className={`mt-1.5 ${SMALL}`} aria-label={`Edit the tags of ${node.hostName}`} onClick={() => onEditTags(node)}>Edit</Button>
@@ -111,16 +131,16 @@ function NodeRow({ cluster, node, locked, onAsk, onEditTags }: RowProps) {
 type TableProps = Readonly<{ cluster: Cluster; locked: boolean } & Handlers>;
 
 /**
- * The nodes of the cluster with their role, status, versions, size, free space, Secure Boot state, tags, the roles they hold and the
+ * The nodes of the cluster with their role, status, versions, size, free space, Secure Boot state, volume encryption, tags, the roles they hold and the
  * actions on them, which are off while locked; tags can be edited at any time.
  */
 export function NodeTable({ cluster, locked, onAsk, onEditTags }: TableProps) {
   return (
     <div className="-mx-5 overflow-x-auto sm:mx-0">
-      <table className="w-full min-w-[1060px] border-collapse text-left text-sm">
+      <table className="w-full min-w-[1180px] border-collapse text-left text-sm">
         <thead className="text-xs uppercase tracking-[0.06em] text-content-subtle">
           <tr>
-            {['Node', 'Role', 'Status', 'Versions', 'Size', 'Data volume', 'Secure Boot', 'Tags', 'Actions'].map((h) => (
+            {['Node', 'Role', 'Status', 'Versions', 'Size', 'Data volume', 'Secure Boot', 'Encryption', 'Tags', 'Actions'].map((h) => (
               <th key={h} scope="col" className={`${CELL} font-semibold`}>{h}</th>
             ))}
           </tr>

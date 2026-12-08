@@ -7,26 +7,45 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 	blockapi "github.com/siderolabs/talos/pkg/machinery/api/resource/definitions/block"
 	"github.com/siderolabs/talos/pkg/machinery/cel"
 	"github.com/siderolabs/talos/pkg/machinery/cel/celenv"
 	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
+	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/block"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/cri"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime/extensions"
+
+	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 )
 
 const testInstaller = "registry.example/installer:v1.14.5"
 
+// testPassphrase is the recovery passphrase of the generated test configurations.
+var testPassphrase = func() diskkey.Passphrase {
+	p, err := diskkey.Parse("7K3QM-ABCDE-FGHJK-MNPQR-STVWX-YZ012")
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
 func testInput() Input {
-	return Input{ClusterName: "ilm", NodeIP: "10.0.2.15", InstallerImage: testInstaller, HostName: "ilm-node"}
+	return Input{ClusterName: "ilm", NodeIP: "10.0.2.15", InstallerImage: testInstaller, HostName: "ilm-node", Passphrase: testPassphrase}
 }
 
+// mustGenerate generates the configuration of in, with testPassphrase unless in names one.
 func mustGenerate(t *testing.T, in Input) []byte {
 	t.Helper()
+
+	if in.Passphrase.IsZero() {
+		in.Passphrase = testPassphrase
+	}
 
 	out, err := Generate(in)
 	if err != nil {
@@ -471,5 +490,305 @@ func TestNoLayer2VIPConfig(t *testing.T) {
 	}
 	if want := Endpoint("10.0.2.15"); endpoint != want || issuer != want {
 		t.Errorf("endpoint %s, issuer %s, want %s for both; an address change keeps the issuer", endpoint, issuer, want)
+	}
+}
+
+// volumeEncryption returns the encryption of the STATE, EPHEMERAL and data volumes of the configuration by name.
+func volumeEncryption(t *testing.T, out []byte) map[string]block.EncryptionSpec {
+	t.Helper()
+
+	cfg, err := configloader.NewFromBytes(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	specs := map[string]block.EncryptionSpec{}
+
+	for _, doc := range cfg.Documents() {
+		switch d := doc.(type) {
+		case *block.VolumeConfigV1Alpha1:
+			if !d.EncryptionSpec.IsZero() {
+				specs[d.MetaName] = d.EncryptionSpec
+			}
+		case *block.UserVolumeConfigV1Alpha1:
+			if !d.EncryptionSpec.IsZero() {
+				specs[d.MetaName] = d.EncryptionSpec
+			}
+		}
+	}
+
+	return specs
+}
+
+// recoverySlot is the key slot of the recovery passphrase.
+const recoverySlot = diskkey.Slot
+
+// checkSealed reports how the volumes of out are not sealed in the mode of tpm, with the slot-0 key locked to STATE
+// on EPHEMERAL and data, and the recovery passphrase p in slot 7 on EPHEMERAL and data only.
+func checkSealed(t *testing.T, out []byte, tpm bool, p diskkey.Passphrase) {
+	t.Helper()
+
+	specs := volumeEncryption(t, out)
+	if len(specs) != 3 {
+		t.Fatalf("%d encrypted volumes, want STATE, EPHEMERAL and data", len(specs))
+	}
+
+	for name, lock := range map[string]bool{"STATE": false, "EPHEMERAL": true, "data": true} {
+		keys := specs[name].Keys()
+		want := 2
+		if name == "STATE" {
+			want = 1
+		}
+		if len(keys) != want {
+			t.Fatalf("%s has %d keys, want %d", name, len(keys), want)
+		}
+
+		key := keys[0]
+		if key.Slot() != 0 || key.Static() != nil || (key.TPM() != nil) != tpm || (key.NodeID() != nil) == tpm {
+			t.Errorf("%s slot 0 key is not the key of TPM=%v", name, tpm)
+		}
+		if key.LockToSTATE() != lock {
+			t.Errorf("%s lockToState = %v, want %v", name, key.LockToSTATE(), lock)
+		}
+
+		if tpm {
+			// Omitted options bind PCR 7 too, so an empty list is what leaves the signed PCR 11 policy alone.
+			if len(key.TPM().PCRs()) != 0 {
+				t.Errorf("%s PCRs = %v, want the signed PCR 11 policy only", name, key.TPM().PCRs())
+			}
+			if !key.TPM().CheckSecurebootOnEnroll() {
+				t.Errorf("%s TPM key does not check Secure Boot on enroll", name)
+			}
+		}
+
+		if name == "STATE" {
+			continue
+		}
+
+		// The recovery slot opens the volume offline with the passphrase alone, so it is not locked to STATE.
+		recovery := keys[1]
+		if recovery.Slot() != recoverySlot || recovery.Static() == nil || recovery.TPM() != nil || recovery.NodeID() != nil ||
+			recovery.LockToSTATE() {
+			t.Errorf("%s has no recovery passphrase in slot %d", name, recoverySlot)
+		} else if string(recovery.Static().Key()) != p.Reveal() {
+			t.Errorf("%s recovery slot does not hold the node's passphrase", name)
+		}
+	}
+
+	// The passphrase is in the two recovery slots and nowhere else.
+	if n := strings.Count(string(out), p.Reveal()); n != 2 {
+		t.Errorf("the passphrase appears %d times, want 2", n)
+	}
+}
+
+func TestGenerateSealsStateEphemeralAndDataToTPM(t *testing.T) {
+	in := testInput()
+	in.Encryption = Encryption{TPM: true}
+	checkSealed(t, mustGenerate(t, in), true, in.Passphrase)
+
+	if got := volumeEncryptionKept(t, in); got != "" {
+		t.Error(got)
+	}
+}
+
+// volumeEncryptionKept reports provisioning settings the encryption patch must not lose.
+func volumeEncryptionKept(t *testing.T, in Input) string {
+	t.Helper()
+
+	vol := dataVolume(t, in)
+	if vol.ProvisioningSpec.ProvisioningMinSize.Value() != 8<<30 || vol.ProvisioningSpec.ProvisioningGrow == nil {
+		return "data volume lost its provisioning"
+	}
+
+	return ""
+}
+
+func TestGenerateFallsBackToNodeKeyWithoutTPM(t *testing.T) {
+	in := testInput()
+	checkSealed(t, mustGenerate(t, in), false, in.Passphrase)
+}
+
+// TestGenerateNeverEmbedsKeyMaterial: the only key material is the recovery passphrase, in slot 7 of EPHEMERAL and
+// data; STATE, whose key configuration Talos copies in plaintext to META, never holds a static key.
+func TestGenerateNeverEmbedsKeyMaterial(t *testing.T) {
+	for _, tpm := range []bool{true, false} {
+		in := testInput()
+		in.Encryption = Encryption{TPM: tpm}
+		out := mustGenerate(t, in)
+
+		if n := strings.Count(string(out), "static:"); n != 2 {
+			t.Errorf("TPM=%v: %d static keys, want the two recovery slots", tpm, n)
+		}
+
+		for name, spec := range volumeEncryption(t, out) {
+			for _, key := range spec.Keys() {
+				if key.Static() != nil && (name == "STATE" || key.Slot() != recoverySlot) {
+					t.Errorf("TPM=%v: %s holds a static key in slot %d", tpm, name, key.Slot())
+				}
+			}
+		}
+	}
+}
+
+func TestGenerateRequiresPassphrase(t *testing.T) {
+	in := testInput()
+	in.Passphrase = diskkey.Passphrase{}
+
+	if _, err := Generate(in); err == nil {
+		t.Error("a configuration without the recovery passphrase was generated")
+	}
+}
+
+func TestGeneratePassphraseUniquePerNode(t *testing.T) {
+	seen := map[string]bool{}
+	for range 2 {
+		p, err := diskkey.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := testInput()
+		in.Passphrase = p
+		specs := volumeEncryption(t, mustGenerate(t, in))
+		got := string(specs["data"].Keys()[1].Static().Key())
+		if seen[got] {
+			t.Error("two nodes share a recovery passphrase")
+		}
+		seen[got] = true
+	}
+}
+
+// TestGenerateEncryptsJoinConfiguration: a joining node seals its volumes in the cluster's configuration in its own
+// mode, with its own passphrase, and keeps the rest of the configuration.
+func TestGenerateEncryptsJoinConfiguration(t *testing.T) {
+	_, bundle := firstNode(t)
+	for _, role := range []v1alpha1.NodeRole{v1alpha1.NodeRoleVoting, v1alpha1.NodeRoleWorker} {
+		for _, tpm := range []bool{true, false} {
+			joined, err := Join(bundle, joinInput(role))
+			if err != nil {
+				t.Fatal(err)
+			}
+			marked, _, err := WithJoinRequest(joined)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := Generate(Input{Join: marked, Encryption: Encryption{TPM: tpm}, Passphrase: testPassphrase})
+			if err != nil {
+				t.Fatalf("%s TPM=%v: %v", role, tpm, err)
+			}
+			checkSealed(t, out, tpm, testPassphrase)
+
+			cfg, err := configloader.NewFromBytes(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(documents[*extensions.ServiceConfigV1Alpha1](cfg)) != 1 || cfg.Machine().Type().IsControlPlane() != (role == v1alpha1.NodeRoleVoting) {
+				t.Errorf("%s TPM=%v: the join request or the role was lost", role, tpm)
+			}
+			if vol := documents[*block.UserVolumeConfigV1Alpha1](cfg); len(vol) != 1 || vol[0].ProvisioningSpec.ProvisioningGrow == nil {
+				t.Errorf("%s TPM=%v: the data volume lost its provisioning", role, tpm)
+			}
+		}
+	}
+}
+
+// joinWithForeignEncryption is a join configuration that already encrypts its volumes: a TPM key in a slot of its
+// own on STATE, and a static key in slot 0 and the recovery slot on data.
+const joinWithForeignEncryption = `apiVersion: v1alpha1
+kind: VolumeConfig
+name: STATE
+encryption:
+  provider: luks2
+  keys:
+    - slot: 3
+      tpm: {}
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: data
+encryption:
+  provider: luks2
+  keys:
+    - slot: 0
+      static:
+        passphrase: foreign
+    - slot: 7
+      static:
+        passphrase: foreign
+`
+
+// TestGenerateReplacesJoinEncryption: the joining node's encryption replaces whatever the join configuration
+// carries, so a foreign TPM key never survives the node-key mode and no slot collides.
+func TestGenerateReplacesJoinEncryption(t *testing.T) {
+	_, bundle := firstNode(t)
+	joined, err := Join(bundle, joinInput(v1alpha1.NodeRoleWorker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, _, err := WithJoinRequest(joined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := configpatcher.LoadPatch([]byte(joinWithForeignEncryption))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := configloader.NewFromBytes(marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched, err := configpatcher.Apply(configpatcher.WithConfig(cfg), []configpatcher.Patch{foreign})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withForeign, err := patched.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tpm := range []bool{true, false} {
+		out, err := Generate(Input{Join: withForeign, Encryption: Encryption{TPM: tpm}, Passphrase: testPassphrase})
+		if err != nil {
+			t.Fatalf("TPM=%v: %v", tpm, err)
+		}
+		checkSealed(t, out, tpm, testPassphrase)
+		if strings.Contains(string(out), "foreign") {
+			t.Errorf("TPM=%v: the join configuration's keys survived", tpm)
+		}
+		loaded, err := configloader.NewFromBytes(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vol := documents[*block.UserVolumeConfigV1Alpha1](loaded); len(vol) != 1 || vol[0].ProvisioningSpec.ProvisioningGrow == nil {
+			t.Errorf("TPM=%v: the data volume lost its provisioning", tpm)
+		}
+	}
+}
+
+func TestGenerateRefusesJoinConfigurationWithoutPassphraseOrNotLoading(t *testing.T) {
+	_, bundle := firstNode(t)
+	joined, err := Join(bundle, joinInput(v1alpha1.NodeRoleWorker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Generate(Input{Join: joined}); err == nil {
+		t.Error("a join configuration was encrypted without the recovery passphrase")
+	}
+	if _, err := Generate(Input{Join: []byte("secret: not a configuration"), Passphrase: testPassphrase}); err == nil ||
+		strings.Contains(err.Error(), "secret") {
+		t.Errorf("a configuration that does not load: %v", err)
+	}
+}
+
+func TestJoinPatchesDoNotEncrypt(t *testing.T) {
+	patches, err := loadPatches(Input{InstallerImage: testInstaller}, func(name string) bool {
+		return !slices.Contains(newNodeTemplates, name)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(patches) != len(patchTemplates.Templates())-len(newNodeTemplates) {
+		t.Errorf("%d patches without the new-node templates", len(patches))
 	}
 }

@@ -99,6 +99,7 @@ func (f *fakeClusterConsole) state() map[string]any {
 			"hostName": host, "role": "voting", "ready": true, "etcdHealthy": true, "talos": "v1.14.5",
 			"kubernetes": "v1.37.1", "cpus": 4, "memoryBytes": 12 << 30, "tags": []string{}, "copyBehind": false,
 			"configPending": false, "dataVolume": map[string]any{"sizeBytes": 40 << 30, "freeBytes": 30 << 30, "lowSpace": false},
+			"encryption": "tpm",
 		}
 	}
 	nodes := []map[string]any{node(testHolder)}
@@ -299,6 +300,9 @@ func TestValidateRequiresTheClusterFlags(t *testing.T) {
 		}, true},
 		{"proxy without --via", "proxy", func(x *options) { x.name, x.kitFile, x.passphraseFile = testHolder, "kit", "pass" }, false},
 		{"proxy without the kit", "proxy", func(x *options) { x.name, x.vias = testHolder, []string{"a"} }, false},
+		{"encryption", "encryption", func(x *options) { x.name, x.encryption = testHolder, "node-key" }, true},
+		{"encryption without --name", "encryption", func(x *options) { x.encryption = "tpm" }, false},
+		{"encryption of another kind", "encryption", func(x *options) { x.name, x.encryption = testHolder, "luks" }, false},
 		{"unknown action", "grow", func(*options) {}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -309,6 +313,27 @@ func TestValidateRequiresTheClusterFlags(t *testing.T) {
 				t.Errorf("validate = %v, want ok %v", err, tc.ok)
 			}
 		})
+	}
+}
+
+// TestWaitEncryption: the wait ends once the node reports the protection asked for, and fails for another one or a
+// node the cluster does not have.
+func TestWaitEncryption(t *testing.T) {
+	fastPolls(t)
+	srv := httptest.NewServer(&fakeClusterConsole{})
+	t.Cleanup(srv.Close)
+	c := newClient(srv.URL, nil, "")
+	var err error
+	out := captureStdout(t, func() { err = c.waitEncryption(context.Background(), options{name: testHolder, encryption: "tpm"}) })
+	if err != nil || !strings.Contains(out, testHolder+" encryption tpm") {
+		t.Fatalf("waitEncryption = %v\n%s", err, out)
+	}
+	if err := nodeEncryption(clusterState{Nodes: []clusterNode{{HostName: testHolder, Encryption: "tpm"}}}, testHolder,
+		"node-key"); err == nil || !strings.Contains(err.Error(), `"node-key"`) {
+		t.Errorf("nodeEncryption of a TPM node for node-key = %v", err)
+	}
+	if err := nodeEncryption(clusterState{}, testHolder, "tpm"); err == nil || !strings.Contains(err.Error(), "no node") {
+		t.Errorf("nodeEncryption of a missing node = %v", err)
 	}
 }
 

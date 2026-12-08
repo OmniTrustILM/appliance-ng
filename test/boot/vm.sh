@@ -18,7 +18,12 @@
 # signed by another key are refused. Only amd64 enforces: on Linux with KVM (ovmf package) and on macOS under TCG,
 # which is slow (about 90 s to the maintenance mode of the ISO). Elsewhere vm.sh refuses to start: arm64 firmware
 # under HVF does not enforce Secure Boot, and no arm64 variant was verified.
-# A disk already in <dir> is reused, so starting again resumes from it.
+# TPM=1, which needs SECUREBOOT=1, gives the VM a TPM 2.0 emulated by swtpm, its state in <dir>/tpm/, kept when the VM
+# starts again; removing that directory gives the VM a new TPM. Without Secure Boot the node would not seal its volumes
+# to the TPM. The socket of swtpm is in TMPDIR, as <dir> may be longer than a socket path can be.
+# A disk already in <dir> is reused, so starting again resumes from it. Every VM has an SMBIOS system UUID derived
+# from <dir>, the same each time it starts: QEMU's default, all zeros, gives a node without a TPM no key for its
+# volumes.
 #
 # Hosts: macOS on Apple silicon (arm64, HVF, edk2 from Homebrew's qemu); Linux with KVM (amd64 with OVMF from the
 # ovmf package, arm64 with AAVMF from qemu-efi-aarch64). The guest has no route out (restrict=on) and a
@@ -59,6 +64,68 @@ first_file() { # first_file <path>...: prints the first path that exists
 }
 
 secureboot() { [[ -n "${SECUREBOOT:-}" && "$SECUREBOOT" != 0 ]]; }
+tpm() { [[ -n "${TPM:-}" && "$TPM" != 0 ]]; }
+
+sha256() { # sha256 <text>: prints the hex SHA-256 of text
+  if command -v sha256sum >/dev/null; then printf '%s' "$1" | sha256sum; else printf '%s' "$1" | shasum -a 256; fi |
+    cut -d' ' -f1
+}
+
+# uuid <dir> prints the SMBIOS system UUID of the VM in <dir>, a version 4 UUID made of the hash of <dir>.
+uuid() {
+  local h
+  h="$(sha256 "$1")"
+  echo "${h:0:8}-${h:8:4}-4${h:13:3}-8${h:17:3}-${h:20:12}"
+}
+
+# tpm_failed <dir> <message>: dies with the message and the end of swtpm's log, which holds its reasons.
+tpm_failed() {
+  local dir="$1"
+  log "--- last lines of $dir/swtpm.log ---"
+  tail -n 20 "$dir/swtpm.log" >&2 2>/dev/null || true
+  # Ubuntu confines swtpm with an AppArmor profile, which may deny it the state directory or the socket.
+  if command -v aa-status >/dev/null; then aa-status 2>/dev/null | grep -i swtpm >&2 || true; fi
+  die "$2"
+}
+
+tpm_socket() { echo "${TMPDIR:-/tmp}/swtpm-$(sha256 "$1" | head -c 12).sock"; }
+
+# start_tpm <dir> starts swtpm for the VM in <dir> and sets TPM_ARGS to the QEMU flags of its device.
+start_tpm() {
+  local dir="$1" socket
+  command -v swtpm >/dev/null || die "swtpm is required for TPM=1, install the swtpm package"
+  socket="$(tpm_socket "$dir")"
+  stop_tpm "$dir"
+  mkdir -p "$dir/tpm"
+  rm -f "$socket"
+  # --terminate ends swtpm once QEMU closes the connection, a VM killed included.
+  swtpm socket --tpm2 --tpmstate "dir=$dir/tpm" --ctrl "type=unixio,path=$socket" --terminate \
+    --log "file=$dir/swtpm.log,level=1" --pid "file=$dir/swtpm.pid" --daemon || tpm_failed "$dir" "swtpm did not start"
+  for _ in $(seq 20); do
+    [[ -S "$socket" ]] && break
+    sleep 0.5
+  done
+  [[ -S "$socket" ]] || tpm_failed "$dir" "swtpm opened no socket at $socket"
+  TPM_ARGS=(-chardev "socket,id=chrtpm,path=$socket" -tpmdev "emulator,id=tpm0,chardev=chrtpm"
+            -device "tpm-tis,tpmdev=tpm0")
+}
+
+stop_tpm() { # stop_tpm <dir>: stops the swtpm of the VM in <dir>, if one runs
+  local dir
+  dir="$(cd "$1" 2>/dev/null && pwd)" || return 0 # same absolute spelling start gives swtpm
+  local pid _
+  if pid_running "$dir/swtpm.pid" "$dir/tpm"; then
+    pid="$(cat "$dir/swtpm.pid")"
+    kill "$pid" 2>/dev/null || true
+    # The state is written on exit; removing or reusing it before then races with swtpm.
+    for _ in $(seq 10); do
+      pid_running "$dir/swtpm.pid" "$dir/tpm" || break
+      sleep 0.5
+    done
+    if pid_running "$dir/swtpm.pid" "$dir/tpm"; then kill -9 "$pid" 2>/dev/null || true; fi
+  fi
+  rm -f "$dir/swtpm.pid"
+}
 
 # secure_firmware <arch> <host> sets QEMU, MACHINE, CODE and VARS of a VM that enforces Secure Boot, or dies where
 # the host cannot run one. The vars template must be empty (setup mode), not the one that carries Microsoft's keys.
@@ -138,6 +205,9 @@ start() {
   version="$(sed -n 's/^version: *//p' "$REPO/release.yaml")"
   name="ilm-appliance-$version-$arch"
   if secureboot; then name+=-secureboot; fi
+  if tpm && ! secureboot; then
+    die "TPM=1 needs SECUREBOOT=1: without Secure Boot the node seals its volumes with the node key, not the TPM"
+  fi
   firmware "$arch"
   mkdir -p "$dir"
   dir="$(cd "$dir" && pwd)"
@@ -192,6 +262,8 @@ start() {
   fi
   local smbios=()
   if [[ -n "${SMBIOS_OEM:-}" ]]; then smbios=(-smbios "type=11,value=$SMBIOS_OEM"); fi
+  TPM_ARGS=()
+  if tpm; then start_tpm "$dir"; fi
   : >"$dir/serial.log"
   "$QEMU" -name "appliance-$arch-$mode" "${MACHINE[@]}" -smp "${CPUS:-4}" -m "${MEM:-12G}" \
     -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
@@ -199,7 +271,9 @@ start() {
     "${drives[@]}" \
     "${nic[@]}" \
     -device virtio-rng-pci \
-    "${smbios[@]}" \
+    ${smbios[@]+"${smbios[@]}"} \
+    -uuid "$(uuid "$dir")" \
+    ${TPM_ARGS[@]+"${TPM_ARGS[@]}"} \
     -display none \
     -serial "file:$dir/serial.log" \
     -pidfile "$dir/qemu.pid" -daemonize
@@ -208,7 +282,11 @@ start() {
 
 stop() {
   local dir="$1" pid
-  if ! running "$dir"; then log "no VM running in $dir"; return 0; fi
+  if ! running "$dir"; then
+    stop_tpm "$dir"
+    log "no VM running in $dir"
+    return 0
+  fi
   pid="$(cat "$dir/qemu.pid")"
   kill "$pid"
   for _ in $(seq 20); do
@@ -216,6 +294,7 @@ stop() {
     sleep 0.5
   done
   if running "$dir"; then kill -9 "$pid"; fi
+  stop_tpm "$dir"
   log "stopped pid $pid"
 }
 

@@ -97,6 +97,9 @@ type Deps struct {
 	Now       func() time.Time
 	// Talos returns the Talos API of the node, or an error while it cannot be reached.
 	Talos func(context.Context) (talos.Node, error)
+	// Nodes returns the Talos API of every node, from which a recovery kit reads the nodes' disk passphrases; without
+	// it no kit can be issued.
+	Nodes func(context.Context) (talos.Cluster, error)
 	// Backups takes a backup to every target once a recovery kit is confirmed and serves the backup operations.
 	Backups BackupRunner
 	// Restore restores a backup onto the appliance.

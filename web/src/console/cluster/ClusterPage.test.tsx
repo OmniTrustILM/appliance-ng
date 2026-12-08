@@ -110,6 +110,22 @@ describe('ClusterPage', () => {
     expect(rows[1]).not.toHaveTextContent(/Secure Boot is not enforced on this node/i);
   });
 
+  it('shows how each node encrypts its volumes and flags one that a copy of its disk opens', async () => {
+    const nodeKey = { ...first, hostName: 'ilm2.example.com', encryption: 'node-key' };
+    const none = { ...first, hostName: 'ilm3.example.com', encryption: 'none' };
+    const unreadable = { ...first, hostName: 'ilm4.example.com', encryption: undefined };
+    stubApi({ [CLUSTER]: [200, cluster({ nodes: [{ ...first, encryption: 'tpm' }, nodeKey, none, unreadable] })] });
+    renderPage();
+    const rows = await screen.findAllByRole('row');
+    expect(within(rows[1]).getByText('TPM')).toBeInTheDocument();
+    expect(rows[1]).not.toHaveTextContent(/disk not protected against theft of the virtual disk/i);
+    expect(within(rows[2]).getByText('Node key')).toBeInTheDocument();
+    expect(rows[2]).toHaveTextContent('disk not protected against theft of the virtual disk');
+    expect(within(rows[3]).getByText('Unencrypted')).toBeInTheDocument();
+    expect(within(rows[4]).queryByText('TPM')).not.toBeInTheDocument();
+    expect(rows[4]).not.toHaveTextContent('Unencrypted');
+  });
+
   it('warns while the cluster has two voting nodes', async () => {
     stubApi({ [CLUSTER]: [200, cluster({ nodes: [first, { ...second, ready: true, etcdHealthy: true, copyBehind: false, configPending: false }] })] });
     renderPage();

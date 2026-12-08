@@ -27,7 +27,7 @@ import (
 // clusterStatusPeriod is how often the leader observes the nodes.
 const clusterStatusPeriod = 30 * time.Second
 
-// volumeTimeout bounds the reads of one node's data volume and Secure Boot state, so that a node
+// volumeTimeout bounds the reads of one node's data volume, Secure Boot state and volume encryption, so that a node
 // that is down does not hold up the others.
 const volumeTimeout = 10 * time.Second
 
@@ -66,7 +66,9 @@ type clusterObservation struct {
 	membersKnown bool
 	volumes      map[string]*v1alpha1.VolumeStatus
 	// secureBoot is each node's Secure Boot state by host name; a node not in it could not be read.
-	secureBoot      map[string]string
+	secureBoot map[string]string
+	// encryption is how each node's volumes are protected by host name; a node not in it could not be read.
+	encryption      map[string]string
 	leader, primary string
 }
 
@@ -76,7 +78,7 @@ func (o *ClusterObserver) Observe(ctx context.Context) error {
 	if err := o.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	obs := clusterObservation{volumes: map[string]*v1alpha1.VolumeStatus{}, secureBoot: map[string]string{}}
+	obs := clusterObservation{volumes: map[string]*v1alpha1.VolumeStatus{}, secureBoot: map[string]string{}, encryption: map[string]string{}}
 	list := &corev1.NodeList{}
 	if err := o.Client.List(ctx, list); err != nil {
 		return fmt.Errorf("list the nodes: %w", err)
@@ -92,7 +94,7 @@ func (o *ClusterObserver) Observe(ctx context.Context) error {
 	return o.record(ctx, obs)
 }
 
-// readTalos reads the etcd members and every node's data volume and Secure Boot state; what cannot be read stays unknown.
+// readTalos reads the etcd members and every node's data volume, Secure Boot state and volume encryption; what cannot be read stays unknown.
 func (o *ClusterObserver) readTalos(ctx context.Context, a *v1alpha1.Appliance, obs *clusterObservation) {
 	nodes, err := o.Nodes(ctx)
 	if err != nil {
@@ -114,7 +116,7 @@ func (o *ClusterObserver) readTalos(ctx context.Context, a *v1alpha1.Appliance, 
 	}
 }
 
-// readNode reads one node's data volume and Secure Boot state within volumeTimeout, so that a node that is down does
+// readNode reads one node's data volume, Secure Boot state and volume encryption within volumeTimeout, so that a node that is down does
 // not hold up the others.
 func (o *ClusterObserver) readNode(ctx context.Context, node talos.Node, host string, obs *clusterObservation) {
 	ctx, cancel := context.WithTimeout(ctx, volumeTimeout)
@@ -127,6 +129,18 @@ func (o *ClusterObserver) readNode(ctx context.Context, node talos.Node, host st
 		log.FromContext(ctx).Info("could not read the Secure Boot state of the node", "node", host, "error", err)
 	}
 	obs.secureBoot[host] = secureboot.Label(state, err)
+	docs, err := node.Documents(ctx, talos.VolumeKinds...)
+	if err != nil {
+		// The error can quote configuration values.
+		log.FromContext(ctx).Info("could not read the volume encryption of the node", "node", host, "reason", talos.ReadErrorCategory(err))
+		return
+	}
+	mode, err := talos.VolumeEncryption(docs)
+	if err != nil {
+		log.FromContext(ctx).Info("could not read the volume encryption of the node", "node", host, "error", err)
+		return
+	}
+	obs.encryption[host] = mode
 }
 
 // leader returns the host name of the node of the leading manager, "" while it is not known.
@@ -221,6 +235,7 @@ func applyClusterObservation(a *v1alpha1.Appliance, obs clusterObservation) {
 func observeNode(n *v1alpha1.NodeStatus, entry v1alpha1.ClusterNode, obs clusterObservation) {
 	n.Role, n.Tags, n.DataVolume = v1alpha1.NodeRoleWorker, entry.Tags, obs.volumes[entry.HostName]
 	n.SecureBoot = cmp.Or(obs.secureBoot[entry.HostName], secureboot.Unknown)
+	n.Encryption = obs.encryption[entry.HostName]
 	if entry.Voting() {
 		n.Role = v1alpha1.NodeRoleVoting
 	}

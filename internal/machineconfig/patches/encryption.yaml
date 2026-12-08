@@ -1,0 +1,59 @@
+# STATE is sealed first; EPHEMERAL and the data volume are locked to it, so their keys follow the STATE volume.
+# The TPM key is bound to the signed PCR 11 policy only (pcrs: []), which stays valid across upgrades.
+# EPHEMERAL and data also open with the node's recovery passphrase in its slot (7), offline and without STATE; STATE has no
+# passphrase slot, as Talos copies its key configuration in plaintext to META.
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: STATE
+encryption:
+  provider: luks2
+  keys:
+    - slot: 0
+{{- if .TPM }}
+      tpm:
+        checkSecurebootStatusOnEnroll: true
+        options:
+          pcrs: []
+{{- else }}
+      nodeID: {}
+{{- end }}
+---
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: EPHEMERAL
+encryption:
+  provider: luks2
+  keys:
+    - slot: 0
+{{- if .TPM }}
+      tpm:
+        checkSecurebootStatusOnEnroll: true
+        options:
+          pcrs: []
+{{- else }}
+      nodeID: {}
+{{- end }}
+      lockToState: true
+    - slot: {{ .RecoverySlot }}
+      static:
+        passphrase: {{ printf "%q" .Passphrase }}
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: data
+encryption:
+  provider: luks2
+  keys:
+    - slot: 0
+{{- if .TPM }}
+      tpm:
+        checkSecurebootStatusOnEnroll: true
+        options:
+          pcrs: []
+{{- else }}
+      nodeID: {}
+{{- end }}
+      lockToState: true
+    - slot: {{ .RecoverySlot }}
+      static:
+        passphrase: {{ printf "%q" .Passphrase }}

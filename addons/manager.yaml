@@ -1188,6 +1188,16 @@ spec:
                           - freeBytes
                           - sizeBytes
                           type: object
+                        encryption:
+                          description: |-
+                            Encryption tells how the node's volumes are protected, from its applied configuration: sealed to the TPM, to a
+                            key derived from the node's identity that a copy of the virtual disk does not protect against, or not at
+                            all; unset while it cannot be read.
+                          enum:
+                          - tpm
+                          - node-key
+                          - none
+                          type: string
                         etcdHealthy:
                           description: EtcdHealthy tells whether the node's etcd member
                             is healthy; a worker has none.
@@ -1358,6 +1368,14 @@ spec:
                     description: Confirmed is set once the administrator confirms
                       that the latest kit is stored safely.
                     type: boolean
+                  confirmedNodes:
+                    description: |-
+                      ConfirmedNodes are the Nodes of the latest kit the administrator confirmed; they stay until a kit issued since is
+                      confirmed.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
                   issuance:
                     description: Issuance identifies the kit among the kits issued
                       with the recipient.
@@ -1365,6 +1383,14 @@ spec:
                   issuedAt:
                     format: date-time
                     type: string
+                  nodes:
+                    description: |-
+                      Nodes are the host names of the nodes the kit was issued for, which it holds the disk passphrases of; a node
+                      without one is among them. A node leaves them when it leaves the cluster.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
                   recipient:
                     description: Recipient is the public key the backups are encrypted
                       to.

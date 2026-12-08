@@ -30,7 +30,7 @@ func (w *wizard) GetSetupJoinInfo(ctx context.Context, _ setupapi.GetSetupJoinIn
 	}
 	data, dedicated := talos.DataDisk(info.Disks)
 	out := setupapi.JoinInfo{
-		Release: info.Release, Arch: info.Arch, Installed: info.Hardware.Installed, Cpus: info.Hardware.CPUs,
+		Release: info.Release, Arch: info.Arch, Installed: info.Hardware.Installed, EncryptsVolumes: new(true), Cpus: info.Hardware.CPUs,
 		MemoryBytes: int64(info.Hardware.MemoryBytes), Disks: make([]setupapi.JoinDisk, 0, len(info.Disks)),
 		Network: dhcpSettings(info.Network),
 	}

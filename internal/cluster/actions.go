@@ -20,6 +20,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
+	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -878,6 +879,8 @@ func (j *Actions) entry(ctx context.Context, act *v1alpha1.NodeAction) error {
 
 // leaving records, before the node leaves the spec, a replaced voting node as awaiting its replacement, and the first
 // node's host name among those the backups are named after, which pruning still matches once another node is first.
+// The node leaves the nodes the recovery kit covers: a node that takes its place, even under its name, has a disk
+// passphrase of its own.
 func (j *Actions) leaving(ctx context.Context, act *v1alpha1.NodeAction) error {
 	a, err := appliance(ctx, j.deps.Client)
 	if err != nil {
@@ -885,10 +888,11 @@ func (j *Actions) leaving(ctx context.Context, act *v1alpha1.NodeAction) error {
 	}
 	first := a.Spec.HostName() == act.Node
 	replacing := act.Action == v1alpha1.NodeActionReplace && act.Role == v1alpha1.NodeRoleVoting && !act.Stray
-	if !first && !replacing {
+	if !first && !replacing && !recovery.Covers(a.Status.RecoveryKit, act.Node) {
 		return nil
 	}
 	return updateStatus(ctx, j.deps.Client, func(s *v1alpha1.ApplianceStatus) {
+		recovery.ForgetNode(s.RecoveryKit, act.Node)
 		if replacing {
 			clusterStatus(s).Replacing = act.Node
 		}

@@ -144,6 +144,9 @@ type JoinInfo struct {
 	Cpus  int        `json:"cpus"`
 	Disks []JoinDisk `json:"disks"`
 
+	// EncryptsVolumes The node adds the encryption of its volumes to the configuration it joins with. A node that does not report it applies the configuration as sent, with plaintext volumes, and is refused.
+	EncryptsVolumes *bool `json:"encryptsVolumes,omitempty"`
+
 	// Installed False while the node runs from the ISO and installs once configured.
 	Installed bool `json:"installed"`
 

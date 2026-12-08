@@ -84,6 +84,10 @@ const (
 	proxyImage = "busybox"
 	// proxyTimeout bounds the start of the pod and each fetch through an API server.
 	proxyTimeout = 5 * time.Minute
+
+	actionEncryption = "encryption"
+	// encryptionTimeout bounds the wait for the manager to read how a node's volumes are protected.
+	encryptionTimeout = 10 * time.Minute
 )
 
 var cnpgClusters = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
@@ -106,7 +110,7 @@ type queue struct {
 	Members           int
 }
 
-// clusterCommand runs drive cluster address|add|wait|primary|replace|remove|reboot|proxy.
+// clusterCommand runs drive cluster address|add|wait|primary|replace|remove|reboot|proxy|encryption.
 func clusterCommand(ctx context.Context, o options) error {
 	var k *recovery.Kit
 	if o.kitFile != "" {
@@ -135,6 +139,8 @@ func clusterCommand(ctx context.Context, o options) error {
 		return c.nodeAction(ctx, o)
 	case actionProxy:
 		return proxyThroughEach(ctx, o, k.Kubeconfig)
+	case actionEncryption:
+		return c.waitEncryption(ctx, o)
 	default:
 		return c.switchPrimary(ctx, o, *k, db)
 	}
@@ -258,6 +264,7 @@ type clusterNode struct {
 	HostName, Role, Talos, Kubernetes string
 	Ready, EtcdHealthy                bool
 	CopyBehind, ConfigPending         bool
+	Encryption                        string
 	CPUs                              int `json:"cpus"`
 	MemoryBytes                       int64
 	DataVolume                        *struct{ SizeBytes, FreeBytes int64 }
@@ -530,6 +537,36 @@ func (c *client) waitAction(ctx context.Context, o options) error {
 		return err
 	}
 	fmt.Printf("drive: %s of %s done\n", o.action, o.name)
+	return nil
+}
+
+// waitEncryption waits until the cluster reports the volumes of the node o.name protected as o.encryption.
+func (c *client) waitEncryption(ctx context.Context, o options) error {
+	step("encryption of " + o.name)
+	err := waitUntil(ctx, encryptionTimeout, func() error {
+		var st clusterState
+		if err := c.call(ctx, http.MethodGet, clusterPath, nil, &st); err != nil {
+			c.reconnect(ctx, o, err)
+			return err
+		}
+		return nodeEncryption(st, o.name, o.encryption)
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("drive: %s encryption %s\n", o.name, o.encryption)
+	return nil
+}
+
+// nodeEncryption checks that st reports the volumes of the node host protected as want.
+func nodeEncryption(st clusterState, host, want string) error {
+	i := slices.IndexFunc(st.Nodes, func(n clusterNode) bool { return n.HostName == host })
+	switch {
+	case i < 0:
+		return fmt.Errorf("the cluster has no node %s", host)
+	case st.Nodes[i].Encryption != want:
+		return fmt.Errorf("%s reports encryption %q, want %q", host, st.Nodes[i].Encryption, want)
+	}
 	return nil
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot test: boots the appliance offline, drives the onboarding wizard through its API and waits until it is ready.
 #
-#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] run.sh <iso|qcow2> <arch>
+#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] [TPM=1 [TPM_LOSS=1]] run.sh <iso|qcow2> <arch>
 #
 # The VM gets a random setup code preset through SMBIOS. While the node waits in maintenance mode, no resource Talos
 # serves without credentials may show the preset. test/boot/drive then answers both wizard parts, checks the
@@ -71,16 +71,27 @@
 # With SECUREBOOT=1 the VM boots the Secure Boot media of out/<arch>/ (make images with SECUREBOOT_KEY_DIR, files named
 # ...-secureboot.*) under OVMF that enforces Secure Boot; the media enrol their own certificate at first boot. While the
 # node waits in maintenance mode the run reads its security state, which must report secureBoot: true, so that a pass
-# cannot come from firmware that does not enforce. It combines with E2E=1 and SYSTEM_UPDATE=1 (then the FROM qcow2,
-# the system bundle and its installer are signed by the same key, see test/boot/previous.sh and bundle.sh) but not with
-# RESTORE=1, BUNDLE=1, PLATFORM_UPDATE=1 or CLUSTER=1.
+# cannot come from firmware that does not enforce. It combines with every scenario; with SYSTEM_UPDATE=1 the FROM
+# qcow2, the system bundle and its installer are signed by the same key (see test/boot/previous.sh and bundle.sh), with
+# BUNDLE=1 and PLATFORM_UPDATE=1 the bundles are those of the Secure Boot build.
+# Every node seals its volumes. Once the kit is checked the run waits until the Cluster status reports each node's
+# encryption: tpm with TPM=1, else node-key; with E2E=1 the Cluster page must show it, for node-key with "disk not
+# protected against theft of the virtual disk". A node of SYSTEM_UPDATE=1 from a tag is not checked: an older release
+# may not seal its volumes. TPM=1, with SECUREBOOT=1 only, gives every VM a TPM (swtpm, see vm.sh).
+# With TPM_LOSS=1 (with TPM=1) the TPM is lost: without CLUSTER=1 the run is RESTORE=1's, and before the restore the
+# first VM is powered off, gets a new TPM and boots its disk again; its STATE volume must fail to open (the serial log
+# shows its key handler fail) and neither the status nor apid answer for TPM_LOSS_GRACE seconds (default 120). The
+# restore on a fresh install is the recovery. With CLUSTER=1, once the cluster is sized, a voting node whose manager
+# does not lead loses its TPM the same way and is recovered by Replace on a fresh disk and TPM, as the cluster test
+# replaces a node; the run then ends and prints "PASS <seconds> sized <seconds> replaced after TPM loss <seconds>".
 # SECUREBOOT=wrongkey boots the ISO of a SECUREBOOT=1 build with an unrelated certificate, made for the run and
 # deleted, enrolled as the only trusted key. It passes when the firmware refuses the ISO (the serial log holds "Access
 # Denied") and neither the status nor apid of the node ever answers; it runs no other scenario. Only amd64 enforces
 # Secure Boot: on Linux with KVM and, slowly under TCG, on macOS with Apple silicon (use PORT_OFFSET there and give
 # the scenario time; the ISO needs about 90 s to its maintenance mode); see test/boot/vm.sh for the hosts and the
 # firmware, and python3-virt-firmware for SECUREBOOT=wrongkey. Keys never enter the repository or a log.
-# Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
+# Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with TPM_LOSS=1 "PASS <seconds>
+# locked out <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
 # <seconds> updated <seconds> rolled back <seconds>", with SYSTEM_UPDATE=1 "PASS <seconds> system updated <seconds>
 # rebooted <seconds>") or "FAIL <reason>"; exits 0 or 1. The VMs are always stopped.
 # PORT_OFFSET is added to every host port, as in vm.sh, so that the VM runs beside others.
@@ -114,6 +125,8 @@ WRONGKEY_GRACE=60
 READY_TIMEOUT=1500
 # The second VM of RESTORE=1 installs the platform during the restore.
 RESTORE_READY_TIMEOUT=3000
+# A node's disk passphrase, of any node and kit: six groups of five Crockford base32 characters (internal/diskkey).
+DISK_PASSPHRASE='[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){5}'
 LEAK_PATTERNS=(-e 'BEGIN ' -e 'PRIVATE KEY' -e 'client-key-data' -e 'AGE-SECRET-KEY-' -e 'INSERT INTO' -e 'COPY public.')
 CODE_ALPHABET=23456789ABCDEFGHJKLMNPQRSTUVWXYZ
 SECRET_ALPHABET=A-Za-z0-9
@@ -135,6 +148,15 @@ PLATFORM_UPDATE="${PLATFORM_UPDATE:-0}"
 SYSTEM_UPDATE="${SYSTEM_UPDATE:-0}"
 FROM="${FROM:-}"
 SECUREBOOT="${SECUREBOOT:-0}"
+# vm.sh reads TPM.
+export TPM="${TPM:-0}"
+TPM_LOSS="${TPM_LOSS:-0}"
+# TPM_LOSS=1: seconds to the failed open of STATE after the boot with a new TPM, and how long the node must stay silent.
+TPM_LOSS_TIMEOUT=900
+TPM_LOSS_GRACE="${TPM_LOSS_GRACE:-120}"
+# How the nodes seal their volumes, as the Cluster status reports it.
+encryption=node-key
+if [[ "$TPM" == 1 ]]; then encryption=tpm; fi
 # The suffix of the file names of the Secure Boot media, as build/lib.sh MEDIA_SUFFIX.
 media_suffix=""
 if [[ "$SECUREBOOT" != 0 ]]; then media_suffix=-secureboot; fi
@@ -191,7 +213,7 @@ probe_dir="$cluster_dir/probe"
 diag_dir="$cluster_dir/diag"
 node_codes=() probe_pid="" unfreeze_pid="" thaw_pids=()
 address_set="" added="" sized="" caught_up="" probe_verdict=""
-replaced="" rejoined="" voting_rebooted="" worker="" restored_in_place="" shrunk=""
+replaced="" rejoined="" voting_rebooted="" worker="" restored_in_place="" shrunk="" locked_out="" tpm_replaced=""
 # first_node is the host name of the cluster's first node, which a backup names; a replaced node goes last.
 first_node="$UI_HOST"
 # dir, host and admin are those of the VM under test: the first one, then with RESTORE=1 the second one.
@@ -232,8 +254,8 @@ sha256() { # sha256 <text>: prints the hex SHA-256 of text
     cut -d' ' -f1
 }
 
-# leaked prints whether a serial log holds key material, dump content or a secret of the wizard, the kit, the targets,
-# the ILM administrator's credential or the ILM client.
+# leaked prints whether a serial log holds key material, dump content, a disk passphrase or a secret of the wizard, the
+# kit, the targets, the ILM administrator's credential or the ILM client.
 leaked() {
   local secrets=() secret client="$client_secret"
   # A check that failed after drive kept the ILM client's secret still has its serial logs scanned for it.
@@ -242,7 +264,8 @@ leaked() {
     "$sftp_password" "$s3_secret" "$p12_password" "$client"; do
     if [[ -n "$secret" ]]; then secrets+=(-e "$secret"); fi
   done
-  grep -qF "${LEAK_PATTERNS[@]}" "${secrets[@]}" "${serials[@]}" 2>/dev/null
+  grep -qF "${LEAK_PATTERNS[@]}" "${secrets[@]}" "${serials[@]}" 2>/dev/null ||
+    grep -qaE "$DISK_PASSPHRASE" "${serials[@]}" 2>/dev/null
 }
 
 # fail never prints or keeps a serial log that holds key material: the log is uploaded by CI.
@@ -251,9 +274,10 @@ fail() {
     rm -f "${serials[@]}"
     echo "--- serial log contains key material; log removed ---" >&2
   else
-    # Long base64 runs (certificates, tokens) are masked so the public CI log never carries them.
-    echo "--- last 100 serial lines (base64 runs masked) ---" >&2
-    tail -n 100 "$dir/serial.log" | sed -E 's#[A-Za-z0-9+/=]{40,}#<masked>#g' >&2 || true
+    # Long base64 runs (certificates, tokens) and disk passphrases are masked so the public CI log never carries them.
+    echo "--- last 100 serial lines (base64 runs and disk passphrases masked) ---" >&2
+    tail -n 100 "$dir/serial.log" | sed -E -e 's#[A-Za-z0-9+/=]{40,}#<masked>#g' -e "s#$DISK_PASSPHRASE#<masked>#g" >&2 ||
+      true
   fi
   echo "--- last status: ${status:-none} ---" >&2
   echo "FAIL $*"
@@ -452,7 +476,7 @@ browse() { # browse <spec> [<title pattern>]: runs the tests of a test/e2e spec,
     E2E_CONSOLE_URL="$CONSOLE_URL" E2E_HOST_NAME="$UI_HOST" E2E_CODE="$code" E2E_USER="$ADMIN" \
       E2E_PASSWORD="$password" E2E_SEED_FILE="$seed_file" E2E_GATEWAY="$GATEWAY" E2E_DNS="$DNS" \
       E2E_COMPONENT="$CONNECTOR_NAME" E2E_KIT_PASSPHRASE="$kit_passphrase" E2E_KIT_FILE="$kit_file" \
-      E2E_SETUP_CERT_FILE="$setup_cert" npx --no-install playwright test "$spec" --grep "$title") >&2 ||
+      E2E_SETUP_CERT_FILE="$setup_cert" E2E_ENCRYPTION="$encryption" npx --no-install playwright test "$spec" --grep "$title") >&2 ||
     fail "browser test $spec failed"
 }
 
@@ -565,6 +589,7 @@ restore_test() {
   drive_marker --check
   drive_cbom --check
   client_secret="$(cat "$client_secret_file")" || fail "drive ilm-marker kept no client secret"
+  node_encryption "$CONSOLE_URL" "$host"
 }
 
 # platform_update_test installs the platform bundle of the branch, checks the marker through the ILM edge at its ILM
@@ -615,6 +640,78 @@ drive_cluster() {
   shift 2
   "$drive" cluster "$action" --url "$url" --user "$admin" --password "$password" --seed-file "$seed_file" \
     --host-name "$host" "$@" >&2 || fail "drive cluster $action failed"
+}
+
+# encryption_checked: true unless the nodes run a release FROM a tag, which may not seal its volumes.
+encryption_checked() { [[ "$SYSTEM_UPDATE" != 1 || "$FROM" == test ]]; }
+
+# node_encryption <console URL> <host>: waits until the Cluster status reports the volumes of the node host sealed as
+# expected, when encryption_checked.
+node_encryption() {
+  encryption_checked || return 0
+  drive_cluster encryption "$1" --name "$2" --encryption "$encryption"
+}
+
+# http_answers <URL>: true when a server answers the URL with any HTTP status. Through a QEMU forward the connection
+# itself succeeds even when nothing in the guest listens.
+http_answers() {
+  [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$1" || true)" != 000 ]]
+}
+
+# until_locked_out <VM dir> <status URL> <apid>: waits until the serial log of the VM shows that its STATE volume
+# failed to open, then polls the node's status and apid for TPM_LOSS_GRACE seconds, neither of which may answer; sets
+# locked_out to the seconds it took.
+until_locked_out() {
+  local vm_dir="$1" url="$2" apid="$3" start=$SECONDS grace
+  until grep -qa 'failed to call key handler.*"volume": "STATE"' "$vm_dir/serial.log"; do
+    if http_answers "$url"; then fail "the node's status answers with a new TPM"; fi
+    [[ $((SECONDS - start)) -lt "$TPM_LOSS_TIMEOUT" ]] || fail "STATE did not fail to open within ${TPM_LOSS_TIMEOUT}s"
+    sleep 5
+  done
+  log "STATE failed to open after $((SECONDS - start))s; the node must stay silent for ${TPM_LOSS_GRACE}s"
+  grace=$SECONDS
+  while [[ $((SECONDS - grace)) -lt "$TPM_LOSS_GRACE" ]]; do
+    if http_answers "$url"; then fail "the node's status answers with a new TPM"; fi
+    if answers "$apid"; then fail "the node's apid answers with a new TPM"; fi
+    sleep 5
+  done
+  [[ "$("$VM" status "$vm_dir")" == running ]] || fail "the VM stopped instead of waiting for its STATE volume"
+  locked_out=$((SECONDS - start))
+}
+
+# lose_tpm <VM dir> <vm.sh mode> <variable=value>...: powers the VM off, removes its TPM state and starts it again
+# with its disk and a new TPM, the variables set for vm.sh, keeping the serial log of the boots before in the leak
+# check.
+lose_tpm() {
+  local vm_dir="$1" vm_mode="$2"
+  shift 2
+  "$VM" stop "$vm_dir" || fail "the VM in $vm_dir did not stop"
+  rm -rf -- "$vm_dir/tpm" || fail "could not remove the TPM state of $vm_dir"
+  mv "$vm_dir/serial.log" "$vm_dir/serial-before-tpm-loss.log" || fail "could not keep the serial log of $vm_dir"
+  serials+=("$vm_dir/serial-before-tpm-loss.log")
+  env "$@" "$VM" start "$vm_mode" "$arch" "$vm_dir" || fail "the VM in $vm_dir did not start with a new TPM"
+  log "the VM in $vm_dir boots its disk with a new TPM"
+}
+
+# tpm_loss_test gives the first VM a new TPM; its node must not come back, so the restore recovers it.
+tpm_loss_test() {
+  lose_tpm "$dir" "$mode" HOST_ALIAS="$HOST_ALIAS"
+  until_locked_out "$dir" "$STATUS_URL" "$APID"
+}
+
+# tpm_loss_replace_test gives a voting node whose manager does not lead a new TPM; its node must not come back, and
+# Replace recovers it on a fresh disk and TPM.
+tpm_loss_replace_test() {
+  local leader target start
+  find_leader
+  target=$((leader % 3 + 1))
+  start=$SECONDS
+  lose_tpm "$cluster_dir/vm$target" "${vm_modes[target]}" SEGMENT="$target"
+  until_locked_out "$cluster_dir/vm$target" "http://127.0.0.1:$((18444 + PORT_OFFSET + 10 * target))/status" \
+    "127.0.0.1:$((15000 + PORT_OFFSET + 10 * target))"
+  replace_test "$target"
+  tpm_replaced=$((SECONDS - start))
+  log "VM $target (${NODE_HOSTS[target]}) lost its TPM and was replaced in ${tpm_replaced}s"
 }
 
 # until_setup <n>: waits until VM n's first-boot service waits for wizard part 1.
@@ -720,7 +817,14 @@ cluster_test() {
   drive_cluster wait "$CONSOLE_URL" --nodes 3 "${kit_args[@]}"
   sized=$((SECONDS - start))
   log "cluster sized for three voting nodes in ${sized}s"
+  for n in 2 3; do node_encryption "$CONSOLE_URL" "${NODE_HOSTS[n]}"; done
   if [[ "$CLUSTER_KEEP" == 1 ]]; then keep_cluster; fi
+  if [[ "$TPM_LOSS" == 1 ]]; then
+    tpm_loss_replace_test
+    probe stop >&2 || fail "drive probe did not stop"
+    probe_pid=""
+    return
+  fi
   if [[ "$SYSTEM_UPDATE" == 1 ]]; then
     rolling_update_test
     return
@@ -854,8 +958,8 @@ replace_test() {
   replaced=$((SECONDS - start))
   log "VM $n replaced in ${replaced}s"
   if [[ "${NODE_HOSTS[n]}" == "$first_node" ]]; then first_node=${NODE_HOSTS[n % 3 + 1]}; fi
-  # A fresh disk and firmware variables; the old serial log stays in the leak check.
-  rm -f "$cluster_dir/vm$n/disk.qcow2" "$cluster_dir/vm$n/vars.fd"
+  # A fresh disk, firmware variables and TPM; the old serial log stays in the leak check.
+  rm -rf -- "$cluster_dir/vm$n/disk.qcow2" "$cluster_dir/vm$n/vars.fd" "$cluster_dir/vm$n/tpm"
   mv "$cluster_dir/vm$n/serial.log" "$cluster_dir/vm$n/serial-replaced.log" || fail "could not keep VM $n's serial log"
   serials+=("$cluster_dir/vm$n/serial-replaced.log")
   start=$SECONDS
@@ -868,6 +972,7 @@ replace_test() {
   rejoined=$((SECONDS - start))
   log "the replacement of VM $n joined and the cluster is sized again in ${rejoined}s"
   drive_cluster proxy "$SHARED_CONSOLE_URL" --name "${NODE_HOSTS[n]}" "${vias[@]}" "${kit_args[@]}"
+  node_encryption "$SHARED_CONSOLE_URL" "${NODE_HOSTS[n]}"
 }
 
 # find_leader: waits until the three voting nodes are settled, the kit's API server reached through VM 1's, and sets
@@ -1031,13 +1136,23 @@ if [[ "$CLUSTER" == 1 && "$E2E$RESTORE$BUNDLE$PLATFORM_UPDATE" != 0000 ]]; then
 fi
 if [[ "$PLATFORM_UPDATE" == 1 && "$RESTORE" == 1 ]]; then fail "PLATFORM_UPDATE=1 and RESTORE=1 run apart"; fi
 case "$SECUREBOOT" in
-  0) ;;
-  1) [[ "$RESTORE$BUNDLE$PLATFORM_UPDATE$CLUSTER" == 0000 ]] ||
-    fail "SECUREBOOT=1 runs apart from RESTORE=1, BUNDLE=1, PLATFORM_UPDATE=1 and CLUSTER=1" ;;
-  wrongkey) [[ "$E2E$RESTORE$BUNDLE$PLATFORM_UPDATE$SYSTEM_UPDATE$CLUSTER" == 000000 && "$media" == iso ]] ||
+  0 | 1) ;;
+  wrongkey) [[ "$E2E$RESTORE$BUNDLE$PLATFORM_UPDATE$SYSTEM_UPDATE$CLUSTER$TPM" == 0000000 && "$media" == iso ]] ||
     fail "SECUREBOOT=wrongkey runs the ISO and no other scenario" ;;
   *) fail "SECUREBOOT is 1 or wrongkey" ;;
 esac
+case "$TPM" in
+  0) [[ "$TPM_LOSS" == 0 ]] || fail "TPM_LOSS=1 needs TPM=1" ;;
+  1) [[ "$SECUREBOOT" == 1 ]] ||
+    fail "TPM=1 needs SECUREBOOT=1: without it the node seals its volumes with the node key" ;;
+  *) fail "TPM is 0 or 1" ;;
+esac
+if [[ "$TPM_LOSS" == 1 ]]; then
+  [[ "$BUNDLE$PLATFORM_UPDATE$SYSTEM_UPDATE$CLUSTER_KEEP" == 0000 ]] ||
+    fail "TPM_LOSS=1 runs apart from BUNDLE=1, PLATFORM_UPDATE=1, SYSTEM_UPDATE=1 and CLUSTER_KEEP=1"
+  # A single node recovers by the restore of its backup on a fresh install.
+  if [[ "$CLUSTER" != 1 ]]; then RESTORE=1; fi
+fi
 if [[ "$SYSTEM_UPDATE" == 1 ]]; then
   [[ "$RESTORE$PLATFORM_UPDATE" == 00 ]] || fail "SYSTEM_UPDATE=1 runs apart from RESTORE=1 and PLATFORM_UPDATE=1"
   [[ "$media" == qcow2 ]] || fail "SYSTEM_UPDATE=1 boots a qcow2"
@@ -1113,6 +1228,11 @@ if [[ "$E2E" == 1 ]]; then
 fi
 # With E2E=1 the browser issued the kit; drive then only checks it.
 drive_wizard kit
+if encryption_checked; then
+  node_encryption "$CONSOLE_URL" "$host"
+  # The Cluster page is reached once the kit is confirmed.
+  if [[ "$E2E" == 1 ]]; then browse cluster.spec.ts; fi
+fi
 if [[ "$RESTORE" == 1 ]]; then
   drive_marker --create
   drive_cbom --create
@@ -1131,6 +1251,7 @@ if [[ "$BUNDLE" == 1 ]]; then drive_wizard bundle-load; fi
 if [[ "$PLATFORM_UPDATE" == 1 ]]; then platform_update_test; fi
 if [[ "$SYSTEM_UPDATE" == 1 && "$CLUSTER" != 1 ]]; then system_update_test; fi
 first_ready=$ready
+if [[ "$TPM_LOSS" == 1 && "$CLUSTER" != 1 ]]; then tpm_loss_test; fi
 if [[ "$RESTORE" == 1 ]]; then restore_test; fi
 
 if leaked; then
@@ -1138,7 +1259,11 @@ if leaked; then
 fi
 
 if [[ -n "$probe_verdict" ]]; then fail "$probe_verdict"; fi
-if [[ "$RESTORE" == 1 ]]; then
+if [[ "$TPM_LOSS" == 1 && "$CLUSTER" == 1 ]]; then
+  echo "PASS $first_ready sized $sized replaced after TPM loss $tpm_replaced"
+elif [[ "$TPM_LOSS" == 1 ]]; then
+  echo "PASS $first_ready locked out $locked_out restored $restored"
+elif [[ "$RESTORE" == 1 ]]; then
   echo "PASS $first_ready restored $restored"
 elif [[ "$PLATFORM_UPDATE" == 1 ]]; then
   echo "PASS $first_ready updated $updated rolled back $rolled_back"

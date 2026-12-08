@@ -13,6 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
@@ -36,7 +37,13 @@ func testInfo(context.Context) (NodeInfo, error) {
 // joinConfig is a machine configuration a cluster could send: it loads and names a cluster endpoint.
 func joinConfig(t *testing.T) string {
 	t.Helper()
-	cfg, err := machineconfig.Generate(machineconfig.Input{ClusterName: "ilm", NodeIP: "10.0.2.100", InstallerImage: "registry.example/installer:v1"})
+	passphrase, err := diskkey.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := machineconfig.Generate(machineconfig.Input{
+		ClusterName: "ilm", NodeIP: "10.0.2.100", InstallerImage: "registry.example/installer:v1", Passphrase: passphrase,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
