@@ -662,11 +662,11 @@ LOCKED_STATUS='"message":"node stage booting"'
 # answer alone shows nothing.
 until_locked_out() {
   local vm_dir="$1" url="$2" apid="$3" start=$SECONDS grace body
-  until body="$(curl -s --max-time 5 "$url")" && [[ -n "$body" ]]; do
-    [[ $((SECONDS - start)) -lt "$TPM_LOSS_TIMEOUT" ]] || fail "the node's status did not answer within ${TPM_LOSS_TIMEOUT}s"
+  until body="$(curl -s --max-time 5 "$url")" && [[ "$body" == *"$LOCKED_STATUS"* ]]; do
+    [[ $((SECONDS - start)) -lt "$TPM_LOSS_TIMEOUT" ]] ||
+      fail "the node with a new TPM did not show it is without its configuration within ${TPM_LOSS_TIMEOUT}s: ${body:-no status}"
     sleep 5
   done
-  [[ "$body" == *"$LOCKED_STATUS"* ]] || fail "the node with a new TPM is not stuck without its configuration: $body"
   log "the node booted without its configuration after $((SECONDS - start))s; it must stay so for ${TPM_LOSS_GRACE}s"
   grace=$SECONDS
   while [[ $((SECONDS - grace)) -lt "$TPM_LOSS_GRACE" ]]; do
