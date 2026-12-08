@@ -419,6 +419,30 @@ func createOperatorObjects(t *testing.T) {
 		mustCreate(t, unstructuredObject(certificateGVK, "ilm", name, map[string]any{
 			"spec": map[string]any{"secretName": name + "-secret", "issuerRef": map[string]any{"name": "issuer"}},
 		}))
+		setCertificateConditions(t, name, false)
+	}
+}
+
+// setCertificateConditions sets the conditions of the Certificate name as cert-manager does: Ready, and Issuing while
+// an issuance runs.
+func setCertificateConditions(t *testing.T, name string, issuing bool) {
+	t.Helper()
+	ctx := context.Background()
+	u := unstructuredObject(certificateGVK, "ilm", name, nil)
+	if err := testClient.Get(ctx, client.ObjectKeyFromObject(u), u); err != nil {
+		t.Error(err)
+		return
+	}
+	conditions := []any{map[string]any{"type": "Ready", "status": "True", "reason": "Ready"}}
+	if issuing {
+		conditions = append(conditions, map[string]any{"type": "Issuing", "status": "True", "reason": "Renewing"})
+	}
+	if err := unstructured.SetNestedSlice(u.Object, conditions, "status", "conditions"); err != nil {
+		t.Error(err)
+		return
+	}
+	if err := testClient.Status().Update(ctx, u); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -1282,6 +1306,33 @@ func TestPlatformWaitsForTheOperatorsObjects(t *testing.T) {
 	if s := getSecret(t, "ilm", platform.KeycloakAdminSecret); len(s.OwnerReferences) != 1 || s.OwnerReferences[0].UID != k.GetUID() {
 		t.Errorf("keycloak admin Secret owners = %+v, want the Keycloak", s.OwnerReferences)
 	}
+}
+
+// TestPlatformWaitsForTheIssuance is a fresh restore whose administrator certificate cert-manager still issues after
+// the appliance step: written before the issuance ends, the backup's Secret would be overwritten by the new certificate.
+func TestPlatformWaitsForTheIssuance(t *testing.T) {
+	f := newRestoreFixture(t, false)
+	setCertificateConditions(t, adminCertificates[1], true)
+	var issued atomic.Bool
+	e := f.engine(testClient)
+	e.afterStep = func(step string) bool {
+		f.ran = append(f.ran, step)
+		switch step {
+		case v1alpha1.RestoreStepAppliance:
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				issued.Store(true)
+				setCertificateConditions(t, adminCertificates[1], false)
+			}()
+		case v1alpha1.RestoreStepPlatform:
+			if !issued.Load() {
+				t.Error("the platform step passed while cert-manager issued the administrator certificate")
+			}
+		}
+		return false
+	}
+	f.start(t, e, Options{ILMHostName: newILMHost})
+	f.wantDone(t)
 }
 
 func TestStartWaitsForILMNotAStaleCondition(t *testing.T) {

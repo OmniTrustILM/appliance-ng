@@ -46,9 +46,9 @@ var (
 )
 
 // waitForPlatform waits until the operator has made the Platform from the restored spec: the managed database is
-// ready, the Platform is available at its current generation, and the managed Keycloak, its administrator Secret and
-// the administrator Certificates exist. An external database or identity provider has nothing of these to wait for.
-// The Secrets restored later are then written into the objects the operators own.
+// ready, the Platform is available at its current generation, the managed Keycloak and its administrator Secret exist
+// and cert-manager has issued the administrator Certificates. An external database or identity provider has nothing
+// of these to wait for. The Secrets restored later are then written into the objects the operators own.
 func (e *Engine) waitForPlatform(ctx context.Context, _ *job) error {
 	checks, err := e.platformChecks(ctx)
 	if err != nil {
@@ -67,7 +67,7 @@ func (e *Engine) platformChecks(ctx context.Context) ([]func(context.Context) (b
 	if p == nil {
 		p = &v1alpha1.PlatformSpec{}
 	}
-	checks := []func(context.Context) (bool, error){e.platformAvailable, e.certificatesExist}
+	checks := []func(context.Context) (bool, error){e.platformAvailable, e.certificatesIssued}
 	if p.Database == nil {
 		checks = append(checks, e.databaseReady)
 	}
@@ -106,11 +106,16 @@ func (e *Engine) keycloakExists(ctx context.Context) (bool, error) {
 	return u != nil, err
 }
 
-// certificatesExist reports whether the administrator Certificates exist.
-func (e *Engine) certificatesExist(ctx context.Context) (bool, error) {
+// certificatesIssued reports whether the administrator Certificates are ready and no issuance of them runs. An
+// issuance that ends after the restore writes their Secrets would replace the backup's certificate with a new one.
+func (e *Engine) certificatesIssued(ctx context.Context) (bool, error) {
 	for _, name := range adminCertificates {
-		if u, err := e.object(ctx, certificateGVK, name); u == nil || err != nil {
+		u, err := e.object(ctx, certificateGVK, name)
+		if u == nil || err != nil {
 			return false, err
+		}
+		if !conditionTrue(u, "Ready") || conditionTrue(u, "Issuing") {
+			return false, nil
 		}
 	}
 	return true, nil
