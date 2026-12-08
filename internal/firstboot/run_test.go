@@ -1697,12 +1697,14 @@ func TestRunRefusesNodeKeyWithoutUsableUUID(t *testing.T) {
 			h.deps.TPMPresent = func() bool { return false }
 			h.start(t)
 			eventually(t, "the refusal", func() bool { return strings.Contains(h.store.Get().Message, tc.want) })
+			if tc.uuidErr == nil {
+				eventually(t, "the console telling why the setup stopped", func() bool {
+					return strings.Contains(h.console.String(), "SMBIOS UUID")
+				})
+			}
 			h.stop(t)
 			if s := node.snapshot(); len(s.applied) != 0 || len(h.inputs) != 0 {
 				t.Errorf("applied %d configurations from %d inputs on a node without a usable UUID", len(s.applied), len(h.inputs))
-			}
-			if tc.uuidErr == nil && !strings.Contains(h.console.String(), "SMBIOS UUID") {
-				t.Errorf("the console does not tell why the setup stopped: %s", h.console.String())
 			}
 		})
 	}
