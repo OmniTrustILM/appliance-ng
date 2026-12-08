@@ -79,10 +79,10 @@
 # protected against theft of the virtual disk". A node of SYSTEM_UPDATE=1 from a tag is not checked: an older release
 # may not seal its volumes. TPM=1, with SECUREBOOT=1 only, gives every VM a TPM (swtpm, see vm.sh).
 # With TPM_LOSS=1 (with TPM=1) the TPM is lost: without CLUSTER=1 the run is RESTORE=1's, and before the restore the
-# first VM is powered off, gets a new TPM and boots its disk again; its STATE volume must fail to open (the serial log
-# shows its key handler fail) and neither the status nor apid answer for TPM_LOSS_GRACE seconds (default 120). The
-# restore on a fresh install is the recovery. With CLUSTER=1, once the cluster is sized, a voting node whose manager
-# does not lead loses its TPM the same way and is recovered by Replace on a fresh disk and TPM, as the cluster test
+# first VM is powered off, gets a new TPM and boots its disk again; its STATE volume must fail to open: the status
+# shows a node in the booting stage without its configuration, stays so and apid does not answer for TPM_LOSS_GRACE
+# seconds (default 120). The restore on a fresh install is the recovery. With CLUSTER=1, once the cluster is sized, a
+# voting node whose manager does not lead loses its TPM the same way and is recovered by Replace on a fresh disk and TPM, as the cluster test
 # replaces a node; the run then ends and prints "PASS <seconds> sized <seconds> replaced after TPM loss <seconds>".
 # SECUREBOOT=wrongkey boots the ISO of a SECUREBOOT=1 build with an unrelated certificate, made for the run and
 # deleted, enrolled as the only trusted key. It passes when the firmware refuses the ISO (the serial log holds "Access
@@ -653,40 +653,25 @@ node_encryption() {
   drive_cluster encryption "$url" --name "$name" --encryption "$encryption"
 }
 
-# http_answers <URL>: true when a server answers the URL with any HTTP status. Through a QEMU forward the connection
-# itself succeeds even when nothing in the guest listens.
-http_answers() {
-  local url="$1"
-  [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)" != 000 ]]
-}
+# Without its configuration, which STATE holds, a node stays in the booting stage, and its status says so.
+LOCKED_STATUS='"message":"node stage booting"'
 
-# lockout_report <status URL> <apid>: logs what the node that lost its TPM answers, its status and the state of its
-# STATE volume as maintenance mode shows it, to tell a locked volume from one that opened.
-lockout_report() {
-  local url="$1" apid="$2"
-  log "status after the TPM loss: $(curl -s --max-time 5 "$url" || true)"
-  log "STATE volume after the TPM loss:"
-  "$TALOSCTL" get volumestatus STATE --insecure --nodes "$apid" -o yaml >&2 2>&1 ||
-    log "talosctl could not read the STATE volume status in maintenance mode"
-}
-
-# until_locked_out <VM dir> <status URL> <apid>: waits until the serial log of the VM shows that its STATE volume
-# failed to open, then polls the node's status and apid for TPM_LOSS_GRACE seconds, neither of which may answer; sets
-# locked_out to the seconds it took.
+# until_locked_out <VM dir> <status URL> <apid>: waits until the status of the VM shows a node that booted without its
+# configuration, as when its STATE volume did not open, then checks for TPM_LOSS_GRACE seconds that the status stays so
+# and apid does not answer; sets locked_out to the seconds it took. The status server runs without STATE, so its
+# answer alone shows nothing.
 until_locked_out() {
-  local vm_dir="$1" url="$2" apid="$3" start=$SECONDS grace
-  until grep -qa 'failed to call key handler.*"volume": "STATE"' "$vm_dir/serial.log"; do
-    if http_answers "$url"; then
-      lockout_report "$url" "$apid"
-      fail "the node's status answers with a new TPM"
-    fi
-    [[ $((SECONDS - start)) -lt "$TPM_LOSS_TIMEOUT" ]] || fail "STATE did not fail to open within ${TPM_LOSS_TIMEOUT}s"
+  local vm_dir="$1" url="$2" apid="$3" start=$SECONDS grace body
+  until body="$(curl -s --max-time 5 "$url")" && [[ -n "$body" ]]; do
+    [[ $((SECONDS - start)) -lt "$TPM_LOSS_TIMEOUT" ]] || fail "the node's status did not answer within ${TPM_LOSS_TIMEOUT}s"
     sleep 5
   done
-  log "STATE failed to open after $((SECONDS - start))s; the node must stay silent for ${TPM_LOSS_GRACE}s"
+  [[ "$body" == *"$LOCKED_STATUS"* ]] || fail "the node with a new TPM is not stuck without its configuration: $body"
+  log "the node booted without its configuration after $((SECONDS - start))s; it must stay so for ${TPM_LOSS_GRACE}s"
   grace=$SECONDS
   while [[ $((SECONDS - grace)) -lt "$TPM_LOSS_GRACE" ]]; do
-    if http_answers "$url"; then fail "the node's status answers with a new TPM"; fi
+    body="$(curl -s --max-time 5 "$url" || true)"
+    if [[ -n "$body" && "$body" != *"$LOCKED_STATUS"* ]]; then fail "the node with a new TPM moved on: $body"; fi
     if answers "$apid"; then fail "the node's apid answers with a new TPM"; fi
     sleep 5
   done
