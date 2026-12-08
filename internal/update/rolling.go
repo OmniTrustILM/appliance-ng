@@ -318,13 +318,19 @@ func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, nod
 	return checkPCRKey(status, pin)
 }
 
-// checkPCRKey refuses the update of the node of status when its volumes may be sealed to its TPM, as they are unless
-// it reports a node key or no encryption, and the release, pin, does not sign its PCRs with the key the node's are
-// signed with: the node could not unlock its STATE volume, which has no passphrase, after the update. A release that
-// names no PCR key, or a node whose key is not recorded, is refused; the refusal is cheap to repeat once it is read.
+// checkPCRKey refuses the update of the node of status when its volumes are sealed to its TPM and the release, pin,
+// names no PCR key or another than the node's: the node could not unlock its STATE volume, which has no passphrase,
+// after the update. A node whose encryption, or the PCR key of its sealed volumes, the manager has not recorded yet,
+// as right after an update from a release that recorded neither, interrupts the update, which resumes once they are.
 func checkPCRKey(status v1alpha1.NodeStatus, pin *release.SecureBootPin) error {
-	if status.Encryption == talos.EncryptionNodeKey || status.Encryption == talos.EncryptionNone {
+	switch status.Encryption {
+	case talos.EncryptionNodeKey, talos.EncryptionNone:
 		return nil
+	case "":
+		return fmt.Errorf("%w: the encryption of the node is not recorded yet", errInterrupted)
+	}
+	if status.PCRKeyFingerprint == "" {
+		return fmt.Errorf("%w: the PCR key of the node is not recorded yet", errInterrupted)
 	}
 	var want string
 	if pin != nil {
