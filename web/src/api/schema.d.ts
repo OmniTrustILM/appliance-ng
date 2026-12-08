@@ -2016,6 +2016,8 @@ export interface components {
             installed: boolean;
             /** @description The node adds the encryption of its volumes to the configuration it joins with. A node that does not report it applies the configuration as sent, with plaintext volumes, and is refused. */
             encryptsVolumes?: boolean;
+            /** @description The SHA-256 fingerprint of the PCR signing key the node would seal its volumes to its TPM under; absent when it would not seal them to a TPM. */
+            pcrKeyFingerprint?: string;
             cpus: number;
             /** Format: int64 */
             memoryBytes: number;

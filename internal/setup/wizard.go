@@ -34,7 +34,10 @@ type Wizard struct {
 	// Hardware and Disks report the machine and the disks of the node to a cluster it is to join.
 	Hardware func(ctx context.Context) (talos.Hardware, error)
 	Disks    func(ctx context.Context, installSelector string) ([]talos.Disk, error)
-	Log      *slog.Logger
+	// SealingKey reports the fingerprint of the PCR signing key the node would seal its volumes to its TPM under,
+	// empty when it would not seal them to a TPM; nil reports none.
+	SealingKey func(ctx context.Context) (string, error)
+	Log        *slog.Logger
 }
 
 // Run serves wizard part 1 for the node address ip with a new self-signed certificate, hands the console lines to
@@ -95,6 +98,11 @@ func (w *Wizard) info(ip netip.Addr) func(ctx context.Context) (NodeInfo, error)
 		}
 		if info.Disks, err = w.Disks(ctx, machineconfig.InstallDiskSelector); err != nil {
 			return info, fmt.Errorf("list the disks: %w", err)
+		}
+		if w.SealingKey != nil {
+			if info.PCRKeyFingerprint, err = w.SealingKey(ctx); err != nil {
+				return info, fmt.Errorf("read the TPM sealing key: %w", err)
+			}
 		}
 		return info, nil
 	}

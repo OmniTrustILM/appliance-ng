@@ -1720,3 +1720,32 @@ func TestUsableMachineUUID(t *testing.T) {
 		}
 	}
 }
+
+// TestSealingKeyIsTheKeyTheVolumesAreSealedUnder reports the PCR signing key only for a node that seals its volumes
+// to its TPM, as a joining node tells the cluster.
+func TestSealingKeyIsTheKeyTheVolumesAreSealedUnder(t *testing.T) {
+	sealed := talos.SecurityState{SecureBoot: true, BootedWithUKI: true, PCRSigningKeyFingerprint: "1C:34"}
+	tpm := func() bool { return true }
+	for _, tc := range []struct {
+		name    string
+		tpm     func() bool
+		state   talos.SecurityState
+		wantKey string
+	}{
+		{"TPM, Secure Boot and UKI", tpm, sealed, "1C:34"},
+		{"no TPM", func() bool { return false }, sealed, ""},
+		{"no TPM probe", nil, sealed, ""},
+		{"no Secure Boot", tpm, talos.SecurityState{BootedWithUKI: true, PCRSigningKeyFingerprint: "1C:34"}, ""},
+		{"no UKI", tpm, talos.SecurityState{SecureBoot: true, PCRSigningKeyFingerprint: "1C:34"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key, err := SealingKey(t.Context(), &fakeNode{security: tc.state}, tc.tpm)
+			if err != nil || key != tc.wantKey {
+				t.Errorf("SealingKey = %q, %v; want %q", key, err, tc.wantKey)
+			}
+		})
+	}
+	if _, err := SealingKey(t.Context(), &fakeNode{securityErr: errors.New("down")}, tpm); err == nil {
+		t.Error("SealingKey of an unreadable security state = nil error")
+	}
+}

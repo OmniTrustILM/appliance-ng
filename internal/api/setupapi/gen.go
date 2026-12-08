@@ -155,6 +155,9 @@ type JoinInfo struct {
 	MemoryBytes int64        `json:"memoryBytes"`
 	Network     DhcpSettings `json:"network"`
 
+	// PcrKeyFingerprint The SHA-256 fingerprint of the PCR signing key the node would seal its volumes to its TPM under; absent when it would not seal them to a TPM.
+	PcrKeyFingerprint *string `json:"pcrKeyFingerprint,omitempty"`
+
 	// Release The appliance release the node runs.
 	Release string `json:"release"`
 }

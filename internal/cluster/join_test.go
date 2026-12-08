@@ -807,6 +807,31 @@ func TestJoinFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("ISO of another release sealing under another PCR key", func(t *testing.T) {
+		a := joinedAppliance()
+		a.Status.Cluster.Nodes[0].PCRKeyFingerprint = "AA:AA"
+		for key, want := range map[string]string{"BB:BB": ReasonReleaseMismatch, "AA:AA": ""} {
+			t.Run(key, func(t *testing.T) {
+				w := newJoinWorld(t, a.DeepCopy())
+				w.inZot = true
+				n := newJoinNode(t, "0.1.0", false, nil)
+				n.info.PCRKeyFingerprint = key
+				err := w.jobs.Start(ctx, []NewNode{w.probe(n, "ilm2.example.com", "10.0.1.12/24")}, "admin")
+				if want == "" {
+					if err != nil {
+						t.Fatalf("an ISO sealing under the cluster's PCR key: %v", err)
+					}
+					return
+				}
+				wantReason(t, err, want)
+				wantRelease(t, err)
+				if len(n.applied) != 0 {
+					t.Error("a configuration went to a node that could not unlock its volumes after the install")
+				}
+			})
+		}
+	})
+
 	t.Run("ISO that does not encrypt its volumes", func(t *testing.T) {
 		w := newJoinWorld(t, joinedAppliance())
 		w.inZot = true

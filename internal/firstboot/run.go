@@ -482,14 +482,12 @@ func (r *runner) newNode(ctx context.Context, ip netip.Addr, in *machineconfig.I
 // with Secure Boot enforced and a PCR signing key, the state its PCR 11 policy is valid in; any other node uses the key
 // derived from its SMBIOS UUID, which it refuses while Talos could not derive a key from it.
 func (r *runner) chooseEncryption(ctx context.Context) (machineconfig.Encryption, error) {
-	if r.d.TPMPresent != nil && r.d.TPMPresent() {
-		state, err := r.d.Node.SecurityState(ctx)
-		switch {
-		case err != nil:
-			r.d.Log.Warn("security state unreadable, the volumes are not sealed to the TPM", "error", err)
-		case state.SecureBoot && state.BootedWithUKI && state.PCRSigningKeyFingerprint != "":
-			return machineconfig.Encryption{TPM: true}, nil
-		}
+	key, err := SealingKey(ctx, r.d.Node, r.d.TPMPresent)
+	switch {
+	case err != nil:
+		r.d.Log.Warn("security state unreadable, the volumes are not sealed to the TPM", "error", err)
+	case key != "":
+		return machineconfig.Encryption{TPM: true}, nil
 	}
 	uuid, err := r.d.Node.MachineUUID(ctx)
 	if err != nil {
@@ -518,6 +516,22 @@ func usableMachineUUID(uuid string) bool {
 		}
 	}
 	return true
+}
+
+// SealingKey returns the fingerprint of the PCR signing key node seals its volumes to its TPM under: only with a TPM
+// 2.0, as tpmPresent reports it, and booted from a unified kernel image with Secure Boot enforced and a PCR signing
+// key. It returns an empty fingerprint for any other node, which seals them with a key derived from its SMBIOS UUID.
+func SealingKey(ctx context.Context, node interface {
+	SecurityState(ctx context.Context) (talos.SecurityState, error)
+}, tpmPresent func() bool) (string, error) {
+	if tpmPresent == nil || !tpmPresent() {
+		return "", nil
+	}
+	state, err := node.SecurityState(ctx)
+	if err != nil || !state.SecureBoot || !state.BootedWithUKI {
+		return "", err
+	}
+	return state.PCRSigningKeyFingerprint, nil
 }
 
 // TPMPresent reports whether the node has a TPM 2.0 resource-managed device.

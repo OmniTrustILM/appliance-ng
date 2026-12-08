@@ -84,7 +84,10 @@ func run(log *slog.Logger, socket, listen, setupListen, clusterName string) erro
 		Network:  node.Network,
 		Hardware: node.Hardware,
 		Disks:    node.Disks,
-		Log:      log,
+		SealingKey: func(ctx context.Context) (string, error) {
+			return firstboot.SealingKey(ctx, node, firstboot.TPMPresent)
+		},
+		Log: log,
 	}
 
 	store := firstboot.NewStatusStore()

@@ -497,8 +497,9 @@ func (j *Joins) checkArch(info setupapi.JoinInfo) error {
 
 // checkRelease refuses a node whose first-boot service does not add the encryption of its volumes, which would
 // apply the cluster's configuration with plaintext volumes, and a node of another release unless it runs from the
-// ISO, which installs the cluster's installer, and zot holds that installer. The manager never pushes an installer
-// itself.
+// ISO, which installs the cluster's installer, zot holds that installer, and the node would seal its volumes to its
+// TPM, if at all, under the PCR key of a node of the cluster: the cluster's installer could not unlock them under
+// another. The manager never pushes an installer itself.
 func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, installer string) error {
 	if info.EncryptsVolumes == nil || !*info.EncryptsVolumes {
 		return &Error{Reason: ReasonNodeTooOld, err: fmt.Errorf("release %s does not encrypt its volumes", info.Release)}
@@ -509,6 +510,9 @@ func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, instal
 	if info.Installed {
 		return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf("installed release %s", info.Release)}
 	}
+	if err := j.checkPCRKey(ctx, info); err != nil {
+		return err
+	}
 	ok, err := j.deps.Installer(ctx, installer)
 	switch {
 	case err != nil:
@@ -517,6 +521,25 @@ func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, instal
 		return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf("release %s and no installer of %s in the registry", info.Release, j.deps.Release)}
 	}
 	return nil
+}
+
+// checkPCRKey refuses a node of another release that would seal its volumes to its TPM under a PCR key no node of the
+// cluster reports, which the cluster's release may not sign its PCRs with.
+func (j *Joins) checkPCRKey(ctx context.Context, info setupapi.JoinInfo) error {
+	if info.PcrKeyFingerprint == nil || *info.PcrKeyFingerprint == "" {
+		return nil
+	}
+	a, err := appliance(ctx, j.deps.Client)
+	if err != nil {
+		return err
+	}
+	if a.Status.Cluster != nil && slices.ContainsFunc(a.Status.Cluster.Nodes, func(n v1alpha1.NodeStatus) bool {
+		return n.PCRKeyFingerprint == *info.PcrKeyFingerprint
+	}) {
+		return nil
+	}
+	return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf(
+		"release %s would seal the volumes under PCR key %s, which no node of the cluster reports", info.Release, *info.PcrKeyFingerprint)}
 }
 
 // Resume resumes the addition a restart cut off at the steps its status records, taking the shared admission again.

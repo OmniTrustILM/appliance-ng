@@ -30,7 +30,8 @@ func testInfo(context.Context) (NodeInfo, error) {
 			{ID: "sys", DevPath: "/dev/vda", SizeBytes: 50 * gb, System: true},
 			{ID: "ilm-data", DevPath: "/dev/vdb", SizeBytes: 100 * gb, Empty: true, Probed: true},
 		},
-		Network: nw,
+		Network:           nw,
+		PCRKeyFingerprint: "AA:BB",
 	}, nil
 }
 
@@ -63,7 +64,7 @@ func TestJoinInfoHasNoSecrets(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{`"release":"0.2.0"`, `"arch":"arm64"`, `"installed":false`, `"cpus":4`, `"memoryBytes":8589934592`,
-		`"link":"eth0"`, `"address":"10.0.2.15/24"`, `"id":"ilm-data"`, `"data":true`} {
+		`"link":"eth0"`, `"address":"10.0.2.15/24"`, `"id":"ilm-data"`, `"data":true`, `"pcrKeyFingerprint":"AA:BB"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("join info %s lacks %s", body, want)
 		}
