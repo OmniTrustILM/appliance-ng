@@ -505,12 +505,15 @@ func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, instal
 		return &Error{Reason: ReasonNodeTooOld, err: fmt.Errorf("release %s does not encrypt its volumes", info.Release)}
 	}
 	if info.Release == j.deps.Release {
-		return nil
+		if info.Installed {
+			return nil
+		}
+		return j.checkPCRKey(ctx, info, true)
 	}
 	if info.Installed {
 		return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf("installed release %s", info.Release)}
 	}
-	if err := j.checkPCRKey(ctx, info); err != nil {
+	if err := j.checkPCRKey(ctx, info, false); err != nil {
 		return err
 	}
 	ok, err := j.deps.Installer(ctx, installer)
@@ -523,9 +526,11 @@ func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, instal
 	return nil
 }
 
-// checkPCRKey refuses a node of another release that would seal its volumes to its TPM under a PCR key no node of the
-// cluster reports, which the cluster's release may not sign its PCRs with.
-func (j *Joins) checkPCRKey(ctx context.Context, info setupapi.JoinInfo) error {
+// checkPCRKey refuses a node running from the ISO that would seal its volumes to its TPM under a PCR key no node of
+// the cluster reports, which the cluster's installer may not sign its PCRs with. For a build of the cluster's own
+// release, sameRelease, only a node of the cluster that reports another key shows that; a cluster whose nodes report
+// none takes it.
+func (j *Joins) checkPCRKey(ctx context.Context, info setupapi.JoinInfo, sameRelease bool) error {
 	if info.PcrKeyFingerprint == nil || *info.PcrKeyFingerprint == "" {
 		return nil
 	}
@@ -533,9 +538,15 @@ func (j *Joins) checkPCRKey(ctx context.Context, info setupapi.JoinInfo) error {
 	if err != nil {
 		return err
 	}
-	if a.Status.Cluster != nil && slices.ContainsFunc(a.Status.Cluster.Nodes, func(n v1alpha1.NodeStatus) bool {
-		return n.PCRKeyFingerprint == *info.PcrKeyFingerprint
-	}) {
+	var reported []string
+	if a.Status.Cluster != nil {
+		for _, n := range a.Status.Cluster.Nodes {
+			if n.PCRKeyFingerprint != "" {
+				reported = append(reported, n.PCRKeyFingerprint)
+			}
+		}
+	}
+	if slices.Contains(reported, *info.PcrKeyFingerprint) || sameRelease && len(reported) == 0 {
 		return nil
 	}
 	return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf(

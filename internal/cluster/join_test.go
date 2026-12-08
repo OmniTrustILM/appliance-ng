@@ -807,14 +807,24 @@ func TestJoinFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("ISO of another release sealing under another PCR key", func(t *testing.T) {
-		a := joinedAppliance()
-		a.Status.Cluster.Nodes[0].PCRKeyFingerprint = "AA:AA"
-		for key, want := range map[string]string{"BB:BB": ReasonReleaseMismatch, "AA:AA": ""} {
-			t.Run(key, func(t *testing.T) {
-				w := newJoinWorld(t, a.DeepCopy())
+	t.Run("ISO sealing under another PCR key", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			release, clusterKey, key, want string
+		}{
+			"other release, another key":          {"0.1.0", "AA:AA", "BB:BB", ReasonReleaseMismatch},
+			"other release, the cluster's key":    {"0.1.0", "AA:AA", "AA:AA", ""},
+			"other release, no key in cluster":    {"0.1.0", "", "BB:BB", ReasonReleaseMismatch},
+			"same release, another key":           {clusterRelease, "AA:AA", "BB:BB", ReasonReleaseMismatch},
+			"same release, the cluster's key":     {clusterRelease, "AA:AA", "AA:AA", ""},
+			"same release, no key in the cluster": {clusterRelease, "", "BB:BB", ""},
+		} {
+			t.Run(name, func(t *testing.T) {
+				a := joinedAppliance()
+				a.Status.Cluster.Nodes[0].PCRKeyFingerprint = tc.clusterKey
+				key, want := tc.key, tc.want
+				w := newJoinWorld(t, a)
 				w.inZot = true
-				n := newJoinNode(t, "0.1.0", false, nil)
+				n := newJoinNode(t, tc.release, false, nil)
 				n.info.PCRKeyFingerprint = key
 				err := w.jobs.Start(ctx, []NewNode{w.probe(n, "ilm2.example.com", "10.0.1.12/24")}, "admin")
 				if want == "" {
