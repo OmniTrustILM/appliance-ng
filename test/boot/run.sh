@@ -660,13 +660,26 @@ http_answers() {
   [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)" != 000 ]]
 }
 
+# lockout_report <status URL> <apid>: logs what the node that lost its TPM answers, its status and the state of its
+# STATE volume as maintenance mode shows it, to tell a locked volume from one that opened.
+lockout_report() {
+  local url="$1" apid="$2"
+  log "status after the TPM loss: $(curl -s --max-time 5 "$url" || true)"
+  log "STATE volume after the TPM loss:"
+  "$TALOSCTL" get volumestatus STATE --insecure --nodes "$apid" -o yaml >&2 2>&1 ||
+    log "talosctl could not read the STATE volume status in maintenance mode"
+}
+
 # until_locked_out <VM dir> <status URL> <apid>: waits until the serial log of the VM shows that its STATE volume
 # failed to open, then polls the node's status and apid for TPM_LOSS_GRACE seconds, neither of which may answer; sets
 # locked_out to the seconds it took.
 until_locked_out() {
   local vm_dir="$1" url="$2" apid="$3" start=$SECONDS grace
   until grep -qa 'failed to call key handler.*"volume": "STATE"' "$vm_dir/serial.log"; do
-    if http_answers "$url"; then fail "the node's status answers with a new TPM"; fi
+    if http_answers "$url"; then
+      lockout_report "$url" "$apid"
+      fail "the node's status answers with a new TPM"
+    fi
     [[ $((SECONDS - start)) -lt "$TPM_LOSS_TIMEOUT" ]] || fail "STATE did not fail to open within ${TPM_LOSS_TIMEOUT}s"
     sleep 5
   done
