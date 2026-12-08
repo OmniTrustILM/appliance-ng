@@ -658,7 +658,7 @@ LOCKED_STATUS='"message":"node stage booting"'
 
 # until_locked_out <VM dir> <status URL> <apid>: waits until the status of the VM shows a node that booted without its
 # configuration, as when its STATE volume did not open, then checks for TPM_LOSS_GRACE seconds that the status stays so
-# and apid does not answer; sets locked_out to the seconds it took. The status server runs without STATE, so its
+# and apid does not answer, and that the status still answers at the end; sets locked_out to the seconds it took. The status server runs without STATE, so its
 # answer alone shows nothing.
 until_locked_out() {
   local vm_dir="$1" url="$2" apid="$3" start=$SECONDS grace body
@@ -676,6 +676,8 @@ until_locked_out() {
     sleep 5
   done
   [[ "$("$VM" status "$vm_dir")" == running ]] || fail "the VM stopped instead of waiting for its STATE volume"
+  body="$(curl -s --max-time 5 "$url" || true)"
+  [[ "$body" == *"$LOCKED_STATUS"* ]] || fail "the node with a new TPM stopped answering its status: ${body:-no status}"
   locked_out=$((SECONDS - start))
 }
 

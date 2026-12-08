@@ -40,7 +40,10 @@ func keyEncryption(keys []block.EncryptionKey) (string, error) {
 	if len(keys) == 0 {
 		return EncryptionNone, nil
 	}
-	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool { return k.KeyTPM == nil && k.KeyNodeID == nil }) {
+	// Talos unlocks with a slot's static or KMS key before its TPM, so a TPM in the same slot does not count.
+	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool {
+		return k.KeyStatic != nil || k.KeyKMS != nil || (k.KeyTPM == nil && k.KeyNodeID == nil)
+	}) {
 		return "", errors.New("the STATE volume has a key that is neither a TPM nor a node key")
 	}
 	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool { return k.KeyNodeID != nil }) {
