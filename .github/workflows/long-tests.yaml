@@ -428,8 +428,8 @@ jobs:
           - scenario: TPM loss
             images: images-amd64-secureboot
             bundle: ''
-            e2e: false
-            vars: TPM_LOSS=1
+            e2e: true
+            vars: E2E=1 TPM_LOSS=1
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
