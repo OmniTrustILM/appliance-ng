@@ -25,6 +25,8 @@ type volumeNode struct {
 	talos.Node
 	size, free uint64
 	secureBoot bool
+	// pcrKey is the fingerprint of the node's PCR signing key; empty when it reports none.
+	pcrKey string
 	// stateKey is the key the node's STATE volume is sealed with: the TPM, a node key or, when empty, none.
 	stateKey string
 	err      error
@@ -51,7 +53,7 @@ func (n *volumeNode) Documents(context.Context, ...string) ([]configdoc.Document
 }
 
 func (n *volumeNode) SecurityState(context.Context) (talos.SecurityState, error) {
-	return talos.SecurityState{SecureBoot: n.secureBoot}, n.err
+	return talos.SecurityState{SecureBoot: n.secureBoot, PCRSigningKeyFingerprint: n.pcrKey}, n.err
 }
 
 func (n *volumeNode) DataVolume(context.Context) (uint64, uint64, error) {
@@ -147,7 +149,7 @@ func TestClusterStatusPerNode(t *testing.T) {
 	cluster := &etcdCluster{
 		// Talos reaches a node by its Kubernetes node name, the first label of its host name.
 		fakeTalosCluster: fakeTalosCluster{nodes: map[string]talos.Node{
-			"ilm1": &volumeNode{size: 100 << 30, free: 60 << 30, secureBoot: true, stateKey: talos.EncryptionTPM},
+			"ilm1": &volumeNode{size: 100 << 30, free: 60 << 30, secureBoot: true, pcrKey: "AA:BB", stateKey: talos.EncryptionTPM},
 			"ilm2": &volumeNode{size: 100 << 30, free: 10 << 30, stateKey: talos.EncryptionNodeKey},
 		}, fallback: &volumeNode{err: errors.New("down")}},
 		members: []talos.EtcdMember{{HostName: "ilm1", Healthy: true}, {HostName: "ilm2", Healthy: true}},
@@ -163,7 +165,7 @@ func TestClusterStatusPerNode(t *testing.T) {
 			{
 				HostName: "ilm1.example.com", Role: v1alpha1.NodeRoleVoting, Address: "192.0.2.11", Ready: true, EtcdHealthy: true,
 				Talos: "v1.14.5", Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 16 << 30, DataVolume: volumeStatus(100<<30, 60<<30),
-				SecureBoot: "enabled", Encryption: "tpm",
+				SecureBoot: "enabled", Encryption: "tpm", PCRKeyFingerprint: "AA:BB",
 				Tags: []string{"hsm"},
 			},
 			{

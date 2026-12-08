@@ -1209,6 +1209,11 @@ spec:
                         memoryBytes:
                           format: int64
                           type: integer
+                        pcrKeyFingerprint:
+                          description: |-
+                            PCRKeyFingerprint is the SHA-256 fingerprint of the key the node's PCR signatures are made with, to which a
+                            TPM-sealed node's volumes are bound; unset while it cannot be read or the node reports none.
+                          type: string
                         ready:
                           description: Ready is the node's Kubernetes Ready condition.
                           type: boolean

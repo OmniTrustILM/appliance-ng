@@ -987,6 +987,10 @@ type NodeStatus struct {
 	// +kubebuilder:validation:Enum=tpm;node-key;none
 	// +optional
 	Encryption string `json:"encryption,omitempty"`
+	// PCRKeyFingerprint is the SHA-256 fingerprint of the key the node's PCR signatures are made with, to which a
+	// TPM-sealed node's volumes are bound; unset while it cannot be read or the node reports none.
+	// +optional
+	PCRKeyFingerprint string `json:"pcrKeyFingerprint,omitempty"`
 	// +optional
 	// +listType=set
 	Tags []string `json:"tags,omitempty"`

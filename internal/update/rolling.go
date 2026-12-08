@@ -1,6 +1,7 @@
 package update
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,6 +51,9 @@ const (
 	// UnsignedImage is a node whose installer image is not signed by the key the release names, or could not be
 	// checked: nothing was drained or installed on the node.
 	UnsignedImage = "unsignedImage"
+	// PCRKeyMismatch is a node whose volumes may be sealed to its TPM, under a PCR signing key the release does not
+	// sign with: the node could not unlock its STATE volume after the update, so nothing was drained or installed on it.
+	PCRKeyMismatch = "pcrKeyMismatch"
 	// RollbackMajorityAtRisk is a rollback that stopped before a node whose reboot would leave the etcd members below
 	// their majority.
 	RollbackMajorityAtRisk = "rollbackMajorityAtRisk"
@@ -288,11 +292,12 @@ func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, nod
 	if err != nil {
 		return fmt.Errorf("%w: %w", errInterrupted, err)
 	}
-	state := nodeSecureBoot(a, node)
+	status := nodeStatus(a, node)
+	state := cmp.Or(status.SecureBoot, secureboot.Unknown)
 	switch {
 	case state == secureboot.Disabled:
 		return nil
-	case pin == "":
+	case pin == nil:
 		return &Error{Reason: UnsignedImage, step: StepTalos, err: fmt.Errorf(
 			"the release names no signing key and the node does not report Secure Boot disabled (%s)", state)}
 	}
@@ -302,14 +307,28 @@ func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, nod
 	}
 	reg, err := j.deps.Registry(ctx)
 	if err == nil {
-		err = reg.CheckStaged(ctx, installer, []string{pin}, j.deps.Dir)
+		err = reg.CheckStaged(ctx, installer, []string{pin.SigningKeyFingerprint}, j.deps.Dir)
 	}
 	if err != nil {
 		// The cause is kept as text: whatever it wraps, this is a refusal, not a failure to try again.
 		return &Error{Reason: UnsignedImage, step: StepTalos, err: errors.New(err.Error())}
 	}
 	j.deps.Log.Info("the installer image is signed by the key of the release", "image", installer.Ref)
-	return nil
+	return checkPCRKey(status, pin)
+}
+
+// checkPCRKey refuses the update of the node of status when its volumes may be sealed to its TPM, as they are unless
+// it reports a node key or no encryption, and the release does not sign its PCRs with the key the node's are signed
+// with: the node could not unlock its STATE volume, which has no passphrase, after the update. A node whose key is not
+// recorded is refused; the refusal is cheap to repeat once it is read.
+func checkPCRKey(status v1alpha1.NodeStatus, pin *release.SecureBootPin) error {
+	if status.Encryption == talos.EncryptionNodeKey || status.Encryption == talos.EncryptionNone ||
+		status.PCRKeyFingerprint == pin.PCRKeyFingerprint {
+		return nil
+	}
+	return &Error{Reason: PCRKeyMismatch, step: StepTalos, err: fmt.Errorf(
+		"the release signs its PCRs with key %s, the node's volumes may be sealed to key %q (encryption %q)",
+		pin.PCRKeyFingerprint, status.PCRKeyFingerprint, status.Encryption)}
 }
 
 // checkNodeInstaller is checkInstaller for the i-th node of a cluster, run when the node's update starts: a refusal
@@ -332,41 +351,41 @@ func (j *Jobs) refuseNode(ctx context.Context, jb *job, i int, reason string, ca
 	return j.rollBackNodes(ctx, jb, -1, reason)
 }
 
-// nodeSecureBoot is the Secure Boot state the manager recorded for the node with host name name, or for the only
-// node when name is empty; unknown when it recorded none.
-func nodeSecureBoot(a *v1alpha1.Appliance, name string) string {
+// nodeStatus is the status the manager recorded for the node with host name name, or for the only node when name is
+// empty; empty when it recorded none.
+func nodeStatus(a *v1alpha1.Appliance, name string) v1alpha1.NodeStatus {
 	if a.Status.Cluster == nil {
-		return secureboot.Unknown
+		return v1alpha1.NodeStatus{}
 	}
 	nodes := a.Status.Cluster.Nodes
 	for _, n := range nodes {
-		if (n.HostName == name || name == "" && len(nodes) == 1) && n.SecureBoot != "" {
-			return n.SecureBoot
+		if n.HostName == name || name == "" && len(nodes) == 1 {
+			return n
 		}
 	}
-	return secureboot.Unknown
+	return v1alpha1.NodeStatus{}
 }
 
-// secureBootPin is the fingerprint of the certificate the release manifest of the bundle stored in dir names as the
-// signer of its kernel image, empty when it names none.
-func secureBootPin(dir string) (string, error) {
+// secureBootPin is the Secure Boot keys the release manifest of the bundle stored in dir names, nil when it names
+// none.
+func secureBootPin(dir string) (*release.SecureBootPin, error) {
 	data, err := os.ReadFile(filepath.Join(dir, releaseFile)) //nolint:gosec // built from the verified bundle's version
 	if err != nil {
-		return "", fmt.Errorf("read the release manifest: %w", err)
+		return nil, fmt.Errorf("read the release manifest: %w", err)
 	}
 	var rel struct {
 		SecureBoot *release.SecureBootPin `json:"secureBoot"`
 	}
 	if err := yaml.Unmarshal(data, &rel); err != nil {
-		return "", fmt.Errorf("read the release manifest: %w", err)
+		return nil, fmt.Errorf("read the release manifest: %w", err)
 	}
 	switch {
 	case rel.SecureBoot == nil:
-		return "", nil
+		return nil, nil
 	case rel.SecureBoot.SigningKeyFingerprint == "":
-		return "", errors.New("the release manifest names no signing key fingerprint under secureBoot")
+		return nil, errors.New("the release manifest names no signing key fingerprint under secureBoot")
 	}
-	return rel.SecureBoot.SigningKeyFingerprint, nil
+	return rel.SecureBoot, nil
 }
 
 // drain takes node of a out of service. Below three voting nodes the database has a single instance, which stays

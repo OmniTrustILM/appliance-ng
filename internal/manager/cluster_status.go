@@ -68,7 +68,10 @@ type clusterObservation struct {
 	// secureBoot is each node's Secure Boot state by host name; a node not in it could not be read.
 	secureBoot map[string]string
 	// encryption is how each node's volumes are protected by host name; a node not in it could not be read.
-	encryption      map[string]string
+	encryption map[string]string
+	// pcrKey is the fingerprint of each node's PCR signing key by host name; a node not in it could not be read or
+	// reports none.
+	pcrKey          map[string]string
 	leader, primary string
 }
 
@@ -78,7 +81,8 @@ func (o *ClusterObserver) Observe(ctx context.Context) error {
 	if err := o.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	obs := clusterObservation{volumes: map[string]*v1alpha1.VolumeStatus{}, secureBoot: map[string]string{}, encryption: map[string]string{}}
+	obs := clusterObservation{volumes: map[string]*v1alpha1.VolumeStatus{}, secureBoot: map[string]string{}, encryption: map[string]string{},
+		pcrKey: map[string]string{}}
 	list := &corev1.NodeList{}
 	if err := o.Client.List(ctx, list); err != nil {
 		return fmt.Errorf("list the nodes: %w", err)
@@ -129,6 +133,9 @@ func (o *ClusterObserver) readNode(ctx context.Context, node talos.Node, host st
 		log.FromContext(ctx).Info("could not read the Secure Boot state of the node", "node", host, "error", err)
 	}
 	obs.secureBoot[host] = secureboot.Label(state, err)
+	if err == nil && state.KeyFingerprint != "" {
+		obs.pcrKey[host] = state.KeyFingerprint
+	}
 	docs, err := node.Documents(ctx, talos.VolumeKinds...)
 	if err != nil {
 		// The error can quote configuration values.
@@ -235,7 +242,7 @@ func applyClusterObservation(a *v1alpha1.Appliance, obs clusterObservation) {
 func observeNode(n *v1alpha1.NodeStatus, entry v1alpha1.ClusterNode, obs clusterObservation) {
 	n.Role, n.Tags, n.DataVolume = v1alpha1.NodeRoleWorker, entry.Tags, obs.volumes[entry.HostName]
 	n.SecureBoot = cmp.Or(obs.secureBoot[entry.HostName], secureboot.Unknown)
-	n.Encryption = obs.encryption[entry.HostName]
+	n.Encryption, n.PCRKeyFingerprint = obs.encryption[entry.HostName], obs.pcrKey[entry.HostName]
 	if entry.Voting() {
 		n.Role = v1alpha1.NodeRoleVoting
 	}

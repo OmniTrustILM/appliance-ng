@@ -27,7 +27,7 @@ addons:
   - { name: coredns, file: coredns.yaml, version: "local", source: "local", sha256: "1d131fd314a66965d4ad21c369d76de301716152830888990e3d5bbddb4afbca" }
   - { name: zot, file: zot.yaml, version: "local", source: "local", sha256: "cfb5cffcad0e0a04f9e2f21977aac31e0afb4abe543f6fc428247384575e947d" }
   - { name: ilm-edge, file: ilm-edge.yaml, version: "local", source: "local", sha256: "285f95e4430587e27891a5fe49d7d480f220cde49151e563466dfbde37efd4e6" }
-  - { name: appliance-manager, file: manager.yaml, version: "local", source: "local", sha256: "5ca56574140d222dc9b23f2f5ca80ecf38eb72601c31a2e1d3ebd4ce5f6601d4" }
+  - { name: appliance-manager, file: manager.yaml, version: "local", source: "local", sha256: "31af5fad9f826bf56130fffb131be78b00a7c4e05afca46e0a1f41a2c3544060" }
   - { name: platform, file: platform.yaml, version: "2.21.0", source: "local", sha256: "b016ce1091a9417cf97f4a9ab777019081a2928a8ae719cad20e7c94d597eef8" }
 # Helm charts the manager renders itself; the file is relative to addons/.
 charts:
