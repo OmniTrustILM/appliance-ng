@@ -648,14 +648,16 @@ encryption_checked() { [[ "$SYSTEM_UPDATE" != 1 || "$FROM" == test ]]; }
 # node_encryption <console URL> <host>: waits until the Cluster status reports the volumes of the node host sealed as
 # expected, when encryption_checked.
 node_encryption() {
+  local url="$1" host="$2"
   encryption_checked || return 0
-  drive_cluster encryption "$1" --name "$2" --encryption "$encryption"
+  drive_cluster encryption "$url" --name "$host" --encryption "$encryption"
 }
 
 # http_answers <URL>: true when a server answers the URL with any HTTP status. Through a QEMU forward the connection
 # itself succeeds even when nothing in the guest listens.
 http_answers() {
-  [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$1" || true)" != 000 ]]
+  local url="$1"
+  [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)" != 000 ]]
 }
 
 # until_locked_out <VM dir> <status URL> <apid>: waits until the serial log of the VM shows that its STATE volume

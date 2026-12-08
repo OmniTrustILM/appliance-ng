@@ -67,7 +67,8 @@ secureboot() { [[ -n "${SECUREBOOT:-}" && "$SECUREBOOT" != 0 ]]; }
 tpm() { [[ -n "${TPM:-}" && "$TPM" != 0 ]]; }
 
 sha256() { # sha256 <text>: prints the hex SHA-256 of text
-  if command -v sha256sum >/dev/null; then printf '%s' "$1" | sha256sum; else printf '%s' "$1" | shasum -a 256; fi |
+  local text="$1"
+  if command -v sha256sum >/dev/null; then printf '%s' "$text" | sha256sum; else printf '%s' "$text" | shasum -a 256; fi |
     cut -d' ' -f1
 }
 
@@ -80,15 +81,18 @@ uuid() {
 
 # tpm_failed <dir> <message>: dies with the message and the end of swtpm's log, which holds its reasons.
 tpm_failed() {
-  local dir="$1"
+  local dir="$1" message="$2"
   log "--- last lines of $dir/swtpm.log ---"
   tail -n 20 "$dir/swtpm.log" >&2 2>/dev/null || true
   # Ubuntu confines swtpm with an AppArmor profile, which may deny it the state directory or the socket.
   if command -v aa-status >/dev/null; then aa-status 2>/dev/null | grep -i swtpm >&2 || true; fi
-  die "$2"
+  die "$message"
 }
 
-tpm_socket() { echo "${TMPDIR:-/tmp}/swtpm-$(sha256 "$1" | head -c 12).sock"; }
+tpm_socket() {
+  local dir="$1"
+  echo "${TMPDIR:-/tmp}/swtpm-$(sha256 "$dir" | head -c 12).sock"
+}
 
 # start_tpm <dir> starts swtpm for the VM in <dir> and sets TPM_ARGS to the QEMU flags of its device.
 start_tpm() {

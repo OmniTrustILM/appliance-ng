@@ -2,6 +2,7 @@ package talos
 
 import (
 	"errors"
+	"slices"
 
 	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/block"
@@ -28,21 +29,21 @@ func VolumeEncryption(docs []configdoc.Document) (string, error) {
 		if !ok || state.MetaName != constants.StatePartitionLabel {
 			continue
 		}
-		keys := state.EncryptionSpec.EncryptionKeys
-		if len(keys) == 0 {
-			return EncryptionNone, nil
-		}
-		for _, key := range keys {
-			if key.KeySlot == 0 && key.KeyTPM != nil {
-				return EncryptionTPM, nil
-			}
-		}
-		for _, key := range keys {
-			if key.KeySlot == 0 && key.KeyNodeID != nil {
-				return EncryptionNodeKey, nil
-			}
-		}
-		return "", errors.New("the STATE volume is sealed with a key that is neither a TPM nor a node key")
+		return keyEncryption(state.EncryptionSpec.EncryptionKeys)
 	}
 	return EncryptionNone, nil
+}
+
+// keyEncryption returns how the STATE volume with keys is protected: a TPM key in slot 0 wins over a node key there.
+func keyEncryption(keys []block.EncryptionKey) (string, error) {
+	if len(keys) == 0 {
+		return EncryptionNone, nil
+	}
+	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool { return k.KeySlot == 0 && k.KeyTPM != nil }) {
+		return EncryptionTPM, nil
+	}
+	if slices.ContainsFunc(keys, func(k block.EncryptionKey) bool { return k.KeySlot == 0 && k.KeyNodeID != nil }) {
+		return EncryptionNodeKey, nil
+	}
+	return "", errors.New("the STATE volume is sealed with a key that is neither a TPM nor a node key")
 }
