@@ -549,20 +549,27 @@ func (j *Joins) checkPCRKey(ctx context.Context, info setupapi.JoinInfo, sameRel
 	if err != nil {
 		return err
 	}
-	var reported []string
-	if a.Status.Cluster != nil {
-		for _, n := range a.Status.Cluster.Nodes {
-			if n.PCRKeyFingerprint != "" {
-				reported = append(reported, n.PCRKeyFingerprint)
-			}
-		}
-	}
+	reported := reportedPCRKeys(a)
 	others := slices.ContainsFunc(reported, func(k string) bool { return k != key })
 	if len(reported) > 0 && !others || sameRelease && len(reported) == 0 {
 		return nil
 	}
 	return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf(
 		"release %s would seal the volumes under PCR key %s, which not every node of the cluster reports", info.Release, key)}
+}
+
+// reportedPCRKeys returns the PCR signing keys the nodes of a's cluster report.
+func reportedPCRKeys(a *v1alpha1.Appliance) []string {
+	var keys []string
+	if a.Status.Cluster == nil {
+		return keys
+	}
+	for _, n := range a.Status.Cluster.Nodes {
+		if n.PCRKeyFingerprint != "" {
+			keys = append(keys, n.PCRKeyFingerprint)
+		}
+	}
+	return keys
 }
 
 // Resume resumes the addition a restart cut off at the steps its status records, taking the shared admission again.
