@@ -367,6 +367,10 @@ func stillCovered(a *v1alpha1.Appliance, hosts []string) []string {
 // kitReadTimeout bounds the reads of all the nodes' recovery passphrases for one kit.
 var kitReadTimeout = 15 * time.Second
 
+// kitWriteTimeout is the write timeout of a kit's issue, reissue and replace: the passphrase reads, the wait for the
+// break-glass kubeconfig's token, the talosconfig and the answer.
+const kitWriteTimeout = time.Minute + answerMargin
+
 // diskEntries reads the recovery passphrase of every node of the cluster from its running configuration, and returns
 // them with the host names of all the nodes; a node installed before its volumes were encrypted has none. A node whose
 // configuration cannot be read within kitReadTimeout refuses the kit, which would lack its passphrase. Neither the
