@@ -1,6 +1,7 @@
 package update_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -21,24 +22,35 @@ const enrolledFingerprint = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:
 // pinSecureBoot makes the stored system bundle name fingerprint as the key its Secure Boot media are signed with.
 func (e *systemEnv) pinSecureBoot(fingerprint string) {
 	e.t.Helper()
+	e.pinKeys(fingerprint, fingerprint)
+}
+
+// pinKeys makes the stored system bundle name signing as the key its kernel image is signed with, and pcr as the key
+// its PCRs are signed with.
+func (e *systemEnv) pinKeys(signing, pcr string) {
+	e.t.Helper()
 	file := filepath.Join(e.dir, release.BundleSystem, systemTo+"-"+testArch, "release.yaml")
 	data, err := os.ReadFile(file)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	data = append(data, []byte("secureBoot:\n  signingKeyFingerprint: "+fingerprint+"\n  pcrKeyFingerprint: "+fingerprint+"\n")...)
+	data = append(data, []byte("secureBoot:\n  signingKeyFingerprint: "+signing+"\n  pcrKeyFingerprint: "+pcr+"\n")...)
 	if err := os.WriteFile(file, data, 0o600); err != nil {
 		e.t.Fatal(err)
 	}
 }
 
-// reportSecureBoot records the Secure Boot state of the nodes named in states, by name, as the manager observed it,
-// with volumes sealed to the TPM under the PCR key the release names.
+// reportSecureBoot records the Secure Boot state of the nodes named in states, by name, as the manager observed it:
+// a node with Secure Boot disabled encrypts with a node key, any other seals its volumes to the TPM under the PCR key
+// the release names.
 func (e *systemEnv) reportSecureBoot(states map[string]string) {
 	e.t.Helper()
 	nodes := map[string]v1alpha1.NodeStatus{}
 	for name, state := range states {
 		nodes[name] = v1alpha1.NodeStatus{SecureBoot: state, Encryption: talos.EncryptionTPM, PCRKeyFingerprint: enrolledFingerprint}
+		if state == secureboot.Disabled {
+			nodes[name] = v1alpha1.NodeStatus{SecureBoot: state, Encryption: talos.EncryptionNodeKey}
+		}
 	}
 	e.reportNodes(nodes)
 }
@@ -259,24 +271,34 @@ func TestSingleNodeUpdateChecksTheStagedImage(t *testing.T) {
 func TestRollingRefusesANodeSealedToAnotherPCRKey(t *testing.T) {
 	const otherFingerprint = "11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00"
 	for name, tc := range map[string]struct {
-		node v1alpha1.NodeStatus
-		want string
+		node   v1alpha1.NodeStatus
+		pcrKey string
+		want   string
 	}{
-		"TPM, another key":       {v1alpha1.NodeStatus{Encryption: talos.EncryptionTPM, PCRKeyFingerprint: otherFingerprint}, update.PCRKeyMismatch},
-		"TPM, key not recorded":  {v1alpha1.NodeStatus{Encryption: talos.EncryptionTPM}, update.PCRKeyMismatch},
-		"encryption not read":    {v1alpha1.NodeStatus{PCRKeyFingerprint: otherFingerprint}, update.PCRKeyMismatch},
-		"node key, another key":  {v1alpha1.NodeStatus{Encryption: talos.EncryptionNodeKey, PCRKeyFingerprint: otherFingerprint}, ""},
-		"no encryption, no key":  {v1alpha1.NodeStatus{Encryption: talos.EncryptionNone}, ""},
-		"TPM, the release's key": {v1alpha1.NodeStatus{Encryption: talos.EncryptionTPM, PCRKeyFingerprint: enrolledFingerprint}, ""},
+		"Secure Boot disabled, TPM, another key": {v1alpha1.NodeStatus{SecureBoot: secureboot.Disabled, Encryption: talos.EncryptionTPM, PCRKeyFingerprint: otherFingerprint}, enrolledFingerprint, update.PCRKeyMismatch},
+		"Secure Boot disabled, TPM, no pin":      {v1alpha1.NodeStatus{SecureBoot: secureboot.Disabled, Encryption: talos.EncryptionTPM, PCRKeyFingerprint: enrolledFingerprint}, "none", update.PCRKeyMismatch},
+		"no key on either side":                  {v1alpha1.NodeStatus{Encryption: talos.EncryptionTPM}, `""`, update.PCRKeyMismatch},
+		"TPM, another key":                       {v1alpha1.NodeStatus{Encryption: talos.EncryptionTPM, PCRKeyFingerprint: otherFingerprint}, "", update.PCRKeyMismatch},
+		"TPM, key not recorded":                  {v1alpha1.NodeStatus{Encryption: talos.EncryptionTPM}, "", update.PCRKeyMismatch},
+		"encryption not read":                    {v1alpha1.NodeStatus{PCRKeyFingerprint: otherFingerprint}, "", update.PCRKeyMismatch},
+		"node key, another key":                  {v1alpha1.NodeStatus{Encryption: talos.EncryptionNodeKey, PCRKeyFingerprint: otherFingerprint}, "", ""},
+		"no encryption, no key":                  {v1alpha1.NodeStatus{Encryption: talos.EncryptionNone}, "", ""},
+		"TPM, the release's key":                 {v1alpha1.NodeStatus{Encryption: talos.EncryptionTPM, PCRKeyFingerprint: enrolledFingerprint}, "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
-			e.pinSecureBoot(enrolledFingerprint)
+			switch tc.pcrKey {
+			case "":
+				e.pinSecureBoot(enrolledFingerprint)
+			case "none":
+			default:
+				e.pinKeys(enrolledFingerprint, tc.pcrKey)
+			}
 			nodes := map[string]v1alpha1.NodeStatus{}
 			for _, n := range []string{nodeName, nodeB, nodeC, nodeWorker} {
 				nodes[n] = v1alpha1.NodeStatus{SecureBoot: secureboot.Enabled, Encryption: talos.EncryptionTPM, PCRKeyFingerprint: enrolledFingerprint}
 			}
-			tc.node.SecureBoot = secureboot.Enabled
+			tc.node.SecureBoot = cmp.Or(tc.node.SecureBoot, secureboot.Enabled)
 			nodes[nodeWorker] = tc.node
 			e.reportNodes(nodes)
 			u := e.update()

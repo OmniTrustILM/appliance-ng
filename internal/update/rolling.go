@@ -296,7 +296,8 @@ func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, nod
 	state := cmp.Or(status.SecureBoot, secureboot.Unknown)
 	switch {
 	case state == secureboot.Disabled:
-		return nil
+		// A node sealed to its TPM unlocks its volumes with Secure Boot disabled as well.
+		return checkPCRKey(status, pin)
 	case pin == nil:
 		return &Error{Reason: UnsignedImage, step: StepTalos, err: fmt.Errorf(
 			"the release names no signing key and the node does not report Secure Boot disabled (%s)", state)}
@@ -318,17 +319,23 @@ func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, nod
 }
 
 // checkPCRKey refuses the update of the node of status when its volumes may be sealed to its TPM, as they are unless
-// it reports a node key or no encryption, and the release does not sign its PCRs with the key the node's are signed
-// with: the node could not unlock its STATE volume, which has no passphrase, after the update. A node whose key is not
-// recorded is refused; the refusal is cheap to repeat once it is read.
+// it reports a node key or no encryption, and the release, pin, does not sign its PCRs with the key the node's are
+// signed with: the node could not unlock its STATE volume, which has no passphrase, after the update. A release that
+// names no PCR key, or a node whose key is not recorded, is refused; the refusal is cheap to repeat once it is read.
 func checkPCRKey(status v1alpha1.NodeStatus, pin *release.SecureBootPin) error {
-	if status.Encryption == talos.EncryptionNodeKey || status.Encryption == talos.EncryptionNone ||
-		status.PCRKeyFingerprint == pin.PCRKeyFingerprint {
+	if status.Encryption == talos.EncryptionNodeKey || status.Encryption == talos.EncryptionNone {
+		return nil
+	}
+	var want string
+	if pin != nil {
+		want = pin.PCRKeyFingerprint
+	}
+	if want != "" && status.PCRKeyFingerprint == want {
 		return nil
 	}
 	return &Error{Reason: PCRKeyMismatch, step: StepTalos, err: fmt.Errorf(
-		"the release signs its PCRs with key %s, the node's volumes may be sealed to key %q (encryption %q)",
-		pin.PCRKeyFingerprint, status.PCRKeyFingerprint, status.Encryption)}
+		"the release signs its PCRs with key %q, the node's volumes may be sealed to key %q (encryption %q)",
+		want, status.PCRKeyFingerprint, status.Encryption)}
 }
 
 // checkNodeInstaller is checkInstaller for the i-th node of a cluster, run when the node's update starts: a refusal
