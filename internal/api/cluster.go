@@ -411,7 +411,7 @@ func (s *Server) PostClusterNodesProbe(ctx context.Context, req PostClusterNodes
 // joinInfo is info as the API shows it.
 func joinInfo(info setupapi.JoinInfo) JoinInfo {
 	out := JoinInfo{
-		Release: info.Release, Arch: info.Arch, Installed: info.Installed, Cpus: info.Cpus, MemoryBytes: info.MemoryBytes, Link: info.Link,
+		Release: info.Release, Arch: info.Arch, Installed: info.Installed, EncryptsVolumes: info.EncryptsVolumes, Cpus: info.Cpus, MemoryBytes: info.MemoryBytes, Link: info.Link,
 		Network: DhcpSettings(info.Network), Disks: make([]JoinDisk, 0, len(info.Disks)),
 	}
 	for _, d := range info.Disks {
