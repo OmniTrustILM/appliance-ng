@@ -115,6 +115,9 @@ type JoinDeps struct {
 	Upstreams []string
 	// Release is the appliance release the cluster runs.
 	Release string
+	// PCRKey is the fingerprint of the key the cluster's release, and so its installer, signs its PCRs with; empty
+	// when the release names none.
+	PCRKey string
 	// Arch is the CPU architecture the cluster runs; the manager's own when unset.
 	Arch          string
 	Log           *slog.Logger
@@ -526,13 +529,21 @@ func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, instal
 	return nil
 }
 
-// checkPCRKey refuses a node running from the ISO that would seal its volumes to its TPM under a PCR key no node of
-// the cluster reports, which the cluster's installer may not sign its PCRs with. For a build of the cluster's own
-// release, sameRelease, only a node of the cluster that reports another key shows that; a cluster whose nodes report
-// none takes it.
+// checkPCRKey refuses a node running from the ISO that would seal its volumes to its TPM under a PCR key the
+// cluster's installer may not sign its PCRs with: another than the key the cluster's release names, or, for a release
+// that names none, than a node of the cluster reports. For a build of the cluster's own release, sameRelease, a cluster
+// whose nodes report no key takes it.
 func (j *Joins) checkPCRKey(ctx context.Context, info setupapi.JoinInfo, sameRelease bool) error {
 	if info.PcrKeyFingerprint == nil || *info.PcrKeyFingerprint == "" {
 		return nil
+	}
+	key := *info.PcrKeyFingerprint
+	if j.deps.PCRKey != "" {
+		if key == j.deps.PCRKey {
+			return nil
+		}
+		return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf(
+			"release %s would seal the volumes under PCR key %s, the cluster's release signs with %s", info.Release, key, j.deps.PCRKey)}
 	}
 	a, err := appliance(ctx, j.deps.Client)
 	if err != nil {
@@ -546,11 +557,12 @@ func (j *Joins) checkPCRKey(ctx context.Context, info setupapi.JoinInfo, sameRel
 			}
 		}
 	}
-	if slices.Contains(reported, *info.PcrKeyFingerprint) || sameRelease && len(reported) == 0 {
+	others := slices.ContainsFunc(reported, func(k string) bool { return k != key })
+	if len(reported) > 0 && !others || sameRelease && len(reported) == 0 {
 		return nil
 	}
 	return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf(
-		"release %s would seal the volumes under PCR key %s, which no node of the cluster reports", info.Release, *info.PcrKeyFingerprint)}
+		"release %s would seal the volumes under PCR key %s, which not every node of the cluster reports", info.Release, key)}
 }
 
 // Resume resumes the addition a restart cut off at the steps its status records, taking the shared admission again.

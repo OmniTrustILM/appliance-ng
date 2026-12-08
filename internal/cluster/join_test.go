@@ -810,19 +810,29 @@ func TestJoinFailures(t *testing.T) {
 	t.Run("ISO sealing under another PCR key", func(t *testing.T) {
 		for name, tc := range map[string]struct {
 			release, clusterKey, key, want string
+			// peerKey is the key a second node of the cluster reports; pin the key the cluster's release names.
+			peerKey, pin string
 		}{
-			"other release, another key":          {"0.1.0", "AA:AA", "BB:BB", ReasonReleaseMismatch},
-			"other release, the cluster's key":    {"0.1.0", "AA:AA", "AA:AA", ""},
-			"other release, no key in cluster":    {"0.1.0", "", "BB:BB", ReasonReleaseMismatch},
-			"same release, another key":           {clusterRelease, "AA:AA", "BB:BB", ReasonReleaseMismatch},
-			"same release, the cluster's key":     {clusterRelease, "AA:AA", "AA:AA", ""},
-			"same release, no key in the cluster": {clusterRelease, "", "BB:BB", ""},
+			"same release, peers of mixed keys":            {release: clusterRelease, clusterKey: "AA:AA", peerKey: "BB:BB", key: "BB:BB", want: ReasonReleaseMismatch},
+			"other release, peers of mixed keys":           {release: "0.1.0", clusterKey: "AA:AA", peerKey: "BB:BB", key: "AA:AA", want: ReasonReleaseMismatch},
+			"the release's key, a peer of another":         {release: clusterRelease, clusterKey: "BB:BB", pin: "AA:AA", key: "AA:AA"},
+			"another than the release's key, as the peers": {release: clusterRelease, clusterKey: "BB:BB", pin: "AA:AA", key: "BB:BB", want: ReasonReleaseMismatch},
+			"other release, another key":                   {release: "0.1.0", clusterKey: "AA:AA", key: "BB:BB", want: ReasonReleaseMismatch},
+			"other release, the cluster's key":             {release: "0.1.0", clusterKey: "AA:AA", key: "AA:AA", want: ""},
+			"other release, no key in cluster":             {release: "0.1.0", clusterKey: "", key: "BB:BB", want: ReasonReleaseMismatch},
+			"same release, another key":                    {release: clusterRelease, clusterKey: "AA:AA", key: "BB:BB", want: ReasonReleaseMismatch},
+			"same release, the cluster's key":              {release: clusterRelease, clusterKey: "AA:AA", key: "AA:AA", want: ""},
+			"same release, no key in the cluster":          {release: clusterRelease, clusterKey: "", key: "BB:BB", want: ""},
 		} {
 			t.Run(name, func(t *testing.T) {
 				a := joinedAppliance()
 				a.Status.Cluster.Nodes[0].PCRKeyFingerprint = tc.clusterKey
+				if tc.peerKey != "" {
+					a.Status.Cluster.Nodes = append(a.Status.Cluster.Nodes, v1alpha1.NodeStatus{HostName: "ilm3.example.com", PCRKeyFingerprint: tc.peerKey})
+				}
 				key, want := tc.key, tc.want
 				w := newJoinWorld(t, a)
+				w.jobs.deps.PCRKey = tc.pin
 				w.inZot = true
 				n := newJoinNode(t, tc.release, false, nil)
 				n.info.PCRKeyFingerprint = key
