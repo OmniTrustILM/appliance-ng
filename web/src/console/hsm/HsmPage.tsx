@@ -13,7 +13,7 @@ import { useLoaded } from '../shared/useLoaded';
 import { useRemoval } from '../shared/useRemoval';
 import { HsmForm, toUpdate } from './HsmForm';
 import { HsmTest } from './HsmTest';
-import { placementText, unavailableText, type HsmProfile } from './hsmText';
+import { placementText, stateBadge, unavailableText, type HsmProfile } from './hsmText';
 
 const saved = 'The change is saved. The connectors follow within a minute.';
 
@@ -84,9 +84,7 @@ export function HsmPage() {
                 <p className="m-0 font-medium">{profile.name}</p>
                 <p className="m-0 text-content-muted">{placementText(profile)}</p>
                 <p className="m-0 mt-1 flex flex-wrap gap-2">
-                  <Badge tone={profile.status ? (profile.status.available ? 'ok' : 'bad') : 'muted'}>
-                    {profile.status ? (profile.status.available ? 'Available' : 'Unavailable') : 'Not checked yet'}
-                  </Badge>
+                  <Badge tone={stateBadge(profile).tone}>{stateBadge(profile).label}</Badge>
                   <Badge tone={profile.pinSet ? 'ok' : 'muted'}>{profile.pinSet ? 'PIN set' : 'No PIN'}</Badge>
                 </p>
                 {profile.status && !profile.status.available && (

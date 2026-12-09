@@ -50,30 +50,38 @@ func Validate(spec *v1alpha1.ApplianceSpec) error {
 func validateProfile(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field, reason string) {
 	switch p.Kind {
 	case v1alpha1.HsmKindUSB:
-		if p.Vendor != v1alpha1.HsmVendorYubiHSM {
-			return "vendor", "a usb profile takes the vendor " + v1alpha1.HsmVendorYubiHSM
-		}
-		if p.NodeTag != "" {
-			return "nodeTag", "a usb profile names a node, not a tag"
-		}
-		if spec.NodeNamed(p.Node) == nil {
-			return "node", fmt.Sprintf("node %q is not in the cluster", p.Node)
-		}
+		field, reason = validateUSB(spec, p)
 	case v1alpha1.HsmKindNetwork:
-		if p.Vendor != v1alpha1.HsmVendorSoftHSM {
-			return "vendor", "a network profile takes the vendor " + v1alpha1.HsmVendorSoftHSM
-		}
-		if p.Node != "" {
-			return "node", "a network profile names a tag, not a node"
-		}
-		if p.NodeTag != "" && !tagExists(spec, p.NodeTag) {
-			return "nodeTag", fmt.Sprintf("no node carries the tag %q", p.NodeTag)
-		}
+		field, reason = validateNetwork(spec, p)
 	default:
 		return "kind", fmt.Sprintf("kind %q is not %s or %s", p.Kind, v1alpha1.HsmKindUSB, v1alpha1.HsmKindNetwork)
 	}
-	if p.SecretRef != "" && !secretName.MatchString(p.SecretRef) {
+	if reason == "" && p.SecretRef != "" && !secretName.MatchString(p.SecretRef) {
 		return "secretRef", "secretRef must be the name of a Secret"
+	}
+	return field, reason
+}
+
+func validateUSB(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field, reason string) {
+	switch {
+	case p.Vendor != v1alpha1.HsmVendorYubiHSM:
+		return "vendor", "a usb profile takes the vendor " + v1alpha1.HsmVendorYubiHSM
+	case p.NodeTag != "":
+		return "nodeTag", "a usb profile names a node, not a tag"
+	case spec.NodeNamed(p.Node) == nil:
+		return "node", fmt.Sprintf("node %q is not in the cluster", p.Node)
+	}
+	return "", ""
+}
+
+func validateNetwork(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field, reason string) {
+	switch {
+	case p.Vendor != v1alpha1.HsmVendorSoftHSM:
+		return "vendor", "a network profile takes the vendor " + v1alpha1.HsmVendorSoftHSM
+	case p.Node != "":
+		return "node", "a network profile names a tag, not a node"
+	case p.NodeTag != "" && !tagExists(spec, p.NodeTag):
+		return "nodeTag", fmt.Sprintf("no node carries the tag %q", p.NodeTag)
 	}
 	return "", ""
 }

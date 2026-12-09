@@ -52,7 +52,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const usb = kind === 'usb';
   const nodeNames = nodes.map((n) => n.hostName);
   const missingNode = node && !nodeNames.includes(node);
-  const tags = [...new Set([...nodes.flatMap((n) => n.tags), ...(nodeTag ? [nodeTag] : [])])].sort();
+  const tags = [...new Set([...nodes.flatMap((n) => n.tags), ...(nodeTag ? [nodeTag] : [])])].sort((a, b) => a.localeCompare(b));
   const keepsPin = Boolean(editing?.pinSet) && kind === editing?.kind;
   const needsPin = !keepsPin;
   // A SoftHSM test token keeps the PIN it was created with.

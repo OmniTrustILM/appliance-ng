@@ -159,62 +159,81 @@ func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmRes
 	if err != nil {
 		return nil, errors.Join(err, s.restoreHsmPINs(wctx, written))
 	}
-	var previous, saved []v1alpha1.HsmProfile
-	var ferr *fieldError
-	stale := false
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		a, err := s.appliance(wctx)
-		if err != nil {
-			return err
-		}
-		if stale = hsmVersion(a.Spec.Hsm) != req.Body.Version; stale {
-			return nil
-		}
-		next, invalid := hsmProfiles(a.Spec, req.Body.Items)
-		if ferr = invalid; ferr != nil {
-			return nil
-		}
-		previous, saved = a.Spec.Hsm, next
-		if slices.Equal(previous, next) {
-			return nil
-		}
-		a.Spec.Hsm = next
-		return s.deps.Client.Update(wctx, a, client.FieldOwner(FieldManager))
-	})
+	res, err := s.saveHsmProfiles(wctx, *req.Body)
 	switch {
 	case err != nil:
 		return nil, errors.Join(err, s.restoreHsmPINs(wctx, written))
-	case stale || ferr != nil:
+	case res.stale || res.invalid != nil:
 		if err := s.restoreHsmPINs(wctx, written); err != nil {
 			return nil, err
 		}
-		if stale {
+		if res.stale {
 			return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, nil
 		}
-		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
+		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(res.invalid.field, res.invalid.message)}, nil
 	}
 	// The profiles are saved: a PIN Secret that stays behind is swept by the next save.
-	if err := s.sweepHsmPINs(wctx, saved); err != nil {
+	if err := s.sweepHsmPINs(wctx, res.saved); err != nil {
 		s.deps.Log.Warn("unreferenced hsm PIN Secrets not deleted", "error", err)
 	}
-	for _, p := range previous {
-		if !slices.ContainsFunc(req.Body.Items, func(u HsmProfileUpdate) bool { return u.Name == p.Name }) {
-			changed = append(changed, p.Name)
-		}
-	}
-	for _, p := range req.Body.Items {
-		if i := slices.IndexFunc(previous, func(q v1alpha1.HsmProfile) bool { return q.Name == p.Name }); i < 0 || !sameHsmProfile(previous[i], p) {
-			changed = append(changed, p.Name)
-		}
-	}
-	slices.Sort(changed)
-	changed = slices.Compact(changed)
+	changed = changedHsmProfiles(changed, res.previous, req.Body.Items)
 	if len(changed) > 0 {
 		recordPaths(ctx, []string{pathHsmSpec})
 		recordDetails(ctx, map[string]string{"profiles": strings.Join(changed, ",")})
 	}
 	s.deps.Log.Info("hsm profiles saved", "profiles", len(req.Body.Items), "changed", changed)
 	return PutHsm202Response{}, nil
+}
+
+// hsmSave is the outcome of saveHsmProfiles: the profiles replaced and saved, or why none were.
+type hsmSave struct {
+	previous, saved []v1alpha1.HsmProfile
+	stale           bool
+	invalid         *fieldError
+}
+
+// saveHsmProfiles replaces the Appliance's HSM profiles with those of body, unless they changed since its version or
+// the Appliance they replace refuses them, retrying on conflicts.
+func (s *Server) saveHsmProfiles(ctx context.Context, body HsmUpdate) (hsmSave, error) {
+	var res hsmSave
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		res = hsmSave{}
+		a, err := s.appliance(ctx)
+		if err != nil {
+			return err
+		}
+		if res.stale = hsmVersion(a.Spec.Hsm) != body.Version; res.stale {
+			return nil
+		}
+		next, invalid := hsmProfiles(a.Spec, body.Items)
+		if res.invalid = invalid; invalid != nil {
+			return nil
+		}
+		res.previous, res.saved = a.Spec.Hsm, next
+		if slices.Equal(res.previous, next) {
+			return nil
+		}
+		a.Spec.Hsm = next
+		return s.deps.Client.Update(ctx, a, client.FieldOwner(FieldManager))
+	})
+	return res, err
+}
+
+// changedHsmProfiles adds to changed the names of the profiles items removes, adds or changes from previous, sorted
+// and without repeats.
+func changedHsmProfiles(changed []string, previous []v1alpha1.HsmProfile, items []HsmProfileUpdate) []string {
+	for _, p := range previous {
+		if !slices.ContainsFunc(items, func(u HsmProfileUpdate) bool { return u.Name == p.Name }) {
+			changed = append(changed, p.Name)
+		}
+	}
+	for _, p := range items {
+		if i := slices.IndexFunc(previous, func(q v1alpha1.HsmProfile) bool { return q.Name == p.Name }); i < 0 || !sameHsmProfile(previous[i], p) {
+			changed = append(changed, p.Name)
+		}
+	}
+	slices.Sort(changed)
+	return slices.Compact(changed)
 }
 
 // parseHsmProfiles refuses a profile whose name, kind, vendor or PIN is malformed, or a list that is too long.

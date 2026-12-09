@@ -35,10 +35,17 @@ export function testResultText(result: components['schemas']['HsmTestResult']) {
   return result.token ? `${failure} The token is ${result.token}.` : failure;
 }
 
+/** The badge of a profile's state: unchecked until the manager has observed it. */
+export function stateBadge(profile: HsmProfile) {
+  if (!profile.status) return { tone: 'muted', label: 'Not checked yet' } as const;
+  return profile.status.available ? { tone: 'ok', label: 'Available' } as const : { tone: 'bad', label: 'Unavailable' } as const;
+}
+
 /** Where a profile runs, in words. */
 export function placementText(profile: HsmProfile) {
   const kind = profile.kind === 'usb' ? 'USB' : 'Network';
   const vendor = profile.vendor === 'yubihsm' ? 'YubiHSM' : 'SoftHSM (test token)';
   if (profile.kind === 'usb') return `${kind}, ${vendor}, on node ${profile.node}`;
-  return `${kind}, ${vendor}, ${profile.nodeTag ? `on nodes tagged ${profile.nodeTag}` : 'on any node'}`;
+  const nodes = profile.nodeTag ? 'on nodes tagged ' + profile.nodeTag : 'on any node';
+  return `${kind}, ${vendor}, ${nodes}`;
 }
