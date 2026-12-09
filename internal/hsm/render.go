@@ -89,12 +89,13 @@ func Render(p v1alpha1.HsmProfile, images release.HsmImages, pinSecret string) (
 		return otilm.Connector{}, err
 	}
 
-	repository, tag := platform.SplitTag(images.Provider)
+	provider, digest, _ := strings.Cut(images.Provider, "@")
+	repository, tag := platform.SplitTag(provider)
 	return otilm.Connector{
 		TypeMeta:   metav1.TypeMeta{APIVersion: otilm.GroupVersion.String(), Kind: "Connector"},
 		ObjectMeta: metav1.ObjectMeta{Name: "hsm-" + p.Name, Namespace: Namespace},
 		Spec: otilm.ConnectorSpec{
-			Image:   otilm.ImageSpec{Repository: repository, Tag: tag},
+			Image:   otilm.ImageSpec{Repository: repository, Tag: tag, Digest: digest},
 			Service: otilm.ServiceSpec{Port: providerPort},
 			Env: []otilm.EnvVar{
 				{Name: "PORT", Value: strconv.Itoa(providerPort)},

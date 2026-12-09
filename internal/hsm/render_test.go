@@ -267,3 +267,16 @@ func TestYubiHSMProfileNeedsItsNode(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderPinsTheProviderDigest renders the digest of a pinned provider image as the Connector's image digest.
+func TestRenderPinsTheProviderDigest(t *testing.T) {
+	pinned := release.HsmImages{Provider: images.Provider + "@sha256:1", Sidecars: images.Sidecars}
+	c, err := hsm.Render(usb("yubi-1", "n1.example.com"), pinned, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := otilm.ImageSpec{Repository: "registry.example/ilm-private/pkcs11-cryptography-provider", Tag: "develop-1", Digest: "sha256:1"}
+	if !reflect.DeepEqual(c.Spec.Image, want) {
+		t.Errorf("image %+v, want %+v", c.Spec.Image, want)
+	}
+}

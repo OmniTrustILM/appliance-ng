@@ -160,22 +160,23 @@ func TestPinnedHsmImages(t *testing.T) {
 	m := &Manifest{
 		Images: []Image{
 			{Ref: "registry.example.com/provider:1", Digest: "sha256:1"},
-			{Ref: "registry.example.com/softhsm:1", Digest: "sha256:2"},
+			{Ref: "registry.example.com/softhsm:1@sha256:2", Digest: "sha256:2", ArchDigests: map[string]string{"amd64": "sha256:a", "arm64": "sha256:b"}},
 		},
-		Hsm: &HsmImages{Provider: "registry.example.com/provider:1", Sidecars: map[string]string{"softhsm": "registry.example.com/softhsm:1"}},
+		Hsm: &HsmImages{Provider: "registry.example.com/provider:1", Sidecars: map[string]string{"softhsm": "registry.example.com/softhsm:1@sha256:2"}},
 	}
-	got, err := m.PinnedHsmImages()
+	got, err := m.PinnedHsmImages("arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Provider != "registry.example.com/provider:1@sha256:1" || got.Sidecars["softhsm"] != "registry.example.com/softhsm:1@sha256:2" {
-		t.Errorf("pinned %+v, want the digests of the release", got)
+	// A bundle carries only the arm64 manifest of an image whose reference pins its index.
+	if got.Provider != "registry.example.com/provider:1@sha256:1" || got.Sidecars["softhsm"] != "registry.example.com/softhsm:1@sha256:b" {
+		t.Errorf("pinned %+v, want the digests of the release for arm64", got)
 	}
 	m.Hsm.Sidecars["yubihsm"] = "registry.example.com/yubihsm:1"
-	if _, err := m.PinnedHsmImages(); err == nil {
+	if _, err := m.PinnedHsmImages("arm64"); err == nil {
 		t.Error("an unlisted sidecar image pinned, want an error")
 	}
-	if got, err := (&Manifest{}).PinnedHsmImages(); got != nil || err != nil {
+	if got, err := (&Manifest{}).PinnedHsmImages("arm64"); got != nil || err != nil {
 		t.Errorf("no HSM images: %+v, %v; want nil", got, err)
 	}
 }

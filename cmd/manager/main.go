@@ -776,7 +776,7 @@ func setupNodeControllers(mgr crmanager.Manager, users auth.UserStore, talosAcce
 // setupHsmController sets up with mgr the controller of the HSM connectors of rel's images, which reads their token
 // status through port-forwards over cfg.
 func setupHsmController(mgr crmanager.Manager, cfg *rest.Config, rel *release.Manifest) error {
-	images, err := rel.PinnedHsmImages()
+	images, err := rel.PinnedHsmImages(goruntime.GOARCH)
 	if err != nil {
 		return fmt.Errorf("pin the HSM images: %w", err)
 	}

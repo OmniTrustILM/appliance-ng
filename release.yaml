@@ -95,16 +95,19 @@ images:
   # The HSM connector images the manager renders, in the system bundle with the manager and cached although under
   # ilm-private. Licences: the provider Apache-2.0; the sidecars carry Yubico's YubiHSM 2 software (Apache-2.0) and
   # SoftHSM (BSD-2-Clause) beside a PKCS#11 broker that has no licence file.
-  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-cryptography-provider:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba", digest: "sha256:313c2b810d645b0db86bc7c0c9eb9c73403bf5e46b730e5aff3d740e1e86136c", bundle: system }
-  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-yubihsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba", digest: "sha256:997e48cd69e48da55f6a4dd6ee164549154e21cead894af6c2d40bd006c4c742", bundle: system }
-  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-softhsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba", digest: "sha256:d161d5a1f9a8ba5ecf926e6574b06a3c3a2f6c4370caf7aa502ac04fabcdc92c", bundle: system }
+  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-cryptography-provider:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:313c2b810d645b0db86bc7c0c9eb9c73403bf5e46b730e5aff3d740e1e86136c", digest: "sha256:313c2b810d645b0db86bc7c0c9eb9c73403bf5e46b730e5aff3d740e1e86136c", bundle: system,
+      archDigests: { amd64: "sha256:6f7c2a0fc8bf028e6ecdea3a0db914cbe1a02084342af14cd5e83f02373ece17", arm64: "sha256:642ff35dfd2b25c746c999e2f23bca1c52edac9ab316b8f11ab8f4d0dc0dfa13" } }
+  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-yubihsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:997e48cd69e48da55f6a4dd6ee164549154e21cead894af6c2d40bd006c4c742", digest: "sha256:997e48cd69e48da55f6a4dd6ee164549154e21cead894af6c2d40bd006c4c742", bundle: system,
+      archDigests: { amd64: "sha256:922ca1ce3c26dae2103b0d07b7e9a9c502c0ae45ee0bbf62b3b445f8c2231551", arm64: "sha256:582ecca085f8f95dd83d87383b05bdf5ec52c15f3767c96192a5c29244b072b4" } }
+  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-softhsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:d161d5a1f9a8ba5ecf926e6574b06a3c3a2f6c4370caf7aa502ac04fabcdc92c", digest: "sha256:d161d5a1f9a8ba5ecf926e6574b06a3c3a2f6c4370caf7aa502ac04fabcdc92c", bundle: system,
+      archDigests: { amd64: "sha256:0207572df415471df34cff0dd1c4ba733d904bec9f908e928e2638cf56d01bd6", arm64: "sha256:6a38e742131df120b4eeb0ce1659a63ba0ee419b783a37988db44d4b4b74c77e" } }
   - { ref: "docker.io/library/busybox:latest", digest: "sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4", bundle: system }
 # Images of the HSM connectors the manager renders: the PKCS#11 provider and, by HSM vendor, its broker sidecar.
 hsm:
-  provider: hub.omnitrustregistry.com/ilm-private/pkcs11-cryptography-provider:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba
+  provider: hub.omnitrustregistry.com/ilm-private/pkcs11-cryptography-provider:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:313c2b810d645b0db86bc7c0c9eb9c73403bf5e46b730e5aff3d740e1e86136c
   sidecars:
-    yubihsm: hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-yubihsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba
-    softhsm: hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-softhsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba
+    yubihsm: hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-yubihsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:997e48cd69e48da55f6a4dd6ee164549154e21cead894af6c2d40bd006c4c742
+    softhsm: hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-softhsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:d161d5a1f9a8ba5ecf926e6574b06a3c3a2f6c4370caf7aa502ac04fabcdc92c
 # Connectors the console offers as ILM components, with the images of the ILM umbrella chart of
 # platform.ilmVersion. Each image is also listed above; private ones need registry credentials and
 # are left out of the image cache. database: jdbc or env selects how the connector reads the

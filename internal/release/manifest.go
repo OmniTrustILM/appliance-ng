@@ -160,18 +160,31 @@ type HsmImages struct {
 	Sidecars map[string]string `json:"sidecars"`
 }
 
-// PinnedHsmImages returns the HSM images of m pinned to the digests m lists for them, or nil when m has none.
-func (m *Manifest) PinnedHsmImages() (*HsmImages, error) {
+// PinnedHsmImages returns the HSM images of m pinned to the digests m lists for them, or nil when m has none. An
+// image with a manifest for arch is pinned to that manifest, which is all a bundle carries, instead of its index.
+func (m *Manifest) PinnedHsmImages(arch string) (*HsmImages, error) {
 	if m.Hsm == nil {
 		return nil, nil
 	}
-	provider, err := m.PinnedImage(m.Hsm.Provider)
+	archPins := m.ArchPins(arch)
+	pin := func(ref string) (string, error) {
+		pinned, err := m.PinnedImage(ref)
+		if err != nil {
+			return "", err
+		}
+		name, digest, _ := strings.Cut(pinned, "@")
+		if d, ok := archPins[digest]; ok {
+			return name + "@" + d, nil
+		}
+		return pinned, nil
+	}
+	provider, err := pin(m.Hsm.Provider)
 	if err != nil {
 		return nil, err
 	}
 	pinned := &HsmImages{Provider: provider, Sidecars: map[string]string{}}
 	for vendor, ref := range m.Hsm.Sidecars {
-		if pinned.Sidecars[vendor], err = m.PinnedImage(ref); err != nil {
+		if pinned.Sidecars[vendor], err = pin(ref); err != nil {
 			return nil, err
 		}
 	}
