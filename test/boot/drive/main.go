@@ -1135,10 +1135,12 @@ func newClient(base string, roots *x509.CertPool, serverName string) *client {
 type apiError struct {
 	method, path string
 	status       int
-	Code         string `json:"code"`
-	Field        string `json:"field"`
-	ServerTime   string `json:"serverTime"`
-	RetryAfter   int    `json:"retryAfter"`
+	// body is the answer as sent, which Error never prints: a check for a secret it should not hold reads it.
+	body       []byte
+	Code       string `json:"code"`
+	Field      string `json:"field"`
+	ServerTime string `json:"serverTime"`
+	RetryAfter int    `json:"retryAfter"`
 }
 
 func (e *apiError) Error() string {
@@ -1197,7 +1199,7 @@ func (c *client) do(req *http.Request, path string, out any) error {
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		e := &apiError{method: method, path: path, status: res.StatusCode}
+		e := &apiError{method: method, path: path, status: res.StatusCode, body: data}
 		_ = json.Unmarshal(data, e) // the fields stay empty for a body that is not an API error
 		return e
 	}

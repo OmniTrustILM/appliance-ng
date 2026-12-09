@@ -243,6 +243,9 @@ var errPINDisclosed = errors.New("the answer holds the PIN")
 func (c *client) answerWithoutPIN(ctx context.Context, method, path string, body any, pin string) ([]byte, error) {
 	var data []byte
 	if err := c.call(ctx, method, path, body, &data); err != nil {
+		if apiErr, ok := errors.AsType[*apiError](err); ok && holdsPIN(apiErr.body, pin) {
+			return nil, fmt.Errorf("%s %s: HTTP %d: %w", method, path, apiErr.status, errPINDisclosed)
+		}
 		return nil, err
 	}
 	if holdsPIN(data, pin) {

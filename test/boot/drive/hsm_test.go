@@ -308,3 +308,14 @@ func TestWaitUntilStopsAtADisclosedPIN(t *testing.T) {
 		t.Errorf("waitUntil after a disclosed PIN: %v after %d calls, want the disclosure after one", err, calls)
 	}
 }
+
+func TestAnswerWithoutPINChecksAnErrorAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"code":"invalid","message":"PIN `+testPIN+` refused"}`, http.StatusBadRequest)
+	}))
+	t.Cleanup(srv.Close)
+	_, err := newClient(srv.URL, nil, "").answerWithoutPIN(context.Background(), http.MethodPut, hsmPath, nil, testPIN)
+	if !errors.Is(err, errPINDisclosed) || strings.Contains(err.Error(), testPIN) {
+		t.Errorf("an error answer holding the PIN: %v, want errPINDisclosed without the PIN", err)
+	}
+}
