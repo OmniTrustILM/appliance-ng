@@ -694,6 +694,9 @@ func (e *systemEnv) handedBack(jobs *update.Jobs, reason string) {
 	if got := e.managerImage(); got != previousManager {
 		e.t.Errorf("manager image %s, want the previous one", got)
 	}
+	if e.old != nil {
+		e.waitStopped(e.old)
+	}
 	old := e.oldManager()
 	if err := old.Resume(e.t.Context()); err != nil {
 		e.t.Fatal(err)
