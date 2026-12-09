@@ -155,3 +155,27 @@ func TestMirrorPath(t *testing.T) {
 		}
 	}
 }
+
+func TestPinnedHsmImages(t *testing.T) {
+	m := &Manifest{
+		Images: []Image{
+			{Ref: "registry.example.com/provider:1", Digest: "sha256:1"},
+			{Ref: "registry.example.com/softhsm:1", Digest: "sha256:2"},
+		},
+		Hsm: &HsmImages{Provider: "registry.example.com/provider:1", Sidecars: map[string]string{"softhsm": "registry.example.com/softhsm:1"}},
+	}
+	got, err := m.PinnedHsmImages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Provider != "registry.example.com/provider:1@sha256:1" || got.Sidecars["softhsm"] != "registry.example.com/softhsm:1@sha256:2" {
+		t.Errorf("pinned %+v, want the digests of the release", got)
+	}
+	m.Hsm.Sidecars["yubihsm"] = "registry.example.com/yubihsm:1"
+	if _, err := m.PinnedHsmImages(); err == nil {
+		t.Error("an unlisted sidecar image pinned, want an error")
+	}
+	if got, err := (&Manifest{}).PinnedHsmImages(); got != nil || err != nil {
+		t.Errorf("no HSM images: %+v, %v; want nil", got, err)
+	}
+}

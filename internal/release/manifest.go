@@ -160,6 +160,24 @@ type HsmImages struct {
 	Sidecars map[string]string `json:"sidecars"`
 }
 
+// PinnedHsmImages returns the HSM images of m pinned to the digests m lists for them, or nil when m has none.
+func (m *Manifest) PinnedHsmImages() (*HsmImages, error) {
+	if m.Hsm == nil {
+		return nil, nil
+	}
+	provider, err := m.PinnedImage(m.Hsm.Provider)
+	if err != nil {
+		return nil, err
+	}
+	pinned := &HsmImages{Provider: provider, Sidecars: map[string]string{}}
+	for vendor, ref := range m.Hsm.Sidecars {
+		if pinned.Sidecars[vendor], err = m.PinnedImage(ref); err != nil {
+			return nil, err
+		}
+	}
+	return pinned, nil
+}
+
 // refs returns the provider and the sidecar images, the sidecars in vendor order.
 func (h *HsmImages) refs() []string {
 	if h == nil {
