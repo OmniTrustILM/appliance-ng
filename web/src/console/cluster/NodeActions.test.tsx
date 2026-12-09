@@ -506,6 +506,26 @@ describe('node tags', () => {
     expect(sent[TAGS('ilm2.example.com')]).toEqual([{ tags: [] }, { tags: [], confirmHsmKeyLoss: true }]);
   });
 
+  it('drops the key-loss acknowledgement once the tags change', async () => {
+    const { sent } = stubApi({
+      [CLUSTER]: [200, cluster([voting(1), voting(2, { tags: ['hsm', 'edge'] }), voting(3)])],
+      [TAGS('ilm2.example.com')]: [400, { code: 'invalid', field: 'confirmHsmKeyLoss', message: 'Confirm the key loss: soft-1.' }],
+    });
+    renderPage();
+    await userEvent.click((await rowOf('ilm2.example.com')).getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
+    const dialog = screen.getByRole('dialog', { name: 'Tags of ilm2.example.com' });
+    const field = within(dialog).getByLabelText('Tags');
+    await userEvent.clear(field);
+    await userEvent.type(field, 'edge');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await userEvent.click(await within(dialog).findByLabelText(/delete the test tokens' keys/i));
+    await userEvent.clear(field);
+    expect(within(dialog).queryByText(/soft-1/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/delete the test tokens' keys/i)).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(sent[TAGS('ilm2.example.com')]).toEqual([{ tags: ['edge'] }, { tags: [] }]);
+  });
+
   it('cannot be cancelled while its save is pending, so that its answer cannot close another dialog', async () => {
     let answer: (reply: readonly [number]) => void = () => undefined;
     stubApi({

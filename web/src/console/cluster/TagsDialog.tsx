@@ -35,6 +35,13 @@ export function TagsDialog({ node, onSaved, onClose }: Props) {
     onClose();
   }
 
+  // A warning and its acknowledgement hold only for the tags they were given for.
+  function editTags(value: string) {
+    setTags(value);
+    setKeyLoss(undefined);
+    setConfirmed(false);
+  }
+
   function cancel() {
     if (!busy) onClose();
   }
@@ -43,7 +50,7 @@ export function TagsDialog({ node, onSaved, onClose }: Props) {
     <Dialog title={`Tags of ${node.hostName}`} onCancel={cancel}>
       <form onSubmit={(event) => void save(event)} noValidate>
         {error && <Alert tone="error">{error}</Alert>}
-        <Field label="Tags" name="tags" value={tags} autoComplete="off" spellCheck={false} onChange={(e) => setTags(e.target.value)}
+        <Field label="Tags" name="tags" value={tags} autoComplete="off" spellCheck={false} disabled={busy} onChange={(e) => editTags(e.target.value)}
           hint="Short names that place connectors on the node, separated by commas. Connectors that need a tag the node loses move to another node with it." />
         {keyLoss && (
           <>
