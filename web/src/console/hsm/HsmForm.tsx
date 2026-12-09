@@ -17,10 +17,10 @@ export function toUpdate({ name, kind, vendor, node, nodeTag }: HsmProfile): com
   return { name, kind, vendor, ...(node && { node }), ...(nodeTag && { nodeTag }) };
 }
 
-/** The server names a refused field as `items[<index>].<field>`. */
+/** The server names a refused field as `items[<index>].<field>`; the index is that of the profile in the list sent. */
 function refusedField(field?: string) {
-  const name = field?.replace(/^items\[\d+\]\./, '');
-  return name && fields.has(name) ? (name as FieldName) : undefined;
+  const match = /^items\[(\d+)\]\.(\w+)$/.exec(field ?? '');
+  return match && fields.has(match[2]) ? { index: Number(match[1]), name: match[2] as FieldName } : undefined;
 }
 
 const yubiHelp = 'The PIN of a YubiHSM is the four-hex-digit authentication key ID followed by its password, such as 0001password.';
@@ -36,7 +36,9 @@ type HsmFormProps = Readonly<{
 }>;
 
 /** Adds an HSM profile or, when `editing`, changes one; the PIN is never shown, and an empty one keeps the stored PIN. */
-export function HsmForm({ profiles, version, editing, nodes, onSaved, onCancel }: HsmFormProps) {
+export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes, onSaved, onCancel }: HsmFormProps) {
+  // The list the form was opened on: a save over a list changed since is refused, not merged.
+  const [{ profiles, version }] = useState({ profiles: shown, version: shownVersion });
   const ids = { kind: useId(), node: useId(), tag: useId() };
   const [name, setName] = useState(editing?.name ?? '');
   const [kind, setKind] = useState<Kind>(editing?.kind ?? 'usb');
@@ -74,7 +76,7 @@ export function HsmForm({ profiles, version, editing, nodes, onSaved, onCancel }
       ...(usb && node && { node }),
       ...(!usb && nodeTag && { nodeTag }),
     } as HsmProfile;
-    const changed = { ...toUpdate(profile), ...(pin && { pin }) };
+    const changed = { ...toUpdate(profile), ...(pin && !fixedPin && { pin }) };
     const items = editing
       ? profiles.map((p) => (p.name === editing.name ? changed : toUpdate(p)))
       : [...profiles.map(toUpdate), changed];
@@ -85,7 +87,9 @@ export function HsmForm({ profiles, version, editing, nodes, onSaved, onCancel }
     const failure = result.error;
     const message = failure?.message ?? 'The appliance could not process the request.';
     const field = refusedField(failure?.field);
-    if (field) return setFieldErrors({ [field]: message });
+    const own = editing ? profiles.findIndex((p) => p.name === editing.name) : profiles.length;
+    // An error of another profile in the list goes above the form: its message names that profile.
+    if (field?.index === own) return setFieldErrors({ [field.name]: message });
     setError(message);
   }
 

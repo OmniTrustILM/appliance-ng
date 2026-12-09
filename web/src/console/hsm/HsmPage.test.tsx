@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stubApi } from '../../setup/test-utils';
-import { HsmPage } from './HsmPage';
+import { HsmPage, refreshMs } from './HsmPage';
 
 const HSM = '/appliance/api/v1/hsm';
 const nodes = [
@@ -143,6 +143,18 @@ describe('HsmPage', () => {
     expect(screen.getByRole('button', { name: 'Save the profile' })).toBeEnabled();
   });
 
+  it('sends no PIN typed while an edited SoftHSM profile was switched to USB and back', async () => {
+    const { sent } = stubApi({ [`GET ${HSM}`]: list([soft]), 'GET /appliance/api/v1/cluster': [200, cluster], [`PUT ${HSM}`]: [202] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit soft-1' }));
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'usb');
+    await userEvent.type(screen.getByLabelText('PIN'), '0001pw');
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+    await userEvent.click(screen.getByRole('button', { name: 'Save the profile' }));
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'soft-1', kind: 'network', vendor: 'softhsm', nodeTag: 'hsm' }], version: 'v1' }]);
+  });
+
   it('asks to reload when the profiles were changed meanwhile', async () => {
     stubApi({
       [`GET ${HSM}`]: list([soft]),
@@ -186,6 +198,50 @@ describe('HsmPage', () => {
     const message = await screen.findByText('HSM profile yubi-2: node is not in the cluster.');
     expect(message).toHaveAttribute('role', 'alert');
     expect(screen.getByLabelText('Node')).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('shows the refusal of another profile in the list above the form', async () => {
+    stubApi({
+      [`GET ${HSM}`]: list([yubi]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: [400, { code: 'invalid', message: 'HSM profile yubi-1: node is not in the cluster.', field: 'items[0].node' }],
+    });
+    render(<HsmPage />);
+    await screen.findByText('yubi-1');
+    await userEvent.type(screen.getByLabelText('Name'), 'soft-2');
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+    await userEvent.type(screen.getByLabelText('PIN'), '1234');
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('HSM profile yubi-1: node is not in the cluster.');
+  });
+
+  it('reads the profiles again while it is open, and an open form keeps the list it was opened on', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let items: object[] = [soft];
+      let version = 'v1';
+      const { sent } = stubApi({
+        [`GET ${HSM}`]: () => [200, { items, version }],
+        'GET /appliance/api/v1/cluster': [200, cluster],
+        [`PUT ${HSM}`]: [202],
+      });
+      render(<HsmPage />);
+      await screen.findByText('Not checked yet');
+      items = [{ ...soft, status: { available: true, token: 'UP' } }];
+      version = 'v2';
+      await vi.advanceTimersByTimeAsync(refreshMs);
+      expect(await screen.findByText('Available')).toBeInTheDocument();
+      await userEvent.type(screen.getByLabelText('Name'), 'soft-2');
+      await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+      await userEvent.type(screen.getByLabelText('PIN'), '1234');
+      version = 'v3';
+      await vi.advanceTimersByTimeAsync(refreshMs);
+      await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+      await vi.waitFor(() => expect(sent[`PUT ${HSM}`]).toHaveLength(1));
+      expect((sent[`PUT ${HSM}`] as { version: string }[])[0].version).toBe('v1');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows other refusals and an unreachable appliance above the form', async () => {
@@ -260,6 +316,16 @@ describe('HsmPage', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
     expect(screen.getByLabelText('Node')).toHaveValue('gone.example.com');
     expect(within(screen.getByLabelText('Node')).getByRole('option', { name: 'gone.example.com (not in the cluster)' })).toBeInTheDocument();
+  });
+
+  it('warns that removing a SoftHSM test token loses its keys', async () => {
+    stubApi({ [`GET ${HSM}`]: list([yubi, soft]), 'GET /appliance/api/v1/cluster': [200, cluster] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove soft-1' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent(/every key on it is lost/);
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove yubi-1' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent(/Keys on the YubiHSM stay on it/);
   });
 
   it('removes a profile after the confirmation', async () => {

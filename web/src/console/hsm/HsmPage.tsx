@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { Alert } from '../../components/Alert';
 import { Badge } from '../../components/Badge';
@@ -18,6 +18,9 @@ import { placementText, unavailableText, type HsmProfile } from './hsmText';
 const saved = 'The change is saved. The connectors follow within a minute.';
 
 const loadProfiles = () => api.GET('/hsm');
+
+/** How often the page reads the profiles' state again: the manager checks each profile every 30 s. */
+export const refreshMs = 15_000;
 const loadCluster = () => api.GET('/cluster');
 
 /** Lists the HSM profiles with their state, adds, changes, tests and removes them; a PIN is never shown. */
@@ -36,8 +39,14 @@ export function HsmPage() {
   );
   const removal = useRemoval(removeProfile, removed);
 
+  useEffect(() => {
+    const timer = setInterval(reload, refreshMs);
+    return () => clearInterval(timer);
+  }, [reload]);
+
   function changed() {
     setNotice(true);
+    setSaves((count) => count + 1);
     reload();
   }
 
@@ -48,7 +57,6 @@ export function HsmPage() {
 
   function formSaved() {
     setEditing(undefined);
-    setSaves((count) => count + 1);
     changed();
   }
 
@@ -109,7 +117,7 @@ export function HsmPage() {
             </p>
             {cluster.error && <Alert tone="error">{cluster.error}</Alert>}
             <HsmForm
-              key={editing?.name ?? `new-${saves}`}
+              key={`${editing?.name ?? 'new'}-${saves}`}
               profiles={data.items}
               version={data.version}
               editing={editing}
@@ -123,7 +131,10 @@ export function HsmPage() {
 
       {removal.asking && (
         <ConfirmDialog title="Remove this HSM profile?" confirmLabel="Remove" onConfirm={removal.confirm} onCancel={removal.cancel}>
-          The profile {removal.asking.name}, its connector and its stored PIN are deleted. Keys on the token stay on it, but ILM can no longer use them.
+          The profile {removal.asking.name}, its connector and its stored PIN are deleted.{' '}
+          {removal.asking.vendor === 'softhsm'
+            ? 'The SoftHSM test token is deleted with its connector, and every key on it is lost.'
+            : 'Keys on the YubiHSM stay on it, but ILM can no longer use them.'}
         </ConfirmDialog>
       )}
     </PageWidth>

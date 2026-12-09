@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
@@ -52,7 +54,7 @@ type hsmTestResult struct {
 
 // hsmCommand runs the hsm command; see main.
 func hsmCommand(ctx context.Context, o options) error {
-	pin, err := readSecret(o.pinFile)
+	pin, err := readPIN(o.pinFile)
 	if err != nil {
 		return fmt.Errorf("read the PIN: %w", err)
 	}
@@ -243,4 +245,10 @@ func (c *client) answerWithoutPIN(ctx context.Context, method, path string, body
 		return nil, fmt.Errorf("the answer of %s %s holds the PIN", method, path)
 	}
 	return data, nil
+}
+
+// readPIN reads the PIN at path without its line ending: unlike other secrets a YubiHSM password may end in a space.
+func readPIN(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	return strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), err
 }

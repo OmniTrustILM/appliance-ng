@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -72,9 +74,9 @@ type Tester struct {
 	Forward func(ctx context.Context, namespace, pod string, port int) (string, func(), error)
 }
 
-// Pod returns the pod of p's connector, once its Deployment has rolled out its current revision and, for a USB
-// profile, the pod runs on the node p names. It fails with ErrNotRunning while there is no pod and with ErrRollingOut
-// while the pod is not yet the one of p.
+// Pod returns the pod of p's connector, once its Deployment has rolled out its current revision, the pod runs the
+// broker of p's vendor with p's placement and, for a USB profile, runs on the node p names. It fails with
+// ErrNotRunning while there is no pod and with ErrRollingOut while the pod is not yet the one of p.
 func (t Tester) Pod(ctx context.Context, p v1alpha1.HsmProfile) (*corev1.Pod, error) {
 	deploy, err := deployment(ctx, t.Reader, "hsm-"+p.Name)
 	if err != nil {
@@ -92,10 +94,31 @@ func (t Tester) Pod(ctx context.Context, p v1alpha1.HsmProfile) (*corev1.Pod, er
 		return nil, err
 	case pod == nil:
 		return nil, ErrNotRunning
-	case p.Kind == v1alpha1.HsmKindUSB && pod.Spec.NodeName != nodeName(p.Node):
+	case !runsProfile(pod, p), p.Kind == v1alpha1.HsmKindUSB && pod.Spec.NodeName != nodeName(p.Node):
 		return nil, ErrRollingOut
 	}
 	return pod, nil
+}
+
+// runsProfile tells whether pod has the broker of p's vendor and p's placement: a change of either keeps the
+// Deployment's generation rolled out while its old pod still terminates. Other node selector entries come from the
+// platform's settings.
+func runsProfile(pod *corev1.Pod, p v1alpha1.HsmProfile) bool {
+	if !slices.ContainsFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == "broker-"+p.Vendor }) {
+		return false
+	}
+	want := nodeSelector(p)
+	for key, value := range pod.Spec.NodeSelector {
+		if (key == corev1.LabelHostname || strings.HasPrefix(key, v1alpha1.TagLabelPrefix)) && want[key] != value {
+			return false
+		}
+	}
+	for key, value := range want {
+		if pod.Spec.NodeSelector[key] != value {
+			return false
+		}
+	}
+	return true
 }
 
 // Token returns the provider's status of profile's token in pod.
@@ -242,9 +265,15 @@ func (p *provider) generateAndSign(ctx context.Context, s scope) (err error) {
 		return &SelfTestError{Step: StepGenerate, Err: err}
 	}
 	defer func() {
-		if destroyErr := p.destroy(ctx, s, created.PublicKeyData.KeyMeta, created.PrivateKeyData.KeyMeta); destroyErr != nil && err == nil {
-			err = &SelfTestError{Step: StepDestroy, Err: destroyErr}
+		destroyErr := p.destroy(ctx, s, created.PublicKeyData.KeyMeta, created.PrivateKeyData.KeyMeta)
+		if destroyErr == nil {
+			return
 		}
+		// A key left on the token outweighs the failed sign, which stays in the error.
+		if err != nil {
+			destroyErr = fmt.Errorf("%w; before it: %w", destroyErr, err)
+		}
+		err = &SelfTestError{Step: StepDestroy, Err: destroyErr}
 	}()
 	if err := p.sign(ctx, s.key(created.PrivateKeyData.KeyMeta)); err != nil {
 		return &SelfTestError{Step: StepSign, Err: err}

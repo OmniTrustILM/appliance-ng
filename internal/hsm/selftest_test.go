@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 )
 
@@ -26,13 +27,15 @@ const testPIN = "0001password-of-the-test"
 
 // fakeProvider serves the parts of the provider's v2 API that the self test calls, for one profile and its tokens.
 type fakeProvider struct {
-	mu        sync.Mutex
-	routes    []string
-	failSign  bool
-	created   []string
-	destroyed []string
-	pins      []string
-	labels    []string
+	mu       sync.Mutex
+	routes   []string
+	failSign bool
+	// failDestroy refuses to destroy a key.
+	failDestroy bool
+	created     []string
+	destroyed   []string
+	pins        []string
+	labels      []string
 }
 
 func definition(uuid, name, contentType string, values ...any) map[string]any {
@@ -117,15 +120,33 @@ func (f *fakeProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(map[string]any{"signatures": []map[string]string{{"identifier": "d1", "data": "c2ln"}}})
 	case "/v2/cryptographyProvider/keys/destroy":
+		if f.failDestroy {
+			http.Error(w, `{"detail":"CKR_DEVICE_ERROR"}`, http.StatusBadGateway)
+			return
+		}
 		f.destroyed = append(f.destroyed, req.KeyMeta[0]["id"].(string))
 	default:
 		http.NotFound(w, r)
 	}
 }
 
-// newTester returns a tester whose profile yubi-1 has a rolled-out Deployment and, when running, a pod on node n1 that
-// forwards to provider; deploy changes the Deployment before the tester reads it.
+// newTester returns a tester whose profile yubi-1 has a rolled-out Deployment and, when running, a pod of the USB
+// profile on node n1 that forwards to provider; deploy changes the Deployment before the tester reads it.
 func newTester(t *testing.T, provider http.Handler, running bool, deploy ...func(*appsv1.Deployment)) hsm.Tester {
+	return newTesterOf(t, provider, running, yubiPod(), deploy...)
+}
+
+// yubiPod is the spec of the USB profile yubi-1's pod on n1, with a node selector entry of the platform's settings.
+func yubiPod() corev1.PodSpec {
+	return corev1.PodSpec{
+		NodeName:     "n1",
+		NodeSelector: map[string]string{corev1.LabelHostname: "n1", "kubernetes.io/os": "linux"},
+		Containers:   []corev1.Container{{Name: "connector"}, {Name: "broker-yubihsm"}},
+	}
+}
+
+// newTesterOf is newTester with a pod of spec.
+func newTesterOf(t *testing.T, provider http.Handler, running bool, spec corev1.PodSpec, deploy ...func(*appsv1.Deployment)) hsm.Tester {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -143,7 +164,7 @@ func newTester(t *testing.T, provider http.Handler, running bool, deploy ...func
 	if running {
 		objects = append(objects, &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "hsm-yubi-1-abc", Namespace: hsm.Namespace, Labels: podLabels},
-			Spec:       corev1.PodSpec{NodeName: "n1"},
+			Spec:       spec,
 		})
 	}
 	server := httptest.NewServer(provider)
@@ -199,8 +220,32 @@ func TestTesterRefusesAPodOfAnotherRevision(t *testing.T) {
 	if _, err := tester.Pod(context.Background(), usb("yubi-1", "n2.example.com")); !errors.Is(err, hsm.ErrRollingOut) {
 		t.Errorf("usb profile moved to n2: %v, want ErrRollingOut", err)
 	}
+	if _, err := tester.Pod(context.Background(), network("yubi-1", "")); !errors.Is(err, hsm.ErrRollingOut) {
+		t.Errorf("profile changed to softhsm while the yubihsm pod runs: %v, want ErrRollingOut", err)
+	}
+}
+
+// TestTesterFollowsTheNetworkProfilesPlacement takes a network profile's pod wherever it runs, but only once it has the
+// profile's node tag.
+func TestTesterFollowsTheNetworkProfilesPlacement(t *testing.T) {
+	soft := corev1.PodSpec{NodeName: "n2", Containers: []corev1.Container{{Name: "connector"}, {Name: "broker-softhsm"}}}
+	tester := newTesterOf(t, &fakeProvider{}, true, soft)
 	if pod, err := tester.Pod(context.Background(), network("yubi-1", "")); err != nil || pod.Name != "hsm-yubi-1-abc" {
 		t.Errorf("network profile: %v, %v; want the pod wherever it runs", pod, err)
+	}
+	if _, err := tester.Pod(context.Background(), network("yubi-1", "hsm")); !errors.Is(err, hsm.ErrRollingOut) {
+		t.Errorf("tag added while the untagged pod runs: %v, want ErrRollingOut", err)
+	}
+	soft.NodeSelector = map[string]string{v1alpha1.TagLabel("old"): "true"}
+	tester = newTesterOf(t, &fakeProvider{}, true, soft)
+	for _, p := range []v1alpha1.HsmProfile{network("yubi-1", ""), network("yubi-1", "hsm")} {
+		if _, err := tester.Pod(context.Background(), p); !errors.Is(err, hsm.ErrRollingOut) {
+			t.Errorf("tag %q while the pod has tag old: %v, want ErrRollingOut", p.NodeTag, err)
+		}
+	}
+	tester = newTesterOf(t, &fakeProvider{}, true, soft)
+	if _, err := tester.Pod(context.Background(), network("yubi-1", "old")); err != nil {
+		t.Errorf("tag old: %v, want the pod", err)
 	}
 }
 
@@ -239,6 +284,13 @@ func TestSelfTestReportsTheStepThatFailed(t *testing.T) {
 	slices.Sort(failing.destroyed)
 	if !slices.Equal(failing.destroyed, []string{"private", "public"}) {
 		t.Errorf("destroyed %v after a failed sign, want both halves", failing.destroyed)
+	}
+
+	stuck := &fakeProvider{routes: []string{"route-1"}, failSign: true, failDestroy: true}
+	tester = newTester(t, stuck, true)
+	err = tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
+	if !errors.As(err, &failed) || failed.Step != hsm.StepDestroy || !strings.Contains(err.Error(), "before it") {
+		t.Errorf("self test with a failing sign and destroy: %v, want the destroy step with the sign's failure", err)
 	}
 
 	for _, routes := range [][]string{nil, {"route-1", "route-2"}} {
