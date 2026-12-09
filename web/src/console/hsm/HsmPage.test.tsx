@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stubApi } from '../../setup/test-utils';
+import { requestTimeoutMs } from '../../api/client';
 import { HsmPage, refreshMs } from './HsmPage';
 
 const HSM = '/appliance/api/v1/hsm';
@@ -398,6 +399,25 @@ describe('HsmPage', () => {
       const hsmReads = fetchMock.mock.calls.filter(([r]) => new URL(r.url).pathname === HSM);
       expect(hsmReads).toHaveLength(1);
       answer(new Response(JSON.stringify({ items: [yubi], version: 'v1' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      expect(await screen.findByText('yubi-1')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up a read that never answers so that a later refresh loads the list', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const json = (body: object) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      let reads = 0;
+      vi.stubGlobal('fetch', vi.fn((request: Request) => {
+        if (new URL(request.url).pathname !== HSM) return Promise.resolve(json(cluster));
+        reads += 1;
+        if (reads > 1) return Promise.resolve(json({ items: [yubi], version: 'v1' }));
+        return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason)));
+      }));
+      render(<HsmPage />);
+      await vi.advanceTimersByTimeAsync(requestTimeoutMs + refreshMs);
       expect(await screen.findByText('yubi-1')).toBeInTheDocument();
     } finally {
       vi.useRealTimers();

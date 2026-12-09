@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../../api/client';
+import { api, timeoutSignal } from '../../api/client';
 import { Alert } from '../../components/Alert';
 import { Badge } from '../../components/Badge';
 import { Button } from '../../components/Button';
@@ -37,7 +37,9 @@ export function HsmPage() {
   const loadProfiles = useCallback(async () => {
     pending.current = true;
     try {
-      return await api.GET('/hsm', background.current ? { params: { header: { 'X-Background-Refresh': '1' } } } : {});
+      // Bounded, so a read that never answers cannot hold off every later refresh.
+      const signal = timeoutSignal();
+      return await api.GET('/hsm', background.current ? { params: { header: { 'X-Background-Refresh': '1' } }, signal } : { signal });
     } finally {
       pending.current = false;
     }
