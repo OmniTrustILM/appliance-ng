@@ -385,6 +385,25 @@ describe('HsmPage', () => {
     }
   });
 
+  it('loads a list slower than the refresh without starting another read', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answer: (value: Response) => void = () => undefined;
+      const fetchMock = vi.fn((request: Request) => (new URL(request.url).pathname === HSM
+        ? new Promise<Response>((resolve) => { answer = resolve; })
+        : Promise.resolve(new Response(JSON.stringify(cluster), { status: 200, headers: { 'Content-Type': 'application/json' } }))));
+      vi.stubGlobal('fetch', fetchMock);
+      render(<HsmPage />);
+      await vi.advanceTimersByTimeAsync(2 * refreshMs);
+      const hsmReads = fetchMock.mock.calls.filter(([r]) => new URL(r.url).pathname === HSM);
+      expect(hsmReads).toHaveLength(1);
+      answer(new Response(JSON.stringify({ items: [yubi], version: 'v1' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      expect(await screen.findByText('yubi-1')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens the add form on the list read after a save', async () => {
     let items: object[] = [];
     let version = 'v1';

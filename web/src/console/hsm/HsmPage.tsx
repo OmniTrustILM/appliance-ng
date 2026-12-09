@@ -32,11 +32,16 @@ const removeProfile = ({ profile, list }: Removal) => api.PUT('/hsm', {
 /** Lists the HSM profiles with their state, adds, changes, tests and removes them; a PIN is never shown. */
 export function HsmPage() {
   const background = useRef(false);
+  const pending = useRef(false);
   // Marked as a background refresh, a read the page makes on its own does not keep the session from going idle.
-  const loadProfiles = useCallback(
-    () => api.GET('/hsm', background.current ? { params: { header: { 'X-Background-Refresh': '1' } } } : {}),
-    [],
-  );
+  const loadProfiles = useCallback(async () => {
+    pending.current = true;
+    try {
+      return await api.GET('/hsm', background.current ? { params: { header: { 'X-Background-Refresh': '1' } } } : {});
+    } finally {
+      pending.current = false;
+    }
+  }, []);
   const { data, error, reload: load } = useLoaded(loadProfiles);
   const items: HsmProfile[] | undefined = data?.items;
   const cluster = useLoaded(loadCluster);
@@ -54,6 +59,8 @@ export function HsmPage() {
 
   useEffect(() => {
     const timer = setInterval(() => {
+      // A new read would discard a slow one still pending, and the list would then never load.
+      if (pending.current) return;
       background.current = true;
       load();
     }, refreshMs);
