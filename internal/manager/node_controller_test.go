@@ -29,6 +29,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	hsmpkg "github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
@@ -910,12 +911,12 @@ func TestTagLabelsLeaveNodesWithoutEntry(t *testing.T) {
 	}
 }
 
-// createPlatformPod creates the pod name in the platform namespace on the Kubernetes node node, placed with selector.
-func createPlatformPod(t *testing.T, name, node string, selector map[string]string) {
+// createPlacedPod creates the pod name in namespace on the Kubernetes node node, placed with selector.
+func createPlacedPod(t *testing.T, namespace, name, node string, selector map[string]string) {
 	t.Helper()
 	ctx := context.Background()
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: name},
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: corev1.PodSpec{
 			NodeName: node, NodeSelector: selector,
 			Containers: []corev1.Container{{Name: "connector", Image: "registry.example.com/connector:1"}},
@@ -927,11 +928,11 @@ func createPlatformPod(t *testing.T, name, node string, selector map[string]stri
 	t.Cleanup(func() { _ = testClient.Delete(ctx, pod, client.GracePeriodSeconds(0)) })
 }
 
-// podEvicted reports whether the platform pod name is gone or being deleted.
-func podEvicted(t *testing.T, name string) bool {
+// podEvicted reports whether the pod name in namespace is gone or being deleted.
+func podEvicted(t *testing.T, namespace, name string) bool {
 	t.Helper()
 	pod := &corev1.Pod{}
-	err := testClient.Get(context.Background(), client.ObjectKey{Namespace: platform.Namespace, Name: name}, pod)
+	err := testClient.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, pod)
 	if apierrors.IsNotFound(err) {
 		return true
 	}
@@ -948,23 +949,29 @@ func TestTagChangeMovesConnectors(t *testing.T) {
 	spec.Cluster.Nodes[1].Tags = []string{"hsm"}
 	_, _, _, r := startCluster(t, spec)
 	hsm := map[string]string{TagLabelPrefix + "hsm": "true"}
-	createPlatformPod(t, "stays", "node2", hsm)
-	createPlatformPod(t, "untagged", "talos-node", nil)
+	createPlacedPod(t, platform.Namespace, "stays", "node2", hsm)
+	createPlacedPod(t, platform.Namespace, "untagged", "talos-node", nil)
 	mustReconcileNode(t, r)
-	if podEvicted(t, "stays") || podEvicted(t, "untagged") {
+	if podEvicted(t, platform.Namespace, "stays") || podEvicted(t, platform.Namespace, "untagged") {
 		t.Fatal("pods evicted although their nodes have their tags")
 	}
+
+	// The SoftHSM connector of a network profile with the tag runs in the HSM namespace.
+	if err := testClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: hsmpkg.Namespace}}); client.IgnoreAlreadyExists(err) != nil {
+		t.Fatal(err)
+	}
+	createPlacedPod(t, hsmpkg.Namespace, "softhsm", "node2", hsm)
 
 	editSpec(t, func(s *v1alpha1.ApplianceSpec) {
 		s.Cluster.Nodes[0].Tags = []string{"hsm"}
 		s.Cluster.Nodes[1].Tags = nil
 	})
-	createPlatformPod(t, "placed", "talos-node", hsm)
+	createPlacedPod(t, platform.Namespace, "placed", "talos-node", hsm)
 	mustReconcileNode(t, r)
-	if !podEvicted(t, "stays") {
-		t.Error("the pod on the node that lost the tag was not evicted")
+	if !podEvicted(t, platform.Namespace, "stays") || !podEvicted(t, hsmpkg.Namespace, "softhsm") {
+		t.Error("a pod on the node that lost the tag was not evicted")
 	}
-	if podEvicted(t, "placed") || podEvicted(t, "untagged") {
+	if podEvicted(t, platform.Namespace, "placed") || podEvicted(t, platform.Namespace, "untagged") {
 		t.Error("pods on a node with their tag or without a tag were evicted")
 	}
 }
