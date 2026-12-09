@@ -250,25 +250,34 @@ func TestTesterFollowsTheNetworkProfilesPlacement(t *testing.T) {
 	}
 }
 
-// TestTesterRefusesASoftHSMPodOfAnOldPINSecret refuses a SoftHSM pod that names another PIN Secret than the profile's
-// current one, as after the profile is removed and added again under its name.
+// TestTesterRefusesASoftHSMPodOfAnOldPINSecret refuses a SoftHSM pod that names another version of the PIN Secret
+// than the profile's current one, as after the profile is added again under its name or a restore wrote its PIN.
 func TestTesterRefusesASoftHSMPodOfAnOldPINSecret(t *testing.T) {
 	p := network("yubi-1", "")
 	p.SecretRef = "hsm-yubi-1-pin"
-	for _, tc := range []struct {
-		podSecret string
-		wantErr   error
-	}{{"secret-1", hsm.ErrRollingOut}, {"secret-2", nil}} {
-		soft := corev1.PodSpec{Containers: []corev1.Container{{Name: "connector"}, {
-			Name: "broker-softhsm", Env: []corev1.EnvVar{{Name: "SOFTHSM_PIN_SECRET_UID", Value: tc.podSecret}},
-		}}}
-		tester := newTesterOf(t, &fakeProvider{}, true, soft)
+	for _, old := range []bool{true, false} {
+		tester := newTesterOf(t, &fakeProvider{}, true, corev1.PodSpec{})
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: p.SecretRef, UID: "secret-2"}}
 		if err := tester.Reader.(client.Client).Create(context.Background(), secret); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tester.Pod(context.Background(), p); !errors.Is(err, tc.wantErr) {
-			t.Errorf("pod names PIN Secret %s: %v, want %v", tc.podSecret, err, tc.wantErr)
+		version := "secret-2/" + secret.ResourceVersion
+		if old {
+			version = "secret-1/" + secret.ResourceVersion
+		}
+		pod := &corev1.Pod{}
+		if err := tester.Reader.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-yubi-1-abc"}, pod); err != nil {
+			t.Fatal(err)
+		}
+		pod.Spec.Containers = []corev1.Container{{Name: "connector"}, {
+			Name: "broker-softhsm", Env: []corev1.EnvVar{{Name: "SOFTHSM_PIN_SECRET_VERSION", Value: version}},
+		}}
+		if err := tester.Reader.(client.Client).Update(context.Background(), pod); err != nil {
+			t.Fatal(err)
+		}
+		_, err := tester.Pod(context.Background(), p)
+		if old && !errors.Is(err, hsm.ErrRollingOut) || !old && err != nil {
+			t.Errorf("pod names PIN Secret version %s: %v, want rolling out only for an old version", version, err)
 		}
 	}
 }

@@ -210,7 +210,7 @@ func (r *Reconciler) applyConnectors(ctx context.Context, a *v1alpha1.Appliance)
 		images = *r.Images
 	}
 	for _, p := range a.Spec.Hsm {
-		pinSecret, err := pinSecretUID(ctx, r.APIReader, p)
+		pinSecret, err := pinSecretVersion(ctx, r.APIReader, p)
 		if err != nil {
 			return nil, err
 		}
@@ -228,8 +228,9 @@ func (r *Reconciler) applyConnectors(ctx context.Context, a *v1alpha1.Appliance)
 	return failed, r.deleteRemoved(ctx, a, wanted)
 }
 
-// pinSecretUID returns the UID of a SoftHSM profile's PIN Secret, or "" for another profile or a missing Secret.
-func pinSecretUID(ctx context.Context, reader client.Reader, p v1alpha1.HsmProfile) (string, error) {
+// pinSecretVersion returns the UID and resource version of a SoftHSM profile's PIN Secret, or "" for another profile
+// or a missing Secret. An update that changes nothing keeps the resource version.
+func pinSecretVersion(ctx context.Context, reader client.Reader, p v1alpha1.HsmProfile) (string, error) {
 	if p.Vendor != v1alpha1.HsmVendorSoftHSM || p.SecretRef == "" {
 		return "", nil
 	}
@@ -241,7 +242,7 @@ func pinSecretUID(ctx context.Context, reader client.Reader, p v1alpha1.HsmProfi
 	if err != nil {
 		return "", fmt.Errorf("read the PIN Secret of hsm profile %s: %w", p.Name, err)
 	}
-	return string(s.UID), nil
+	return string(s.UID) + "/" + s.ResourceVersion, nil
 }
 
 // apply server-side-applies obj, with owner as its controller unless owner is nil.

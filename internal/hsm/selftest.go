@@ -99,11 +99,11 @@ func (t Tester) Pod(ctx context.Context, p v1alpha1.HsmProfile) (*corev1.Pod, er
 		return nil, ErrRollingOut
 	}
 	if p.Vendor == v1alpha1.HsmVendorSoftHSM {
-		uid, err := pinSecretUID(ctx, t.Reader, p)
+		version, err := pinSecretVersion(ctx, t.Reader, p)
 		if err != nil {
 			return nil, err
 		}
-		if brokerEnv(pod, p.Vendor, pinSecretEnv) != uid {
+		if brokerEnv(pod, p.Vendor, pinSecretEnv) != version {
 			return nil, ErrRollingOut
 		}
 	}

@@ -40,14 +40,15 @@ const (
 	softHSMTokens = "/var/lib/pkcs11-vendor/tokens"
 )
 
-// pinSecretEnv names the UID of a SoftHSM profile's PIN Secret in its broker's environment.
-const pinSecretEnv = "SOFTHSM_PIN_SECRET_UID"
+// pinSecretEnv names the version of a SoftHSM profile's PIN Secret in its broker's environment.
+const pinSecretEnv = "SOFTHSM_PIN_SECRET_VERSION"
 
 // Render returns the Connector of the profile p: the PKCS#11 provider of images with the broker sidecar of the
 // profile's vendor, one replica replaced only after it stops, placed on the profile's node or tag.
 //
-// pinSecret is the UID of a SoftHSM profile's PIN Secret. It is part of the sidecar's environment, so a profile removed
-// and added again under its name, with a new Secret, gets a new pod and a new token instead of the old one.
+// pinSecret is the version of a SoftHSM profile's PIN Secret, its UID and resource version. It is part of the sidecar's
+// environment, so a profile removed and added again under its name, or a PIN a restore writes into the Secret, gets a
+// new pod and a new token with that PIN instead of the old one.
 func Render(p v1alpha1.HsmProfile, images release.HsmImages, pinSecret string) (otilm.Connector, error) {
 	image := images.Sidecars[p.Vendor]
 	if images.Provider == "" || image == "" {

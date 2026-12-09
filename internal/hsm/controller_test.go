@@ -3,6 +3,7 @@ package hsm_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/managedfields"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -619,34 +619,51 @@ func TestAFailedObservationKeepsTheOthers(t *testing.T) {
 }
 
 // TestASoftHSMProfileFollowsItsPINSecret renders a new Connector for a SoftHSM profile whose PIN Secret was created
-// anew, as when the profile is removed and added again under its name: the old pod would keep its token and PIN.
+// anew, as when the profile is removed and added again under its name, or whose PIN a restore wrote into the Secret:
+// the old pod would keep its token and PIN.
 func TestASoftHSMProfileFollowsItsPINSecret(t *testing.T) {
 	soft := network("soft-1", "")
 	soft.SecretRef = "hsm-soft-1-pin"
 	h := newHarness(t, usb("yubi-1", "n1.example.com"), soft)
-	secretUID := func() string {
+	rendered := func() string {
 		t.Helper()
+		h.reconcile()
 		c := &otilm.Connector{}
 		if err := h.c.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-soft-1"}, c); err != nil {
 			t.Fatal(err)
 		}
 		for _, e := range c.Spec.Sidecars[0].Env {
-			if e.Name == "SOFTHSM_PIN_SECRET_UID" {
+			if e.Name == "SOFTHSM_PIN_SECRET_VERSION" {
 				return e.Value
 			}
 		}
-		t.Fatal("the sidecar names no PIN Secret")
+		t.Fatal("the sidecar names no PIN Secret version")
 		return ""
 	}
-	for _, uid := range []types.UID{"secret-1", "secret-2"} {
-		_ = h.c.Delete(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: soft.SecretRef}})
-		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: soft.SecretRef, UID: uid}}
-		if err := h.c.Create(context.Background(), secret); err != nil {
-			t.Fatal(err)
-		}
-		h.reconcile()
-		if got := secretUID(); got != string(uid) {
-			t.Errorf("sidecar names PIN Secret %q, want %q", got, uid)
-		}
+	key := client.ObjectKey{Namespace: hsm.Namespace, Name: soft.SecretRef}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, UID: "secret-1"}, Data: map[string][]byte{"pin": []byte("1")}}
+	if err := h.c.Create(context.Background(), secret); err != nil {
+		t.Fatal(err)
+	}
+	first := rendered()
+	if !strings.HasPrefix(first, "secret-1/") {
+		t.Errorf("sidecar names PIN Secret version %q, want one of secret-1", first)
+	}
+	secret.Data["pin"] = []byte("2")
+	if err := h.c.Update(context.Background(), secret); err != nil {
+		t.Fatal(err)
+	}
+	restored := rendered()
+	if !strings.HasPrefix(restored, "secret-1/") || restored == first {
+		t.Errorf("after the PIN changed the sidecar names %q, want another version of secret-1 than %q", restored, first)
+	}
+	if err := h.c.Delete(context.Background(), secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, UID: "secret-2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := rendered(); !strings.HasPrefix(got, "secret-2/") {
+		t.Errorf("after the Secret was created anew the sidecar names %q, want a version of secret-2", got)
 	}
 }
