@@ -1081,12 +1081,13 @@ func waitFor(ctx context.Context, f func() error) error {
 	return waitUntil(ctx, waitTimeout, f)
 }
 
-// waitUntil calls f every pollInterval until it succeeds or timeout passes, and returns its last error.
+// waitUntil calls f every pollInterval until it succeeds, fails with errPINDisclosed or timeout passes, and returns
+// its last error.
 func waitUntil(ctx context.Context, timeout time.Duration, f func() error) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		err := f()
-		if err == nil || time.Now().After(deadline) {
+		if err == nil || errors.Is(err, errPINDisclosed) || time.Now().After(deadline) {
 			return err
 		}
 		if err := sleep(ctx, pollInterval); err != nil {

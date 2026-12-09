@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -293,5 +295,16 @@ func TestHoldsPINFindsAnEscapedPIN(t *testing.T) {
 		if got := holdsPIN([]byte(tc.data), pin); got != tc.want {
 			t.Errorf("holdsPIN(%s) = %v, want %v", tc.data, got, tc.want)
 		}
+	}
+}
+
+func TestWaitUntilStopsAtADisclosedPIN(t *testing.T) {
+	calls := 0
+	err := waitUntil(context.Background(), time.Hour, func() error {
+		calls++
+		return fmt.Errorf("GET /hsm: %w", errPINDisclosed)
+	})
+	if !errors.Is(err, errPINDisclosed) || calls != 1 {
+		t.Errorf("waitUntil after a disclosed PIN: %v after %d calls, want the disclosure after one", err, calls)
 	}
 }

@@ -235,14 +235,18 @@ func (c *client) replugged(ctx context.Context, name, pin string) error {
 	return c.selfTest(ctx, name, pin)
 }
 
-// answerWithoutPIN sends the request like call and returns the answer, failing when the answer holds the PIN.
+// errPINDisclosed reports an answer that holds the PIN. A later answer cannot undo the disclosure, so no wait retries it.
+var errPINDisclosed = errors.New("the answer holds the PIN")
+
+// answerWithoutPIN sends the request like call and returns the answer, failing with errPINDisclosed when the answer
+// holds the PIN.
 func (c *client) answerWithoutPIN(ctx context.Context, method, path string, body any, pin string) ([]byte, error) {
 	var data []byte
 	if err := c.call(ctx, method, path, body, &data); err != nil {
 		return nil, err
 	}
 	if holdsPIN(data, pin) {
-		return nil, fmt.Errorf("the answer of %s %s holds the PIN", method, path)
+		return nil, fmt.Errorf("%s %s: %w", method, path, errPINDisclosed)
 	}
 	return data, nil
 }
