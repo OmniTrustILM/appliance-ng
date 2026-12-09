@@ -133,6 +133,33 @@ func newUSBPlacement(previous []v1alpha1.HsmProfile, items []HsmProfileUpdate) b
 	return false
 }
 
+// refuseHsmSave answers a save of body that may not be made, checked before any PIN is written; nil when it may.
+func (s *Server) refuseHsmSave(ctx context.Context, body HsmUpdate) (PutHsmResponseObject, error) {
+	a, err := s.appliance(ctx)
+	if apierrors.IsNotFound(err) {
+		return PutHsm409JSONResponse{ConflictJSONResponse: notSetUp()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if hsmVersion(a.Spec.Hsm) != body.Version {
+		return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, nil
+	}
+	// A system update was admitted without a confirmation for the USB HSMs it did not see.
+	if u := a.Status.Update; u.Unfinished() && u.Kind == v1alpha1.UpdateKindSystem && newUSBPlacement(a.Spec.Hsm, body.Items) {
+		return PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}, nil
+	}
+	// The profiles are checked before any PIN is written, and again against the Appliance they replace.
+	if _, ferr := hsmProfiles(a.Spec, body.Items); ferr != nil {
+		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
+	}
+	ferr, err := s.softHsmPINChange(ctx, a.Spec.Hsm, body.Items)
+	if err != nil || ferr == nil {
+		return nil, err
+	}
+	return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
+}
+
 // PutHsm replaces the HSM profiles, when they are still those of the version the change was made from. A PIN goes to
 // the profile's Secret in the HSM namespace, which the profile then references; a profile without one keeps the
 // Secret it references. The PIN Secrets of removed profiles are deleted. Once the first PIN is written, the save and
@@ -149,29 +176,8 @@ func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmRes
 	}
 	s.hsmMu.Lock()
 	defer s.hsmMu.Unlock()
-	a, err := s.appliance(ctx)
-	if apierrors.IsNotFound(err) {
-		return PutHsm409JSONResponse{ConflictJSONResponse: notSetUp()}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if hsmVersion(a.Spec.Hsm) != req.Body.Version {
-		return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, nil
-	}
-	// A system update was admitted without a confirmation for the USB HSMs it did not see.
-	if u := a.Status.Update; u.Unfinished() && u.Kind == v1alpha1.UpdateKindSystem && newUSBPlacement(a.Spec.Hsm, req.Body.Items) {
-		return PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}, nil
-	}
-	// The profiles are checked before any PIN is written, and again against the Appliance they replace.
-	if _, ferr := hsmProfiles(a.Spec, req.Body.Items); ferr != nil {
-		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
-	}
-	if ferr, err := s.softHsmPINChange(ctx, a.Spec.Hsm, req.Body.Items); ferr != nil || err != nil {
-		if err != nil {
-			return nil, err
-		}
-		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
+	if refused, err := s.refuseHsmSave(ctx, *req.Body); refused != nil || err != nil {
+		return refused, err
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hsmSaveTimeout)
 	defer cancel()
