@@ -89,6 +89,7 @@ describe('HsmPage', () => {
     await userEvent.type(screen.getByLabelText('Name'), 'soft-1');
     await userEvent.type(screen.getByLabelText('PIN'), '1234');
     await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(''));
     await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
     await userEvent.selectOptions(screen.getByLabelText('Nodes with the tag'), 'hsm');
     await userEvent.type(screen.getByLabelText('Name'), 'soft-2');
@@ -336,6 +337,53 @@ describe('HsmPage', () => {
       expect(screen.getByLabelText('Name')).toHaveValue(name);
       await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     }
+  });
+
+  it('removes a profile from the list shown when the removal was asked, and marks its polls as background reads', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answer: readonly [number, object] = list([yubi, soft]);
+      const { sent } = stubApi({ [`GET ${HSM}`]: () => answer, 'GET /appliance/api/v1/cluster': [200, cluster], [`PUT ${HSM}`]: [202] });
+      const fetchMock = vi.mocked(fetch);
+      render(<HsmPage />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Remove yubi-1' }));
+      answer = [200, { items: [{ ...yubi, vendor: 'softhsm' }, soft], version: 'v2' }];
+      await vi.advanceTimersByTimeAsync(refreshMs);
+      const hsmReads = () => fetchMock.mock.calls.map(([r]) => r as Request).filter((r) => r.method === 'GET' && r.url.endsWith(HSM));
+      await vi.waitFor(() => expect(hsmReads()).toHaveLength(2));
+      expect(hsmReads().map((r) => r.headers.get('X-Background-Refresh'))).toEqual([null, '1']);
+      expect(await screen.findByText('USB, SoftHSM (test token), on node ilm1.example.com')).toBeInTheDocument();
+      await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+      await vi.waitFor(() => expect(sent[`PUT ${HSM}`]).toHaveLength(1));
+      expect((sent[`PUT ${HSM}`] as { version: string }[])[0].version).toBe('v1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens the add form on the list read after a save', async () => {
+    let items: object[] = [];
+    let version = 'v1';
+    const { sent } = stubApi({
+      [`GET ${HSM}`]: () => [200, { items, version }],
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: (body) => {
+        items = (body as { items: object[] }).items.map((i) => ({ ...i, pinSet: true }));
+        version = `v${Number(version.slice(1)) + 1}`;
+        return [202];
+      },
+    });
+    render(<HsmPage />);
+    await screen.findByText(/no hsm profiles/i);
+    for (const name of ['soft-1', 'soft-2']) {
+      await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+      await userEvent.type(screen.getByLabelText('Name'), name);
+      await userEvent.type(screen.getByLabelText('PIN'), '1234');
+      await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+      await screen.findByText(name);
+      await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(''));
+    }
+    expect((sent[`PUT ${HSM}`] as { version: string }[]).map((b) => b.version)).toEqual(['v1', 'v2']);
   });
 
   it('removes a profile after the confirmation', async () => {

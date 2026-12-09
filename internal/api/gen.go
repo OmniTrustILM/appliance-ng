@@ -1367,6 +1367,21 @@ func (e PostClusterNodeActionParamsAction) Valid() bool {
 	}
 }
 
+// Defines values for GetHsmParamsXBackgroundRefresh.
+const (
+	GetHsmParamsXBackgroundRefreshN1 GetHsmParamsXBackgroundRefresh = "1"
+)
+
+// Valid indicates whether the value is a known member of the GetHsmParamsXBackgroundRefresh enum.
+func (e GetHsmParamsXBackgroundRefresh) Valid() bool {
+	switch e {
+	case GetHsmParamsXBackgroundRefreshN1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetRestoreParamsXBackgroundRefresh.
 const (
 	GetRestoreParamsXBackgroundRefreshN1 GetRestoreParamsXBackgroundRefresh = "1"
@@ -3306,6 +3321,15 @@ type GetClusterParamsXBackgroundRefresh string
 // PostClusterNodeActionParamsAction defines parameters for PostClusterNodeAction.
 type PostClusterNodeActionParamsAction string
 
+// GetHsmParams defines parameters for GetHsm.
+type GetHsmParams struct {
+	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
+	XBackgroundRefresh *GetHsmParamsXBackgroundRefresh `json:"X-Background-Refresh,omitempty"`
+}
+
+// GetHsmParamsXBackgroundRefresh defines parameters for GetHsm.
+type GetHsmParamsXBackgroundRefresh string
+
 // GetRestoreParams defines parameters for GetRestore.
 type GetRestoreParams struct {
 	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
@@ -3663,7 +3687,7 @@ type ServerInterface interface {
 	PostClusterShutdown(w http.ResponseWriter, r *http.Request)
 	// GetHsm The HSM profiles
 	// (GET /hsm)
-	GetHsm(w http.ResponseWriter, r *http.Request)
+	GetHsm(w http.ResponseWriter, r *http.Request, params GetHsmParams)
 	// PutHsm Replace the HSM profiles
 	// (PUT /hsm)
 	PutHsm(w http.ResponseWriter, r *http.Request)
@@ -4467,8 +4491,35 @@ func (siw *ServerInterfaceWrapper) PostClusterShutdown(w http.ResponseWriter, r 
 // GetHsm operation middleware
 func (siw *ServerInterfaceWrapper) GetHsm(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetHsmParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "X-Background-Refresh" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Background-Refresh")]; found {
+		var XBackgroundRefresh GetHsmParamsXBackgroundRefresh
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-Background-Refresh", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Background-Refresh", valueList[0], &XBackgroundRefresh, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-Background-Refresh", Err: err})
+			return
+		}
+
+		params.XBackgroundRefresh = &XBackgroundRefresh
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetHsm(w, r)
+		siw.Handler.GetHsm(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7837,6 +7888,7 @@ func (response PostClusterShutdown503JSONResponse) VisitPostClusterShutdownRespo
 }
 
 type GetHsmRequestObject struct {
+	Params GetHsmParams
 }
 
 type GetHsmResponseObject interface {
@@ -12755,8 +12807,10 @@ func (sh *strictHandler) PostClusterShutdown(w http.ResponseWriter, r *http.Requ
 }
 
 // GetHsm operation middleware
-func (sh *strictHandler) GetHsm(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) GetHsm(w http.ResponseWriter, r *http.Request, params GetHsmParams) {
 	var request GetHsmRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.GetHsm(ctx, request.(GetHsmRequestObject))

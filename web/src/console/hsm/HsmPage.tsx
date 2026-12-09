@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { Alert } from '../../components/Alert';
 import { Badge } from '../../components/Badge';
@@ -17,40 +17,62 @@ import { placementText, stateBadge, unavailableText, type HsmProfile } from './h
 
 const saved = 'The change is saved. The connectors follow within a minute.';
 
-const loadProfiles = () => api.GET('/hsm');
-
 /** How often the page reads the profiles' state again: the manager checks each profile every 30 s. */
 export const refreshMs = 15_000;
 const loadCluster = () => api.GET('/cluster');
 
+type HsmList = { items: HsmProfile[]; version: string };
+/** A profile to remove, with the list the administrator saw when asking. */
+type Removal = { profile: HsmProfile; list: HsmList };
+
+const removeProfile = ({ profile, list }: Removal) => api.PUT('/hsm', {
+  body: { items: list.items.filter((p) => p.name !== profile.name).map(toUpdate), version: list.version },
+});
+
 /** Lists the HSM profiles with their state, adds, changes, tests and removes them; a PIN is never shown. */
 export function HsmPage() {
-  const { data, error, reload } = useLoaded(loadProfiles);
+  const background = useRef(false);
+  // Marked as a background refresh, a read the page makes on its own does not keep the session from going idle.
+  const loadProfiles = useCallback(
+    () => api.GET('/hsm', background.current ? { params: { header: { 'X-Background-Refresh': '1' } } } : {}),
+    [],
+  );
+  const { data, error, reload: load } = useLoaded(loadProfiles);
   const items: HsmProfile[] | undefined = data?.items;
   const cluster = useLoaded(loadCluster);
   const [editing, setEditing] = useState<HsmProfile>();
   const [notice, setNotice] = useState(false);
   const [saves, setSaves] = useState(0);
-  const removeProfile = useCallback(
-    (profile: HsmProfile) => api.PUT('/hsm', {
-      body: { items: (data?.items ?? []).filter((p) => p.name !== profile.name).map(toUpdate), version: data?.version ?? '' },
-    }),
-    [data],
-  );
+  // The list shown when this page changed the profiles: the form opens anew on the list read after the change.
+  const changedFrom = useRef<HsmList | undefined>(undefined);
   const removal = useRemoval(removeProfile, removed);
 
+  const reload = useCallback(() => {
+    background.current = false;
+    load();
+  }, [load]);
+
   useEffect(() => {
-    const timer = setInterval(reload, refreshMs);
+    const timer = setInterval(() => {
+      background.current = true;
+      load();
+    }, refreshMs);
     return () => clearInterval(timer);
-  }, [reload]);
+  }, [load]);
+
+  useEffect(() => {
+    if (changedFrom.current === undefined || data === changedFrom.current) return;
+    changedFrom.current = undefined;
+    setSaves((count) => count + 1);
+  }, [data]);
 
   function changed() {
     setNotice(true);
-    setSaves((count) => count + 1);
+    changedFrom.current = data;
     reload();
   }
 
-  function removed(profile: HsmProfile) {
+  function removed({ profile }: Removal) {
     if (editing?.name === profile.name) setEditing(undefined);
     changed();
   }
@@ -77,7 +99,7 @@ export function HsmPage() {
                 actions={(
                   <>
                     <Button variant="secondary" aria-label={`Edit ${profile.name}`} onClick={() => setEditing(profile)}>Edit</Button>
-                    <Button variant="secondary" aria-label={`Remove ${profile.name}`} onClick={() => removal.ask(profile)}>Remove</Button>
+                    <Button variant="secondary" aria-label={`Remove ${profile.name}`} onClick={() => data && removal.ask({ profile, list: data })}>Remove</Button>
                   </>
                 )}
               >
@@ -129,8 +151,8 @@ export function HsmPage() {
 
       {removal.asking && (
         <ConfirmDialog title="Remove this HSM profile?" confirmLabel="Remove" onConfirm={removal.confirm} onCancel={removal.cancel}>
-          The profile {removal.asking.name}, its connector and its stored PIN are deleted.{' '}
-          {removal.asking.vendor === 'softhsm'
+          The profile {removal.asking.profile.name}, its connector and its stored PIN are deleted.{' '}
+          {removal.asking.profile.vendor === 'softhsm'
             ? 'The SoftHSM test token is deleted with its connector, and every key on it is lost.'
             : 'Keys on the YubiHSM stay on it, but ILM can no longer use them.'}
         </ConfirmDialog>

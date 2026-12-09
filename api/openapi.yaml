@@ -1624,6 +1624,14 @@ paths:
         profile's PIN Secret holds one. `version` identifies the profiles; a change sends it back.
       security:
         - session: []
+      parameters:
+        - name: X-Background-Refresh
+          in: header
+          required: false
+          description: 1 marks a read the console makes on its own, which does not keep the session from going idle.
+          schema:
+            type: string
+            enum: ['1']
       responses:
         '200':
           description: The HSM profiles.
