@@ -241,10 +241,19 @@ func (c *client) answerWithoutPIN(ctx context.Context, method, path string, body
 	if err := c.call(ctx, method, path, body, &data); err != nil {
 		return nil, err
 	}
-	if bytes.Contains(data, []byte(pin)) {
+	if holdsPIN(data, pin) {
 		return nil, fmt.Errorf("the answer of %s %s holds the PIN", method, path)
 	}
 	return data, nil
+}
+
+// holdsPIN tells whether data holds pin as it is or as a JSON string escapes it, as for a PIN with a double quote.
+func holdsPIN(data []byte, pin string) bool {
+	escaped, err := json.Marshal(pin)
+	if err != nil {
+		return true
+	}
+	return bytes.Contains(data, []byte(pin)) || bytes.Contains(data, escaped[1:len(escaped)-1])
 }
 
 // readPIN reads the PIN at path without its line ending: unlike other secrets a YubiHSM password may end in a space.

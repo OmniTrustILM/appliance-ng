@@ -279,3 +279,19 @@ func TestHSMCommandFindsThePINInTheAuditLog(t *testing.T) {
 		t.Error("hsmCommand with an empty PIN file passed")
 	}
 }
+
+func TestHoldsPINFindsAnEscapedPIN(t *testing.T) {
+	pin := `0001pass"word\x`
+	for _, tc := range []struct {
+		data string
+		want bool
+	}{
+		{`{"pin":"0001pass\"word\\x"}`, true},
+		{"0001pass\"word\\x", true},
+		{`{"pinSet":true}`, false},
+	} {
+		if got := holdsPIN([]byte(tc.data), pin); got != tc.want {
+			t.Errorf("holdsPIN(%s) = %v, want %v", tc.data, got, tc.want)
+		}
+	}
+}
