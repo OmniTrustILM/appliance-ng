@@ -491,10 +491,11 @@ With `HSM=softhsm` the test then saves a SoftHSM network profile with a PIN draw
 available with its token `UP` and runs its self test, which generates a key pair on the token and signs with it; no
 answer of the HSM API, the audit log or the status may hold the PIN. It prints `PASS <seconds> hsm <seconds>`.
 `HSM=yubihsm` does the same with a usb profile on the VM's node, for a YubiHSM 2 the host passes to the VM. It needs
-the device's PIN in `YUBIHSM_PIN`, read without echo so that it stays out of the shell history and the log:
+the device's PIN in `YUBIHSM_PIN`, read without echo so that it stays out of the shell history and the log, and with
+an empty `IFS` so that spaces at its ends stay part of it:
 
 ```bash
-read -rs YUBIHSM_PIN && export YUBIHSM_PIN
+IFS= read -rs YUBIHSM_PIN && export YUBIHSM_PIN
 USB_HOST=vendorid=0x1050,productid=0x0030 HSM=yubihsm make boot-test MEDIA=iso ARCH=arm64
 ```
 
