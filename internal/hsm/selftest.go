@@ -75,7 +75,8 @@ type Tester struct {
 }
 
 // Pod returns the pod of p's connector, once its Deployment has rolled out its current revision, the pod runs the
-// broker of p's vendor with p's placement and, for a USB profile, runs on the node p names. It fails with
+// broker of p's vendor with p's placement, for a USB profile, runs on the node p names and, for a SoftHSM profile,
+// names its current PIN Secret. It fails with
 // ErrNotRunning while there is no pod and with ErrRollingOut while the pod is not yet the one of p.
 func (t Tester) Pod(ctx context.Context, p v1alpha1.HsmProfile) (*corev1.Pod, error) {
 	deploy, err := deployment(ctx, t.Reader, "hsm-"+p.Name)
@@ -97,7 +98,31 @@ func (t Tester) Pod(ctx context.Context, p v1alpha1.HsmProfile) (*corev1.Pod, er
 	case !runsProfile(pod, p), p.Kind == v1alpha1.HsmKindUSB && pod.Spec.NodeName != nodeName(p.Node):
 		return nil, ErrRollingOut
 	}
+	if p.Vendor == v1alpha1.HsmVendorSoftHSM {
+		uid, err := pinSecretUID(ctx, t.Reader, p)
+		if err != nil {
+			return nil, err
+		}
+		if brokerEnv(pod, p.Vendor, pinSecretEnv) != uid {
+			return nil, ErrRollingOut
+		}
+	}
 	return pod, nil
+}
+
+// brokerEnv returns the value of the environment variable name of the broker of vendor in pod.
+func brokerEnv(pod *corev1.Pod, vendor, name string) string {
+	for _, c := range pod.Spec.Containers {
+		if c.Name != "broker-"+vendor {
+			continue
+		}
+		for _, e := range c.Env {
+			if e.Name == name {
+				return e.Value
+			}
+		}
+	}
+	return ""
 }
 
 // runsProfile tells whether pod has the broker of p's vendor and p's placement: a change of either keeps the

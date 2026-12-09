@@ -40,6 +40,9 @@ const (
 	softHSMTokens = "/var/lib/pkcs11-vendor/tokens"
 )
 
+// pinSecretEnv names the UID of a SoftHSM profile's PIN Secret in its broker's environment.
+const pinSecretEnv = "SOFTHSM_PIN_SECRET_UID"
+
 // Render returns the Connector of the profile p: the PKCS#11 provider of images with the broker sidecar of the
 // profile's vendor, one replica replaced only after it stops, placed on the profile's node or tag.
 //
@@ -77,7 +80,7 @@ func Render(p v1alpha1.HsmProfile, images release.HsmImages, pinSecret string) (
 		// The security officer PIN stays the image's default: SoftHSM is a test token.
 		sidecar.Env = append(sidecar.Env, corev1.EnvVar{Name: "SOFTHSM_USER_PIN", ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: p.SecretRef}, Key: PINKey},
-		}}, corev1.EnvVar{Name: "SOFTHSM_PIN_SECRET_UID", Value: pinSecret})
+		}}, corev1.EnvVar{Name: pinSecretEnv, Value: pinSecret})
 	default:
 		return otilm.Connector{}, fmt.Errorf("hsm profile %s: unknown vendor %s", p.Name, p.Vendor)
 	}
