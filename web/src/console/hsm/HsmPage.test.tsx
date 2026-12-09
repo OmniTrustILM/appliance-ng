@@ -71,7 +71,7 @@ describe('HsmPage', () => {
     await userEvent.click(submit);
     expect(await screen.findByText('PIN set')).toBeInTheDocument();
     expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', pin: '0001password' }], version: 'v1' }]);
-    expect(screen.getByLabelText('Name')).toHaveValue('');
+    await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(''));
     expect(screen.getByLabelText('PIN')).toHaveValue('');
   });
 
@@ -179,6 +179,8 @@ describe('HsmPage', () => {
     expect(save).toBeDisabled();
     expect(screen.queryByText('Leave empty to keep the current PIN.')).not.toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('PIN'), '0001pw');
+    expect(save).toBeDisabled();
+    await userEvent.click(screen.getByLabelText(/delete the test token's keys/i));
     await userEvent.click(save);
     await screen.findByRole('heading', { name: 'Add an HSM profile' });
     expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'soft-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', pin: '0001pw' }], version: 'v1' }]);
@@ -384,6 +386,20 @@ describe('HsmPage', () => {
       await vi.waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(''));
     }
     expect((sent[`PUT ${HSM}`] as { version: string }[]).map((b) => b.version)).toEqual(['v1', 'v2']);
+  });
+
+  it('asks to confirm that moving or changing a SoftHSM profile loses its keys', async () => {
+    const { sent } = stubApi({ [`GET ${HSM}`]: list([soft]), 'GET /appliance/api/v1/cluster': [200, cluster], [`PUT ${HSM}`]: [202] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit soft-1' }));
+    const save = screen.getByRole('button', { name: 'Save the profile' });
+    expect(screen.queryByLabelText(/delete the test token's keys/i)).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Nodes with the tag'), '');
+    expect(save).toBeDisabled();
+    await userEvent.click(screen.getByLabelText(/delete the test token's keys/i));
+    await userEvent.click(save);
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'soft-1', kind: 'network', vendor: 'softhsm' }], version: 'v1' }]);
   });
 
   it('removes a profile after the confirmation', async () => {

@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import type { components } from '../../api/schema';
 import { Alert } from '../../components/Alert';
 import { Button } from '../../components/Button';
+import { ChoiceField } from '../../components/ChoiceField';
 import { Field, INPUT } from '../../components/Field';
 import { attempt, unreachable } from '../../setup/failure';
 import type { HsmProfile } from './hsmText';
@@ -45,6 +46,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const [node, setNode] = useState(editing?.node ?? '');
   const [nodeTag, setNodeTag] = useState(editing?.nodeTag ?? '');
   const [pin, setPin] = useState('');
+  const [keysLost, setKeysLost] = useState(false);
   const [busy, setBusy] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<FieldName, string>>>({});
   const [error, setError] = useState<string>();
@@ -57,6 +59,8 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const needsPin = !keepsPin;
   // A SoftHSM test token keeps the PIN it was created with.
   const fixedPin = keepsPin && !usb;
+  // A SoftHSM token lives in its pod: moving or changing the profile recreates the pod and loses the token's keys.
+  const losesKeys = editing?.vendor === 'softhsm' && (kind !== editing.kind || nodeTag !== (editing.nodeTag ?? ''));
   const pinHint = (usb || keepsPin) && (
     <>
       {usb && <span className="block">{yubiHelp}</span>}
@@ -139,8 +143,13 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
           error={fieldErrors.pin} autoComplete="new-password"
           hint={pinHint || undefined} />
       )}
+      {losesKeys && (
+        <ChoiceField type="checkbox" label="Delete the test token's keys"
+          description="The change recreates the SoftHSM test token, and every key on it is lost."
+          checked={keysLost} onChange={(event) => setKeysLost(event.target.checked)} />
+      )}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button type="submit" busy={busy} disabled={!name.trim() || (usb && !node) || (needsPin && !pin)}>
+        <Button type="submit" busy={busy} disabled={!name.trim() || (usb && !node) || (needsPin && !pin) || (losesKeys && !keysLost)}>
           {editing ? 'Save the profile' : 'Add the profile'}
         </Button>
         {editing && <Button variant="secondary" onClick={onCancel}>Cancel</Button>}
