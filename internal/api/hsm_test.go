@@ -222,6 +222,33 @@ func TestHsmPutRefusesANewUSBPlacementDuringASystemUpdate(t *testing.T) {
 	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", nil), usbProfile("yubi-2", ptr(hsmPINNext))}), http.StatusAccepted)
 }
 
+// staleUpdate is a cache that has not seen the update an API call just started.
+type staleUpdate struct{ client.Client }
+
+func (c staleUpdate) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := c.Client.Get(ctx, key, obj, opts...)
+	if a, ok := obj.(*v1alpha1.Appliance); ok {
+		a.Status.Update = nil
+	}
+	return err
+}
+
+// TestHsmPutSeesASystemUpdateTheCacheMissed refuses a new USB placement during a system update that the cache does
+// not hold yet.
+func TestHsmPutSeesASystemUpdateTheCacheMissed(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	setStatus(t, func(st *v1alpha1.ApplianceStatus) {
+		st.Update = &v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindSystem, From: "1.0.0", To: "1.1.0", Step: "backup", StartedAt: metav1.Now()}
+	})
+	h.srv.deps.Client = staleUpdate{h.srv.deps.Client}
+	wantCode(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN))}), http.StatusConflict, "update_running")
+	if got := getAppliance(t).Spec.Hsm; len(got) != 0 {
+		t.Errorf("profiles %v after the refusal, want none", got)
+	}
+}
+
 // fakeHsm answers the token status and the self test of every profile; each Pod call resolves a new pod.
 type fakeHsm struct {
 	token                     string

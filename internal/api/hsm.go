@@ -135,7 +135,7 @@ func newUSBPlacement(previous []v1alpha1.HsmProfile, items []HsmProfileUpdate) b
 
 // refuseHsmSave answers a save of body that may not be made, checked before any PIN is written; nil when it may.
 func (s *Server) refuseHsmSave(ctx context.Context, body HsmUpdate) (PutHsmResponseObject, error) {
-	a, err := s.appliance(ctx)
+	a, err := s.liveAppliance(ctx)
 	if apierrors.IsNotFound(err) {
 		return PutHsm409JSONResponse{ConflictJSONResponse: notSetUp()}, nil
 	}
@@ -145,8 +145,7 @@ func (s *Server) refuseHsmSave(ctx context.Context, body HsmUpdate) (PutHsmRespo
 	if hsmVersion(a.Spec.Hsm) != body.Version {
 		return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, nil
 	}
-	// A system update was admitted without a confirmation for the USB HSMs it did not see.
-	if u := a.Status.Update; u.Unfinished() && u.Kind == v1alpha1.UpdateKindSystem && newUSBPlacement(a.Spec.Hsm, body.Items) {
+	if systemUpdateRefuses(a, body.Items) {
 		return PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}, nil
 	}
 	// The profiles are checked before any PIN is written, and again against the Appliance they replace.
@@ -189,12 +188,15 @@ func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmRes
 	switch {
 	case err != nil:
 		return nil, errors.Join(err, s.restoreHsmPINs(wctx, written))
-	case res.stale || res.invalid != nil:
+	case res.stale || res.updating || res.invalid != nil:
 		if err := s.restoreHsmPINs(wctx, written); err != nil {
 			return nil, err
 		}
 		if res.stale {
 			return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, nil
+		}
+		if res.updating {
+			return PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}, nil
 		}
 		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(res.invalid.field, res.invalid.message)}, nil
 	}
@@ -214,21 +216,41 @@ func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmRes
 // hsmSave is the outcome of saveHsmProfiles: the profiles replaced and saved, or why none were.
 type hsmSave struct {
 	previous, saved []v1alpha1.HsmProfile
-	stale           bool
+	stale, updating bool
 	invalid         *fieldError
 }
 
-// saveHsmProfiles replaces the Appliance's HSM profiles with those of body, unless they changed since its version or
-// the Appliance they replace refuses them, retrying on conflicts.
+// liveAppliance reads the Appliance past the cache, so that a save sees the update an API call just started.
+func (s *Server) liveAppliance(ctx context.Context) (*v1alpha1.Appliance, error) {
+	a := &v1alpha1.Appliance{}
+	if err := s.deps.Reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		return nil, fmt.Errorf("read the Appliance: %w", err)
+	}
+	return a, nil
+}
+
+// systemUpdateRefuses reports whether a system update runs on a and items place a USB profile on a node it was not
+// on: the update was admitted without a confirmation for the USB HSMs it did not see.
+func systemUpdateRefuses(a *v1alpha1.Appliance, items []HsmProfileUpdate) bool {
+	u := a.Status.Update
+	return u.Unfinished() && u.Kind == v1alpha1.UpdateKindSystem && newUSBPlacement(a.Spec.Hsm, items)
+}
+
+// saveHsmProfiles replaces the Appliance's HSM profiles with those of body, unless they changed since its version, a
+// system update refuses them or the Appliance they replace refuses them, retrying on conflicts. The Appliance is read
+// past the cache, and a status write since the read fails the update with a conflict, so every try sees the update.
 func (s *Server) saveHsmProfiles(ctx context.Context, body HsmUpdate) (hsmSave, error) {
 	var res hsmSave
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		res = hsmSave{}
-		a, err := s.appliance(ctx)
+		a, err := s.liveAppliance(ctx)
 		if err != nil {
 			return err
 		}
 		if res.stale = hsmVersion(a.Spec.Hsm) != body.Version; res.stale {
+			return nil
+		}
+		if res.updating = systemUpdateRefuses(a, body.Items); res.updating {
 			return nil
 		}
 		next, invalid := hsmProfiles(a.Spec, body.Items)
