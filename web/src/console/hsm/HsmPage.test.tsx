@@ -402,6 +402,29 @@ describe('HsmPage', () => {
     expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'soft-1', kind: 'network', vendor: 'softhsm' }], version: 'v1' }]);
   });
 
+  it('keeps an open edit on the profile as listed after another profile is removed', async () => {
+    let answer: readonly [number, object] = list([yubi, soft]);
+    const { sent } = stubApi({
+      [`GET ${HSM}`]: () => answer,
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: () => {
+        // Meanwhile another administrator moved soft-1 off the tagged nodes.
+        answer = [200, { items: [{ ...soft, nodeTag: undefined }], version: 'v3' }];
+        return [202];
+      },
+    });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit soft-1' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove yubi-1' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await vi.waitFor(() => expect(screen.queryByText('yubi-1')).not.toBeInTheDocument());
+    await vi.waitFor(() => expect(screen.getByLabelText('Nodes with the tag')).toHaveValue(''));
+    expect(screen.queryByLabelText(/delete the test token's keys/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save the profile' }));
+    await vi.waitFor(() => expect(sent[`PUT ${HSM}`]).toHaveLength(2));
+    expect((sent[`PUT ${HSM}`] as object[])[1]).toEqual({ items: [{ name: 'soft-1', kind: 'network', vendor: 'softhsm' }], version: 'v3' });
+  });
+
   it('removes a profile after the confirmation', async () => {
     let items = [yubi, soft];
     const { sent } = stubApi({

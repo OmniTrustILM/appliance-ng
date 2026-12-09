@@ -63,6 +63,8 @@ export function HsmPage() {
   useEffect(() => {
     if (changedFrom.current === undefined || data === changedFrom.current) return;
     changedFrom.current = undefined;
+    // An open edit takes the profile as now listed, so its save compares with what another administrator changed.
+    setEditing((open) => open && data?.items.find((profile) => profile.name === open.name));
     setSaves((count) => count + 1);
   }, [data]);
 
