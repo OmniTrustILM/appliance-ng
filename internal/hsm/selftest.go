@@ -158,10 +158,14 @@ type content struct {
 	Data        any    `json:"data"`
 }
 
-// definition is an attribute definition the provider publishes.
+// definition is an attribute definition the provider publishes. Its version is a number, unlike a request
+// attribute's.
 type definition struct {
-	attribute
-	Properties struct {
+	UUID        string    `json:"uuid"`
+	Name        string    `json:"name"`
+	ContentType string    `json:"contentType"`
+	Content     []content `json:"content,omitempty"`
+	Properties  struct {
 		Required bool `json:"required"`
 	} `json:"properties"`
 }

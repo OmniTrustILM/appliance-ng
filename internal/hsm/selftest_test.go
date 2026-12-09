@@ -43,7 +43,8 @@ func definition(uuid, name, contentType string, values ...any) map[string]any {
 	for _, v := range values {
 		content = append(content, map[string]any{"contentType": contentType, "data": v})
 	}
-	return map[string]any{"uuid": uuid, "name": name, "contentType": contentType, "content": content, "properties": map[string]any{"required": len(values) > 0}}
+	// The provider publishes its definitions with a numeric version.
+	return map[string]any{"uuid": uuid, "name": name, "contentType": contentType, "version": 3, "content": content, "properties": map[string]any{"required": len(values) > 0}}
 }
 
 type wireAttribute struct {
