@@ -46,6 +46,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
@@ -97,7 +98,7 @@ func run(m *testing.M) int {
 		println("client:", err.Error())
 		return 1
 	}
-	for _, ns := range []string{api.SystemNamespace, platform.Namespace, access.Namespace, certs.ClusterResourceNamespace} {
+	for _, ns := range []string{api.SystemNamespace, platform.Namespace, access.Namespace, certs.ClusterResourceNamespace, hsm.Namespace} {
 		if err := testClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 			println("namespace:", err.Error())
 			return 1
@@ -241,7 +242,7 @@ type appliance struct {
 func start(t *testing.T, s secrets) *appliance {
 	t.Helper()
 	ctx := context.Background()
-	for _, ns := range []string{api.SystemNamespace, platform.Namespace} {
+	for _, ns := range []string{api.SystemNamespace, platform.Namespace, hsm.Namespace} {
 		if err := testClient.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(ns)); err != nil {
 			t.Fatal(err)
 		}
@@ -409,7 +410,31 @@ func TestNoSecretInSupportBundleAuditOrAPI(t *testing.T) {
 	// The kit is encrypted with its passphrase: no secret is in it as it is sent.
 	s.check(t, "the recovery kit answer", dump(kit))
 
-	for _, path := range []string{"/cluster", "/recovery-kit", "/appliance", "/status", "/node", "/access", "/audit?limit=100"} {
+	// The HSM PIN goes to the profile's Secret through the API, and is never returned.
+	var current api.HsmList
+	if err := json.Unmarshal(a.do(t, session, http.MethodGet, "/hsm", nil).Body.Bytes(), &current); err != nil {
+		t.Fatalf("reading the HSM profiles: %v", err)
+	}
+	profiles := api.HsmUpdate{
+		Items:   []api.HsmProfileUpdate{{Name: "yubi-1", Kind: api.Usb, Vendor: api.Yubihsm, Node: new(nodeHostName), Pin: &s.pin}},
+		Version: current.Version,
+	}
+	for _, req := range []struct {
+		method, path string
+		body         any
+	}{{http.MethodPut, "/hsm", profiles}, {http.MethodPost, "/hsm/yubi-1/test", api.HsmTestRequest{SelfTest: new(true)}}} {
+		rec := a.do(t, session, req.method, req.path, req.body)
+		if rec.Code >= http.StatusInternalServerError && rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s: status %d", req.method, req.path, rec.Code)
+		}
+		s.check(t, req.method+" "+req.path, dump(rec))
+	}
+	stored := &corev1.Secret{}
+	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-yubi-1-pin"}, stored); err != nil || string(stored.Data[hsm.PINKey]) != s.pin {
+		t.Errorf("the PIN Secret of the profile: %v; want the PIN stored", err)
+	}
+
+	for _, path := range []string{"/cluster", "/recovery-kit", "/appliance", "/status", "/node", "/access", "/hsm", "/audit?limit=100"} {
 		rec := a.do(t, session, http.MethodGet, path, nil)
 		if rec.Code >= http.StatusInternalServerError {
 			t.Errorf("GET %s: status %d", path, rec.Code)

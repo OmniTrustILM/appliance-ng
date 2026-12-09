@@ -303,3 +303,29 @@ func TestOperator(t *testing.T) {
 		t.Error("Operator() of a release without the operator: want false")
 	}
 }
+
+// TestHsmImagesListedInTheSystemBundle needs the HSM images in the system bundle, which carries the manager that renders
+// them.
+func TestHsmImagesListedInTheSystemBundle(t *testing.T) {
+	const provider = "hub.omnitrustregistry.com/ilm-private/provider:1"
+	withProvider := func() (*Manifest, fstest.MapFS) {
+		m, files := validManifest()
+		m.Images = append(m.Images, Image{Ref: provider, Digest: "sha256:5", Bundle: BundleSystem})
+		return m, files
+	}
+	m, files := withProvider()
+	m.Hsm = &HsmImages{Provider: provider, Sidecars: map[string]string{"yubihsm": "hub.omnitrustregistry.com/ilm-private/missing:1"}}
+	assertOneError(t, Validate(m, files), "hsm", "hub.omnitrustregistry.com/ilm-private/missing:1", "not listed")
+
+	m, files = withProvider()
+	m.Images = append(m.Images, Image{Ref: "hub.omnitrustregistry.com/ilm-private/sidecar:1", Digest: "sha256:6", Bundle: BundlePlatform})
+	m.Hsm = &HsmImages{Provider: provider, Sidecars: map[string]string{"yubihsm": "hub.omnitrustregistry.com/ilm-private/sidecar:1"}}
+	assertOneError(t, Validate(m, files), "hub.omnitrustregistry.com/ilm-private/sidecar:1", "system")
+
+	m, files = withProvider()
+	m.Images = append(m.Images, Image{Ref: "hub.omnitrustregistry.com/ilm-private/sidecar:1", Digest: "sha256:6", Bundle: BundleSystem})
+	m.Hsm = &HsmImages{Provider: provider, Sidecars: map[string]string{"yubihsm": "hub.omnitrustregistry.com/ilm-private/sidecar:1"}}
+	if err := Validate(m, files); err != nil {
+		t.Errorf("HSM images in the system bundle: %v", err)
+	}
+}

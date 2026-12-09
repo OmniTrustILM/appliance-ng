@@ -1,0 +1,284 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { stubApi } from '../../setup/test-utils';
+import { HsmPage } from './HsmPage';
+
+const HSM = '/appliance/api/v1/hsm';
+const nodes = [
+  { hostName: 'ilm1.example.com', tags: ['hsm'] },
+  { hostName: 'ilm2.example.com', tags: [] },
+];
+const cluster = { nodes };
+const yubi = {
+  name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', pinSet: true,
+  status: { available: true, devicePresent: true, token: 'UP', lastRecovery: '2026-12-01T10:00:00Z' },
+};
+const soft = { name: 'soft-1', kind: 'network', vendor: 'softhsm', nodeTag: 'hsm', pinSet: true };
+const list = (items: object[]) => [200, { items, version: 'v1' }] as const;
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('HsmPage', () => {
+  it('lists the profiles with placement, status and PIN state, never a PIN', async () => {
+    stubApi({ [`GET ${HSM}`]: list([yubi, soft]), 'GET /appliance/api/v1/cluster': [200, cluster] });
+    render(<HsmPage />);
+    expect(await screen.findByText('yubi-1')).toBeInTheDocument();
+    expect(screen.getByText('USB, YubiHSM, on node ilm1.example.com')).toBeInTheDocument();
+    expect(screen.getByText('Available')).toBeInTheDocument();
+    expect(screen.getByText('Device present: yes')).toBeInTheDocument();
+    expect(screen.getByText('Token: UP')).toBeInTheDocument();
+    expect(screen.getByText(/Last recovery: /)).toBeInTheDocument();
+    expect(screen.getByText('Network, SoftHSM (test token), on nodes tagged hsm')).toBeInTheDocument();
+    expect(screen.getByText('Not checked yet')).toBeInTheDocument();
+    expect(screen.getAllByText('PIN set')).toHaveLength(2);
+  });
+
+  it('says when there are no profiles and reports a list that cannot be read', async () => {
+    stubApi({ [`GET ${HSM}`]: [409, { code: 'not_set_up', message: 'Setup is not done.' }], 'GET /appliance/api/v1/cluster': [200, cluster] });
+    render(<HsmPage />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Setup is not done.');
+    expect(screen.queryByRole('button', { name: 'Add the profile' })).not.toBeInTheDocument();
+  });
+
+  it('offers no form until the profiles have loaded', async () => {
+    let answer: (value: Response) => void = () => undefined;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+    render(<HsmPage />);
+    expect(screen.queryByRole('button', { name: 'Add the profile' })).not.toBeInTheDocument();
+    answer(new Response('{}', { status: 500 }));
+  });
+
+  it('adds a USB profile on a node of the cluster with a required PIN', async () => {
+    let items: object[] = [];
+    const { sent } = stubApi({
+      [`GET ${HSM}`]: () => list(items),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: (body) => {
+        items = (body as { items: object[] }).items.map((i) => ({ ...i, pinSet: true }));
+        return [202];
+      },
+    });
+    render(<HsmPage />);
+    await screen.findByText(/no hsm profiles/i);
+    const submit = screen.getByRole('button', { name: 'Add the profile' });
+    expect(submit).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Name'), 'yubi-1');
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
+    expect(submit).toBeDisabled();
+    expect(screen.getByText(/four-hex-digit authentication key ID followed by its password/i)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('PIN'), '0001password');
+    await userEvent.click(submit);
+    expect(await screen.findByText('PIN set')).toBeInTheDocument();
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', pin: '0001password' }], version: 'v1' }]);
+    expect(screen.getByLabelText('Name')).toHaveValue('');
+    expect(screen.getByLabelText('PIN')).toHaveValue('');
+  });
+
+  it('adds a network profile as a test token, optionally on the nodes with a tag', async () => {
+    const { sent } = stubApi({
+      [`GET ${HSM}`]: list([]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: [202],
+    });
+    render(<HsmPage />);
+    await screen.findByText(/no hsm profiles/i);
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+    expect(screen.queryByLabelText('Node')).not.toBeInTheDocument();
+    expect(screen.getByText(/softhsm is a test token/i)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Name'), 'soft-1');
+    await userEvent.type(screen.getByLabelText('PIN'), '1234');
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+    await userEvent.selectOptions(screen.getByLabelText('Nodes with the tag'), 'hsm');
+    await userEvent.type(screen.getByLabelText('Name'), 'soft-2');
+    await userEvent.type(screen.getByLabelText('PIN'), '1234');
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    expect(sent[`PUT ${HSM}`]).toEqual([
+      { items: [{ name: 'soft-1', kind: 'network', vendor: 'softhsm', pin: '1234' }], version: 'v1' },
+      { items: [{ name: 'soft-2', kind: 'network', vendor: 'softhsm', nodeTag: 'hsm', pin: '1234' }], version: 'v1' },
+    ]);
+  });
+
+  it('edits a profile without showing its PIN and keeps the PIN when the field stays empty', async () => {
+    const { sent } = stubApi({
+      [`GET ${HSM}`]: list([yubi, soft]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: [202],
+    });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
+    expect(screen.getByRole('heading', { name: 'Edit yubi-1' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Name')).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('PIN')).toHaveValue('');
+    expect(screen.getByText('Leave empty to keep the current PIN.')).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm2.example.com');
+    await userEvent.click(screen.getByRole('button', { name: 'Save the profile' }));
+    expect(await screen.findByRole('heading', { name: 'Add an HSM profile' })).toBeInTheDocument();
+    expect(sent[`PUT ${HSM}`]).toEqual([{
+      items: [
+        { name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm2.example.com' },
+        { name: 'soft-1', kind: 'network', vendor: 'softhsm', nodeTag: 'hsm' },
+      ],
+      version: 'v1',
+    }]);
+  });
+
+  it('sends a new PIN on an edit', async () => {
+    const { sent } = stubApi({ [`GET ${HSM}`]: list([yubi]), 'GET /appliance/api/v1/cluster': [200, cluster], [`PUT ${HSM}`]: [202] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
+    await userEvent.type(screen.getByLabelText('PIN'), '0001next');
+    await userEvent.click(screen.getByRole('button', { name: 'Save the profile' }));
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', pin: '0001next' }], version: 'v1' }]);
+  });
+
+  it('offers no new PIN for a SoftHSM test token, which keeps the one it was created with', async () => {
+    stubApi({ [`GET ${HSM}`]: list([soft]), 'GET /appliance/api/v1/cluster': [200, cluster] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit soft-1' }));
+    expect(screen.queryByLabelText('PIN')).not.toBeInTheDocument();
+    expect(screen.getByText(/remove the profile and add it again/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save the profile' })).toBeEnabled();
+  });
+
+  it('asks to reload when the profiles were changed meanwhile', async () => {
+    stubApi({
+      [`GET ${HSM}`]: list([soft]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: [409, { code: 'hsm_changed', message: 'The HSM profiles were changed meanwhile. Reload them and make the change again.' }],
+    });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove soft-1' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/changed meanwhile.*reload/i);
+    expect(screen.getByText('soft-1')).toBeInTheDocument();
+  });
+
+  it('needs a new PIN when an edit changes the kind', async () => {
+    const { sent } = stubApi({ [`GET ${HSM}`]: list([soft]), 'GET /appliance/api/v1/cluster': [200, cluster], [`PUT ${HSM}`]: [202] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit soft-1' }));
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'usb');
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
+    const save = screen.getByRole('button', { name: 'Save the profile' });
+    expect(save).toBeDisabled();
+    expect(screen.queryByText('Leave empty to keep the current PIN.')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('PIN'), '0001pw');
+    await userEvent.click(save);
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'soft-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', pin: '0001pw' }], version: 'v1' }]);
+  });
+
+  it('shows the field error of a refused profile at its field', async () => {
+    stubApi({
+      [`GET ${HSM}`]: list([soft]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: [400, { code: 'invalid', message: 'HSM profile yubi-2: node is not in the cluster.', field: 'items[1].node' }],
+    });
+    render(<HsmPage />);
+    await screen.findByText('soft-1');
+    await userEvent.type(screen.getByLabelText('Name'), 'yubi-2');
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm2.example.com');
+    await userEvent.type(screen.getByLabelText('PIN'), '0001pw');
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    const message = await screen.findByText('HSM profile yubi-2: node is not in the cluster.');
+    expect(message).toHaveAttribute('role', 'alert');
+    expect(screen.getByLabelText('Node')).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('shows other refusals and an unreachable appliance above the form', async () => {
+    const { mock } = stubApi({
+      [`GET ${HSM}`]: list([]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: [403, { code: 'forbidden', message: 'Refused.' }],
+    });
+    render(<HsmPage />);
+    await screen.findByText(/no hsm profiles/i);
+    await userEvent.type(screen.getByLabelText('Name'), 'a');
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
+    await userEvent.type(screen.getByLabelText('PIN'), '1');
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Refused.');
+    mock.mockRejectedValue(new TypeError('down'));
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    expect(await screen.findByText(/cannot be reached/i)).toBeInTheDocument();
+  });
+
+  it('tests a profile and shows the result', async () => {
+    const { sent } = stubApi({
+      [`GET ${HSM}`]: list([yubi]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`POST ${HSM}/yubi-1/test`]: (body) => ((body as { selfTest?: boolean } | undefined)?.selfTest
+        ? [200, { ok: false, token: 'UP', reason: 'sign' }]
+        : [200, { ok: true, token: 'UP' }]),
+    });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Test yubi-1' }));
+    expect(await screen.findByText(/the token is up/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('checkbox', { name: /also generate a key, sign and destroy it/i }));
+    await userEvent.click(screen.getByRole('button', { name: 'Test yubi-1' }));
+    expect(await screen.findByText(/signing with the generated key failed/i)).toBeInTheDocument();
+    expect(sent[`POST ${HSM}/yubi-1/test`]).toEqual([{ selfTest: false }, { selfTest: true }]);
+  });
+
+  it('reports a test that cannot run', async () => {
+    stubApi({
+      [`GET ${HSM}`]: list([yubi]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`POST ${HSM}/yubi-1/test`]: [503, { code: 'hsm_unavailable', message: 'HSM tests are not available.' }],
+    });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Test yubi-1' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('HSM tests are not available.');
+  });
+
+  it('shows why a profile is unavailable and that its placement needs editing when its node is gone', async () => {
+    stubApi({
+      [`GET ${HSM}`]: list([
+        { ...yubi, node: 'gone.example.com', status: { available: false, reason: 'NodeNotInCluster' } },
+        { ...yubi, name: 'yubi-2', status: { available: false, devicePresent: false, reason: 'DeviceAbsent' } },
+        { ...soft, status: { available: false, reason: 'ConnectorNotReady' } },
+      ]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+    });
+    render(<HsmPage />);
+    expect(await screen.findAllByText('Unavailable')).toHaveLength(3);
+    expect(screen.getByText(/node is not in the cluster.*edit the profile to place it on another node/i)).toBeInTheDocument();
+    expect(screen.getByText(/device is not plugged in or not seen by the node/i)).toBeInTheDocument();
+    expect(screen.getByText(/connector is not ready/i)).toBeInTheDocument();
+    expect(screen.getByText('Device present: no')).toBeInTheDocument();
+  });
+
+  it('keeps the missing node chosen when a profile whose node is gone is edited', async () => {
+    stubApi({
+      [`GET ${HSM}`]: list([{ ...yubi, node: 'gone.example.com', status: { available: false, reason: 'NodeNotInCluster' } }]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+    });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
+    expect(screen.getByLabelText('Node')).toHaveValue('gone.example.com');
+    expect(within(screen.getByLabelText('Node')).getByRole('option', { name: 'gone.example.com (not in the cluster)' })).toBeInTheDocument();
+  });
+
+  it('removes a profile after the confirmation', async () => {
+    let items = [yubi, soft];
+    const { sent } = stubApi({
+      [`GET ${HSM}`]: () => list(items),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: (body) => {
+        items = (body as { items: typeof items }).items.map((i) => ({ ...soft, ...i }));
+        return [202];
+      },
+    });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove yubi-1' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(sent[`PUT ${HSM}`]).toBeUndefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove yubi-1' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await vi.waitFor(() => expect(screen.queryByText('yubi-1')).not.toBeInTheDocument());
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'soft-1', kind: 'network', vendor: 'softhsm', nodeTag: 'hsm' }], version: 'v1' }]);
+  });
+});

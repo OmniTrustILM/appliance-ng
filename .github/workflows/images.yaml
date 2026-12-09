@@ -59,6 +59,20 @@ on:
           trusting that key; both are kept as the system-update-<arch> artifact.
         type: string
         default: ''
+    secrets:
+      CONTAINER_REGISTRY_USERNAME:
+        description: User that pulls the HSM connector images from hub.omnitrustregistry.com into the image cache.
+        required: true
+      CONTAINER_REGISTRY_PASSWORD:
+        description: Password of CONTAINER_REGISTRY_USERNAME.
+        required: true
+      # The release-signing environment supplies these to the job; declared so that callers need not pass them.
+      SECUREBOOT_UKI_KEY:
+        required: false
+      SECUREBOOT_UKI_CERT:
+        required: false
+      SECUREBOOT_PCR_KEY:
+        required: false
 
 defaults:
   run:
@@ -171,6 +185,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image cache holds the HSM connector images from the private ilm-private repository.
+      - name: Log in to the ILM registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: hub.omnitrustregistry.com
+          username: ${{ secrets.CONTAINER_REGISTRY_USERNAME }}
+          password: ${{ secrets.CONTAINER_REGISTRY_PASSWORD }}
 
       # The private key stays in this job; the manager built next trusts only the public key.
       - name: Make a throw-away bundle key

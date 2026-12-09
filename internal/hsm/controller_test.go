@@ -1,0 +1,593 @@
+package hsm_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/managedfields"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	v1alpha1 "github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
+)
+
+const yubiHSM corev1.ResourceName = "devic.es/yubihsm"
+
+var podLabels = map[string]string{"app.kubernetes.io/instance": "hsm-yubi-1"}
+
+// fakeTokens answers the token status of each profile from status.
+type fakeTokens struct{ status map[string]string }
+
+func (f *fakeTokens) Token(_ context.Context, _ *corev1.Pod, profile string) (string, error) {
+	return f.status[profile], nil
+}
+
+// harness is a reconciler over a fake cluster with one USB profile on node n1, its ready Connector and one pod.
+type harness struct {
+	t      *testing.T
+	c      client.Client
+	r      *hsm.Reconciler
+	now    time.Time
+	tokens *fakeTokens
+}
+
+func newHarness(t *testing.T, profiles ...v1alpha1.HsmProfile) *harness {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, v1alpha1.AddToScheme, otilm.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(profiles) == 0 {
+		profiles = []v1alpha1.HsmProfile{usb("yubi-1", "n1.example.com")}
+	}
+	a := &v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName, UID: "appliance-uid"}, Spec: *spec(profiles...)}
+	// The deduced type converter alone: client-go's would refuse the NetworkPolicy's status the fake client adds.
+	c := fake.NewClientBuilder().WithScheme(scheme).WithTypeConverters(managedfields.NewDeducedTypeConverter()).
+		WithStatusSubresource(&v1alpha1.Appliance{}, &otilm.Connector{}, &corev1.Pod{}).
+		WithObjects(a, node("n1", 1), &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "hsm-yubi-1", Namespace: hsm.Namespace},
+			Spec:       appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: podLabels}},
+		}).Build()
+	h := &harness{t: t, c: c, now: time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC), tokens: &fakeTokens{status: map[string]string{}}}
+	h.r = &hsm.Reconciler{Client: c, APIReader: c, Images: &images, Tokens: h.tokens, Now: func() time.Time { return h.now }}
+	h.reconcile()
+	h.connectorRunning("hsm-yubi-1")
+	h.reconcile()
+	return h
+}
+
+func node(name string, devices int64) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{
+			yubiHSM: *resource.NewQuantity(devices, resource.DecimalSI),
+		}},
+	}
+}
+
+func (h *harness) reconcile() {
+	h.t.Helper()
+	res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ApplianceName}})
+	if err != nil {
+		h.t.Fatalf("reconcile: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		h.t.Errorf("reconcile asks for no requeue; the token status is polled")
+	}
+}
+
+func (h *harness) connectorRunning(name string) {
+	h.t.Helper()
+	c := &otilm.Connector{}
+	if err := h.c.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: name}, c); err != nil {
+		h.t.Fatal(err)
+	}
+	c.Status.Phase = otilm.ConnectorPhaseRunning
+	c.Status.ObservedGeneration = c.Generation
+	if err := h.c.Status().Update(context.Background(), c); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) setDevices(n int64) {
+	h.t.Helper()
+	kn := &corev1.Node{}
+	if err := h.c.Get(context.Background(), client.ObjectKey{Name: "n1"}, kn); err != nil {
+		h.t.Fatal(err)
+	}
+	kn.Status.Allocatable[yubiHSM] = *resource.NewQuantity(n, resource.DecimalSI)
+	if err := h.c.Status().Update(context.Background(), kn); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// pod creates the connector's pod, started now, whose broker is ready unless waiting carries its waiting state.
+func (h *harness) pod(name string, waiting *corev1.ContainerStateWaiting) *corev1.Pod {
+	h.t.Helper()
+	ctx := context.Background()
+	p := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: hsm.Namespace, Labels: podLabels},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "connector"}, {Name: "broker-yubihsm"}}},
+	}
+	if err := h.c.Create(ctx, p); err != nil {
+		h.t.Fatal(err)
+	}
+	broker := corev1.ContainerStatus{Name: "broker-yubihsm", Ready: waiting == nil}
+	if waiting != nil {
+		broker.State.Waiting = waiting
+	}
+	p.Status = corev1.PodStatus{
+		Phase:             corev1.PodRunning,
+		StartTime:         &metav1.Time{Time: h.now},
+		ContainerStatuses: []corev1.ContainerStatus{{Name: "connector", Ready: true}, broker},
+		Conditions: []corev1.PodCondition{{
+			Type: corev1.PodReady, Status: corev1.ConditionStatus(map[bool]string{true: "True", false: "False"}[waiting == nil]),
+			LastTransitionTime: metav1.Time{Time: h.now},
+		}},
+	}
+	if err := h.c.Status().Update(ctx, p); err != nil {
+		h.t.Fatal(err)
+	}
+	return p
+}
+
+func (h *harness) exists(p *corev1.Pod) bool {
+	h.t.Helper()
+	err := h.c.Get(context.Background(), client.ObjectKeyFromObject(p), &corev1.Pod{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		h.t.Fatal(err)
+	}
+	return err == nil
+}
+
+func (h *harness) status(name string) v1alpha1.HsmProfileStatus {
+	h.t.Helper()
+	a := &v1alpha1.Appliance{}
+	if err := h.c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		h.t.Fatal(err)
+	}
+	for _, s := range a.Status.Hsm {
+		if s.Name == name {
+			return s
+		}
+	}
+	h.t.Fatalf("no status of profile %s in %+v", name, a.Status.Hsm)
+	return v1alpha1.HsmProfileStatus{}
+}
+
+var usbPathError = &corev1.ContainerStateWaiting{
+	Reason:  "CreateContainerError",
+	Message: `failed to generate container spec: lstat /dev/bus/usb/001/004: no such file or directory`,
+}
+
+func TestReconcilesTheConnectorsOfTheProfiles(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	ns := &corev1.Namespace{}
+	if err := h.c.Get(ctx, client.ObjectKey{Name: hsm.Namespace}, ns); err != nil || ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
+		t.Errorf("namespace %v, err %v; want ilm-hsm enforcing restricted", ns.Labels, err)
+	}
+	if err := h.c.Get(ctx, client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-connectors"}, &networkingv1.NetworkPolicy{}); err != nil {
+		t.Errorf("network policy: %v", err)
+	}
+	c := &otilm.Connector{}
+	if err := h.c.Get(ctx, client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-yubi-1"}, c); err != nil {
+		t.Fatal(err)
+	}
+	if ref := metav1.GetControllerOf(c); ref == nil || ref.Name != v1alpha1.ApplianceName {
+		t.Errorf("connector controller %v, want the Appliance", ref)
+	}
+	if got := h.status("yubi-1"); !got.Available || got.DevicePresent == nil || !*got.DevicePresent {
+		t.Errorf("status %+v, want available with its device present", got)
+	}
+
+	// Removing the profile deletes its Connector, but none the manager does not control.
+	a := &v1alpha1.Appliance{}
+	if err := h.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		t.Fatal(err)
+	}
+	foreign := &otilm.Connector{ObjectMeta: metav1.ObjectMeta{Name: "hsm-foreign", Namespace: hsm.Namespace}}
+	if err := h.c.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	a.Spec.Hsm = nil
+	if err := h.c.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if err := h.c.Get(ctx, client.ObjectKeyFromObject(c), &otilm.Connector{}); !apierrors.IsNotFound(err) {
+		t.Errorf("connector of a removed profile: %v, want it deleted", err)
+	}
+	if err := h.c.Get(ctx, client.ObjectKeyFromObject(foreign), &otilm.Connector{}); err != nil {
+		t.Errorf("a connector the manager does not control: %v, want it kept", err)
+	}
+	if err := h.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil || len(a.Status.Hsm) != 0 {
+		t.Errorf("status %+v, err %v; want no HSM profiles", a.Status.Hsm, err)
+	}
+}
+
+func TestOwnsOnlyItsConnectors(t *testing.T) {
+	h := newHarness(t)
+	other := &otilm.Connector{ObjectMeta: metav1.ObjectMeta{Name: "hsm-old", Namespace: hsm.Namespace}}
+	a := &v1alpha1.Appliance{}
+	if err := h.c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := controllerutil.SetControllerReference(a, other, h.c.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.c.Create(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if err := h.c.Get(context.Background(), client.ObjectKeyFromObject(other), &otilm.Connector{}); !apierrors.IsNotFound(err) {
+		t.Errorf("a controlled connector of no profile: %v, want it deleted", err)
+	}
+}
+
+func TestRecreatesPodAfterDeviceReplug(t *testing.T) {
+	h := newHarness(t)
+	p := h.pod("before", nil)
+
+	h.setDevices(0)
+	h.now = h.now.Add(time.Minute)
+	h.reconcile()
+	if got := h.status("yubi-1"); got.Available || got.DevicePresent == nil || *got.DevicePresent || got.Reason == "" {
+		t.Errorf("status %+v, want unavailable without its device", got)
+	}
+	if !h.exists(p) {
+		t.Fatal("the pod was recreated while the device is unplugged")
+	}
+
+	h.setDevices(1)
+	h.now = h.now.Add(time.Minute)
+	h.reconcile()
+	if h.exists(p) {
+		t.Fatal("the pod started before the re-plug was kept")
+	}
+	if got := h.status("yubi-1"); got.LastRecovery == nil || !got.LastRecovery.Time.Equal(h.now) {
+		t.Errorf("last recovery %v, want %v", got.LastRecovery, h.now)
+	}
+
+	// The replacement started after the re-plug, so it stays.
+	h.now = h.now.Add(time.Minute)
+	after := h.pod("after", nil)
+	h.reconcile()
+	if !h.exists(after) {
+		t.Error("the pod started after the re-plug was recreated")
+	}
+}
+
+func TestRecreatesPodOnCreateContainerErrorUSBPath(t *testing.T) {
+	h := newHarness(t)
+	other := h.pod("other-error", &corev1.ContainerStateWaiting{Reason: "CreateContainerError", Message: "image config"})
+	h.reconcile()
+	if !h.exists(other) {
+		t.Fatal("a pod failing for another reason was recreated")
+	}
+	if err := h.c.Delete(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+
+	p := h.pod("usb-error", usbPathError)
+	h.reconcile()
+	if h.exists(p) {
+		t.Fatal("the pod that cannot open its USB path was kept")
+	}
+	if got := h.status("yubi-1"); got.LastRecovery == nil {
+		t.Error("no last recovery recorded")
+	}
+}
+
+func TestRecreatesOnTokenNotPresent(t *testing.T) {
+	h := newHarness(t)
+	// A broker that is not ready yet publishes no token either.
+	starting := h.pod("starting", &corev1.ContainerStateWaiting{Reason: "ContainerCreating"})
+	h.tokens.status["yubi-1"] = "DOWN"
+	h.reconcile()
+	if !h.exists(starting) {
+		t.Fatal("the pod whose broker is not ready was recreated")
+	}
+	if err := h.c.Delete(context.Background(), starting); err != nil {
+		t.Fatal(err)
+	}
+
+	p := h.pod("p", nil)
+	h.tokens.status["yubi-1"] = "UP"
+	h.reconcile()
+	if !h.exists(p) || h.status("yubi-1").Token != "UP" {
+		t.Fatalf("pod kept %v, token %q; want the pod kept and the token UP", h.exists(p), h.status("yubi-1").Token)
+	}
+
+	h.tokens.status["yubi-1"] = "DOWN"
+	h.reconcile()
+	if h.exists(p) {
+		t.Fatal("the pod whose provider reports no token was kept")
+	}
+	if got := h.status("yubi-1"); got.Token != "DOWN" || got.Available {
+		t.Errorf("status %+v, want token DOWN and unavailable", got)
+	}
+}
+
+func TestBacksOffAfterRepeatedRecreation(t *testing.T) {
+	h := newHarness(t)
+	recreated := func(name string) bool {
+		t.Helper()
+		p := h.pod(name, usbPathError)
+		h.reconcile()
+		if h.exists(p) {
+			if err := h.c.Delete(context.Background(), p); err != nil {
+				t.Fatal(err)
+			}
+			return false
+		}
+		return true
+	}
+	if !recreated("p1") {
+		t.Fatal("the first recreation was held back")
+	}
+	if recreated("p2") {
+		t.Fatal("a second recreation at once was not held back")
+	}
+	h.now = h.now.Add(30 * time.Second)
+	if !recreated("p3") {
+		t.Fatal("the recreation after 30s was held back")
+	}
+	h.now = h.now.Add(30 * time.Second)
+	if recreated("p4") {
+		t.Fatal("the backoff did not double")
+	}
+	h.now = h.now.Add(30 * time.Second)
+	if !recreated("p5") {
+		t.Fatal("the recreation after 60s was held back")
+	}
+
+	// A pod that stays healthy long enough resets the backoff.
+	healthy := h.pod("healthy", nil)
+	h.reconcile()
+	h.now = h.now.Add(15 * time.Minute)
+	h.reconcile()
+	if err := h.c.Delete(context.Background(), healthy); err != nil {
+		t.Fatal(err)
+	}
+	if !recreated("p6") {
+		t.Fatal("the first recreation after a healthy pod was held back")
+	}
+	h.now = h.now.Add(30 * time.Second)
+	if !recreated("p7") {
+		t.Fatal("the backoff was not reset by a healthy pod")
+	}
+}
+
+func TestUnavailableWhenNodeLost(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.pod("p", usbPathError)
+	if err := h.c.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if got := h.status("yubi-1"); got.Available || got.Reason == "" {
+		t.Errorf("status %+v, want unavailable with a reason", got)
+	}
+	if !h.exists(p) {
+		t.Error("the pod of a lost node was recreated")
+	}
+	c := &otilm.Connector{}
+	if err := h.c.Get(ctx, client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-yubi-1"}, c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Spec.NodeSelector[corev1.LabelHostname] != "n1" {
+		t.Errorf("node selector %v, want the connector left on n1", c.Spec.NodeSelector)
+	}
+
+	// A node gone from the spec reads unavailable too.
+	a := &v1alpha1.Appliance{}
+	if err := h.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		t.Fatal(err)
+	}
+	a.Spec.Cluster.Nodes = a.Spec.Cluster.Nodes[1:]
+	if err := h.c.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.c.Create(ctx, node("n1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if got := h.status("yubi-1"); got.Available || got.Reason == "" {
+		t.Errorf("status %+v, want unavailable with a reason", got)
+	}
+	if !h.exists(p) {
+		t.Error("the pod of a node gone from the spec was recreated")
+	}
+}
+
+func TestProfileWithoutImagesReadsNotRendered(t *testing.T) {
+	h := newHarness(t)
+	h.r.Images = nil
+	a := &v1alpha1.Appliance{}
+	if err := h.c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		t.Fatal(err)
+	}
+	a.Spec.Hsm = []v1alpha1.HsmProfile{network("soft", "")}
+	if err := h.c.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if got := h.status("soft"); got.Available || got.Reason != hsm.ReasonNotRendered || got.DevicePresent != nil {
+		t.Errorf("status %+v, want not rendered and no device", got)
+	}
+}
+
+func TestBackoffSurvivesARestart(t *testing.T) {
+	h := newHarness(t)
+	first := h.pod("first", usbPathError)
+	h.reconcile()
+	if h.exists(first) {
+		t.Fatal("the first recreation was held back")
+	}
+
+	// A new leader knows the last recreation only from the status.
+	h.r = &hsm.Reconciler{Client: h.c, APIReader: h.c, Images: &images, Tokens: h.tokens, Now: func() time.Time { return h.now }}
+	second := h.pod("second", usbPathError)
+	h.reconcile()
+	if !h.exists(second) {
+		t.Fatal("a restarted reconciler recreated the pod again at once")
+	}
+	h.now = h.now.Add(30 * time.Second)
+	h.reconcile()
+	if h.exists(second) {
+		t.Fatal("the recreation after the backoff was held back")
+	}
+}
+
+// TestUnavailableWhileTheNodeIsDrained reads a profile unavailable while the operator reports its connector without a
+// ready pod, as it does while a system update drains and reboots the profile's node.
+func TestUnavailableWhileTheNodeIsDrained(t *testing.T) {
+	h := newHarness(t)
+	h.pod("p", nil)
+	h.tokens.status["yubi-1"] = "UP"
+	h.reconcile()
+	if got := h.status("yubi-1"); !got.Available {
+		t.Fatalf("status %+v, want available before the drain", got)
+	}
+	c := &otilm.Connector{}
+	if err := h.c.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-yubi-1"}, c); err != nil {
+		t.Fatal(err)
+	}
+	c.Status.Phase = otilm.ConnectorPhaseFailed
+	if err := h.c.Status().Update(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if got := h.status("yubi-1"); got.Available || got.Reason != hsm.ReasonConnectorNotReady {
+		t.Errorf("status %+v, want unavailable with %s", got, hsm.ReasonConnectorNotReady)
+	}
+}
+
+// TestReplugSeenAcrossALeaderChange recreates the pod when the device was seen missing by the previous leader and is
+// back before the new leader's first pass.
+func TestReplugSeenAcrossALeaderChange(t *testing.T) {
+	h := newHarness(t)
+	p := h.pod("before", nil)
+	h.setDevices(0)
+	h.now = h.now.Add(time.Minute)
+	h.reconcile()
+
+	h.r = &hsm.Reconciler{Client: h.c, APIReader: h.c, Images: &images, Tokens: h.tokens, Now: func() time.Time { return h.now }}
+	h.setDevices(1)
+	h.now = h.now.Add(time.Minute)
+	h.reconcile()
+	if h.exists(p) {
+		t.Fatal("the pod started before the re-plug was kept by the new leader")
+	}
+}
+
+// TestNoRecreationWhileTheDeviceIsAbsent keeps the pod while its device is missing, though its container cannot open
+// the device node or its provider reports no token: a new pod could not get the device either.
+func TestNoRecreationWhileTheDeviceIsAbsent(t *testing.T) {
+	for name, waiting := range map[string]*corev1.ContainerStateWaiting{"device node missing": usbPathError, "token down": nil} {
+		h := newHarness(t)
+		h.setDevices(0)
+		h.tokens.status["yubi-1"] = "DOWN"
+		p := h.pod("p", waiting)
+		h.reconcile()
+		if !h.exists(p) {
+			t.Errorf("%s: the pod was recreated while the device is absent", name)
+		}
+		if got := h.status("yubi-1"); got.LastRecovery != nil {
+			t.Errorf("%s: last recovery %v, want none", name, got.LastRecovery)
+		}
+	}
+}
+
+// TestStatusOfAProfileChangedMeanwhileIsNotWritten drops the observation of a profile whose settings changed between
+// the observation and the status write: its new pod is observed by the next pass.
+func TestStatusOfAProfileChangedMeanwhileIsNotWritten(t *testing.T) {
+	h := newHarness(t, usb("yubi-1", "n1.example.com"), network("soft", ""))
+	ctx := context.Background()
+	gets := 0
+	h.r.Client = interceptor.NewClient(h.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1alpha1.Appliance); ok {
+				// The status write reads the Appliance second; yubi-1 moves to n2 before it does.
+				if gets++; gets == 2 {
+					a := &v1alpha1.Appliance{}
+					if err := c.Get(ctx, key, a); err != nil {
+						return err
+					}
+					a.Spec.Hsm[0].Node = "n2.example.com"
+					if err := c.Update(ctx, a); err != nil {
+						return err
+					}
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	a := &v1alpha1.Appliance{}
+	if err := h.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		t.Fatal(err)
+	}
+	a.Status.Hsm = nil
+	if err := h.c.Status().Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	h.pod("p", nil)
+	h.tokens.status["yubi-1"] = "UP"
+	h.reconcile()
+	if err := h.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Status.Hsm) != 1 || a.Status.Hsm[0].Name != "soft" {
+		t.Errorf("status %+v, want only the unchanged profile soft", a.Status.Hsm)
+	}
+}
+
+// TestAFailedObservationKeepsTheOthers writes the status of the profiles that were observed, with the recovery of
+// one, when another profile cannot be observed; that one keeps its previous status.
+func TestAFailedObservationKeepsTheOthers(t *testing.T) {
+	h := newHarness(t, network("soft", ""), usb("yubi-1", "n1.example.com"))
+	h.r.APIReader = interceptor.NewClient(h.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*otilm.Connector); ok && key.Name == "hsm-soft" {
+				return errors.New("api server unavailable")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	before := h.status("soft")
+	p := h.pod("p", usbPathError)
+	_, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ApplianceName}})
+	if err == nil {
+		t.Fatal("want the failed observation reported")
+	}
+	if h.exists(p) {
+		t.Fatal("the pod of the observed profile was not recreated")
+	}
+	if got := h.status("yubi-1"); got.LastRecovery == nil || !got.LastRecovery.Time.Equal(h.now) {
+		t.Errorf("status %+v, want the recovery recorded", got)
+	}
+	if got := h.status("soft"); !equality.Semantic.DeepEqual(got, before) {
+		t.Errorf("status of soft %+v, want the previous %+v", got, before)
+	}
+}

@@ -135,6 +135,8 @@ const (
 	AuditEntryActionClusterNodeTags        AuditEntryAction = "cluster-node-tags"
 	AuditEntryActionClusterShutdown        AuditEntryAction = "cluster-shutdown"
 	AuditEntryActionDependencyTest         AuditEntryAction = "dependency-test"
+	AuditEntryActionHsmSet                 AuditEntryAction = "hsm-set"
+	AuditEntryActionHsmTest                AuditEntryAction = "hsm-test"
 	AuditEntryActionKubeconfigIssue        AuditEntryAction = "kubeconfig-issue"
 	AuditEntryActionKubeconfigRevoke       AuditEntryAction = "kubeconfig-revoke"
 	AuditEntryActionMailRemove             AuditEntryAction = "mail-remove"
@@ -223,6 +225,10 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionClusterShutdown:
 		return true
 	case AuditEntryActionDependencyTest:
+		return true
+	case AuditEntryActionHsmSet:
+		return true
+	case AuditEntryActionHsmTest:
 		return true
 	case AuditEntryActionKubeconfigIssue:
 		return true
@@ -695,6 +701,81 @@ func (e DependencyTestResultReason) Valid() bool {
 	case DependencyUnreachable:
 		return true
 	case DependencyUntrusted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HsmKind.
+const (
+	Network HsmKind = "network"
+	Usb     HsmKind = "usb"
+)
+
+// Valid indicates whether the value is a known member of the HsmKind enum.
+func (e HsmKind) Valid() bool {
+	switch e {
+	case Network:
+		return true
+	case Usb:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HsmTestResultReason.
+const (
+	HsmTestResultReasonDestroy     HsmTestResultReason = "destroy"
+	HsmTestResultReasonGenerate    HsmTestResultReason = "generate"
+	HsmTestResultReasonNoPin       HsmTestResultReason = "no_pin"
+	HsmTestResultReasonNoToken     HsmTestResultReason = "no_token"
+	HsmTestResultReasonNotRunning  HsmTestResultReason = "not_running"
+	HsmTestResultReasonRollingOut  HsmTestResultReason = "rolling_out"
+	HsmTestResultReasonSign        HsmTestResultReason = "sign"
+	HsmTestResultReasonTokenDown   HsmTestResultReason = "token_down"
+	HsmTestResultReasonUnreachable HsmTestResultReason = "unreachable"
+)
+
+// Valid indicates whether the value is a known member of the HsmTestResultReason enum.
+func (e HsmTestResultReason) Valid() bool {
+	switch e {
+	case HsmTestResultReasonDestroy:
+		return true
+	case HsmTestResultReasonGenerate:
+		return true
+	case HsmTestResultReasonNoPin:
+		return true
+	case HsmTestResultReasonNoToken:
+		return true
+	case HsmTestResultReasonNotRunning:
+		return true
+	case HsmTestResultReasonRollingOut:
+		return true
+	case HsmTestResultReasonSign:
+		return true
+	case HsmTestResultReasonTokenDown:
+		return true
+	case HsmTestResultReasonUnreachable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HsmVendor.
+const (
+	Softhsm HsmVendor = "softhsm"
+	Yubihsm HsmVendor = "yubihsm"
+)
+
+// Valid indicates whether the value is a known member of the HsmVendor enum.
+func (e HsmVendor) Valid() bool {
+	switch e {
+	case Softhsm:
+		return true
+	case Yubihsm:
 		return true
 	default:
 		return false
@@ -1502,7 +1583,7 @@ type ApplianceSettingsTlsSource string
 type AuditEntry struct {
 	Action AuditEntryAction `json:"action"`
 
-	// Details What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and `solver`; never a token, certificate, key or passphrase.
+	// Details What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and `solver`, and the HSM `profiles` a change added, changed or removed; never a token, certificate, key, passphrase or PIN.
 	Details *map[string]string `json:"details,omitempty"`
 
 	// Paths The Appliance fields the request changed, as JSON paths; never their values.
@@ -2078,6 +2159,100 @@ type HostKeyRequest struct {
 	// Port 22 when left out.
 	Port *int `json:"port,omitempty"`
 }
+
+// HsmKind defines model for HsmKind.
+type HsmKind string
+
+// HsmList defines model for HsmList.
+type HsmList struct {
+	Items []HsmProfile `json:"items"`
+
+	// Version Identifies the stored profiles; it changes whenever they do.
+	Version string `json:"version"`
+}
+
+// HsmProfile defines model for HsmProfile.
+type HsmProfile struct {
+	Kind HsmKind `json:"kind"`
+
+	// Name Lowercase letters, digits and dashes, at most 40; the connector is `hsm-<name>`.
+	Name string `json:"name"`
+
+	// Node The host name of the node a usb device is plugged into.
+	Node *string `json:"node,omitempty"`
+
+	// NodeTag The tag of the nodes the connector of a network profile runs on.
+	NodeTag *string `json:"nodeTag,omitempty"`
+
+	// PinSet The profile's PIN Secret holds a PIN.
+	PinSet bool `json:"pinSet"`
+
+	// Status The state the manager observes; absent until it first checks the profile.
+	Status *HsmProfileStatus `json:"status,omitempty"`
+	Vendor HsmVendor         `json:"vendor"`
+}
+
+// HsmProfileStatus The state the manager observes; absent until it first checks the profile.
+type HsmProfileStatus struct {
+	// Available The profile's node is in the cluster, its device is present and its connector is ready.
+	Available bool `json:"available"`
+
+	// DevicePresent The node advertises the usb device; absent for a network profile.
+	DevicePresent *bool `json:"devicePresent,omitempty"`
+
+	// LastRecovery When the manager last recreated the connector's pod.
+	LastRecovery *time.Time `json:"lastRecovery,omitempty"`
+
+	// Reason Why the profile is not available: NotRendered, NodeNotInSpec, NodeNotInCluster, DeviceAbsent, ConnectorNotReady or TokenNotPresent.
+	Reason *string `json:"reason,omitempty"`
+
+	// Token The provider's status of the token, such as UP or DOWN; absent while unknown.
+	Token *string `json:"token,omitempty"`
+}
+
+// HsmProfileUpdate defines model for HsmProfileUpdate.
+type HsmProfileUpdate struct {
+	Kind    HsmKind `json:"kind"`
+	Name    string  `json:"name"`
+	Node    *string `json:"node,omitempty"`
+	NodeTag *string `json:"nodeTag,omitempty"`
+
+	// Pin The PIN; needed for a new profile, kept when absent on an edit. Never returned.
+	Pin    *string   `json:"pin,omitempty"`
+	Vendor HsmVendor `json:"vendor"`
+}
+
+// HsmTestRequest defines model for HsmTestRequest.
+type HsmTestRequest struct {
+	// SelfTest Also generate a throwaway key pair, sign with it and destroy it.
+	SelfTest *bool `json:"selfTest,omitempty"`
+}
+
+// HsmTestResult defines model for HsmTestResult.
+type HsmTestResult struct {
+	// Ok The token is UP and, when asked, the self test passed.
+	Ok bool `json:"ok"`
+
+	// Reason Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker does not publish exactly one token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
+	Reason *HsmTestResultReason `json:"reason,omitempty"`
+
+	// Token The provider's status of the token, such as UP or DOWN; empty when it could not be read.
+	Token string `json:"token"`
+}
+
+// HsmTestResultReason Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker does not publish exactly one token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
+type HsmTestResultReason string
+
+// HsmUpdate defines model for HsmUpdate.
+type HsmUpdate struct {
+	Items []HsmProfileUpdate `json:"items"`
+
+	// Version The `version` of the profiles this change was made from.
+	Version string `json:"version"`
+}
+
+// HsmVendor defines model for HsmVendor.
+type HsmVendor string
 
 // IdentityDependency The identity provider; the managed Keycloak, or an external OIDC provider with `issuer` and `clientId`.
 type IdentityDependency struct {
@@ -2907,6 +3082,9 @@ type SystemUpdateStart struct {
 	// Confirm Must be true; the manager restarts and the node reboots, which takes the appliance down for about 10 minutes.
 	Confirm bool `json:"confirm"`
 
+	// ConfirmHsm Must be true when a usb HSM profile names a node of the cluster: every node is drained and rebooted, and the profile's HSM is unavailable while its node is.
+	ConfirmHsm *bool `json:"confirmHsm,omitempty"`
+
 	// Version The version of the system bundle, X.Y.Z.
 	Version string `json:"version"`
 }
@@ -3210,6 +3388,12 @@ type PostClusterNodeActionJSONRequestBody = Confirmation
 // PostClusterShutdownJSONRequestBody defines body for PostClusterShutdown for application/json ContentType.
 type PostClusterShutdownJSONRequestBody = Confirmation
 
+// PutHsmJSONRequestBody defines body for PutHsm for application/json ContentType.
+type PutHsmJSONRequestBody = HsmUpdate
+
+// PostHsmTestJSONRequestBody defines body for PostHsmTest for application/json ContentType.
+type PostHsmTestJSONRequestBody = HsmTestRequest
+
 // PutMailJSONRequestBody defines body for PutMail for application/json ContentType.
 type PutMailJSONRequestBody = Mail
 
@@ -3477,6 +3661,15 @@ type ServerInterface interface {
 	// PostClusterShutdown Shut the whole cluster down
 	// (POST /cluster/shutdown)
 	PostClusterShutdown(w http.ResponseWriter, r *http.Request)
+	// GetHsm The HSM profiles
+	// (GET /hsm)
+	GetHsm(w http.ResponseWriter, r *http.Request)
+	// PutHsm Replace the HSM profiles
+	// (PUT /hsm)
+	PutHsm(w http.ResponseWriter, r *http.Request)
+	// PostHsmTest Test an HSM profile
+	// (POST /hsm/{name}/test)
+	PostHsmTest(w http.ResponseWriter, r *http.Request, name string)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(w http.ResponseWriter, r *http.Request)
@@ -4262,6 +4455,60 @@ func (siw *ServerInterfaceWrapper) PostClusterShutdown(w http.ResponseWriter, r 
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PostClusterShutdown(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetHsm operation middleware
+func (siw *ServerInterfaceWrapper) GetHsm(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetHsm(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutHsm operation middleware
+func (siw *ServerInterfaceWrapper) PutHsm(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutHsm(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostHsmTest operation middleware
+func (siw *ServerInterfaceWrapper) PostHsmTest(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostHsmTest(w, r, name)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5298,6 +5545,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/mail", wrapper.GetMail)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/mail", wrapper.PutMail)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/mail/test", wrapper.PostMailTest)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/hsm", wrapper.GetHsm)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/hsm", wrapper.PutHsm)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/hsm/{name}/test", wrapper.PostHsmTest)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/access", wrapper.GetAccess)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/access/kubeconfig", wrapper.PostAccessKubeconfig)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/access/kubeconfig/{name}", wrapper.DeleteAccessKubeconfig)
@@ -7575,6 +7825,220 @@ func (response PostClusterShutdown409JSONResponse) VisitPostClusterShutdownRespo
 type PostClusterShutdown503JSONResponse struct{ ServiceUnavailableJSONResponse }
 
 func (response PostClusterShutdown503JSONResponse) VisitPostClusterShutdownResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHsmRequestObject struct {
+}
+
+type GetHsmResponseObject interface {
+	VisitGetHsmResponse(w http.ResponseWriter) error
+}
+
+type GetHsm200JSONResponse HsmList
+
+func (response GetHsm200JSONResponse) VisitGetHsmResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHsm401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetHsm401JSONResponse) VisitGetHsmResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHsm409JSONResponse struct{ ConflictJSONResponse }
+
+func (response GetHsm409JSONResponse) VisitGetHsmResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutHsmRequestObject struct {
+	Body *PutHsmJSONRequestBody
+}
+
+type PutHsmResponseObject interface {
+	VisitPutHsmResponse(w http.ResponseWriter) error
+}
+
+type PutHsm202Response struct {
+}
+
+func (response PutHsm202Response) VisitPutHsmResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PutHsm400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PutHsm400JSONResponse) VisitPutHsmResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutHsm401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PutHsm401JSONResponse) VisitPutHsmResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutHsm403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PutHsm403JSONResponse) VisitPutHsmResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutHsm409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PutHsm409JSONResponse) VisitPutHsmResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmTestRequestObject struct {
+	Name string `json:"name"`
+	Body *PostHsmTestJSONRequestBody
+}
+
+type PostHsmTestResponseObject interface {
+	VisitPostHsmTestResponse(w http.ResponseWriter) error
+}
+
+type PostHsmTest200JSONResponse HsmTestResult
+
+func (response PostHsmTest200JSONResponse) VisitPostHsmTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmTest401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostHsmTest401JSONResponse) VisitPostHsmTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmTest403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostHsmTest403JSONResponse) VisitPostHsmTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmTest404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response PostHsmTest404JSONResponse) VisitPostHsmTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmTest409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostHsmTest409JSONResponse) VisitPostHsmTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmTest503JSONResponse Error
+
+func (response PostHsmTest503JSONResponse) VisitPostHsmTestResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -11207,6 +11671,15 @@ type StrictServerInterface interface {
 	// PostClusterShutdown Shut the whole cluster down
 	// (POST /cluster/shutdown)
 	PostClusterShutdown(ctx context.Context, request PostClusterShutdownRequestObject) (PostClusterShutdownResponseObject, error)
+	// GetHsm The HSM profiles
+	// (GET /hsm)
+	GetHsm(ctx context.Context, request GetHsmRequestObject) (GetHsmResponseObject, error)
+	// PutHsm Replace the HSM profiles
+	// (PUT /hsm)
+	PutHsm(ctx context.Context, request PutHsmRequestObject) (PutHsmResponseObject, error)
+	// PostHsmTest Test an HSM profile
+	// (POST /hsm/{name}/test)
+	PostHsmTest(ctx context.Context, request PostHsmTestRequestObject) (PostHsmTestResponseObject, error)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(ctx context.Context, request DeleteMailRequestObject) (DeleteMailResponseObject, error)
@@ -12274,6 +12747,97 @@ func (sh *strictHandler) PostClusterShutdown(w http.ResponseWriter, r *http.Requ
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PostClusterShutdownResponseObject); ok {
 		if err := validResponse.VisitPostClusterShutdownResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetHsm operation middleware
+func (sh *strictHandler) GetHsm(w http.ResponseWriter, r *http.Request) {
+	var request GetHsmRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetHsm(ctx, request.(GetHsmRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetHsm")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetHsmResponseObject); ok {
+		if err := validResponse.VisitGetHsmResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutHsm operation middleware
+func (sh *strictHandler) PutHsm(w http.ResponseWriter, r *http.Request) {
+	var request PutHsmRequestObject
+
+	var body PutHsmJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutHsm(ctx, request.(PutHsmRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutHsm")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutHsmResponseObject); ok {
+		if err := validResponse.VisitPutHsmResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostHsmTest operation middleware
+func (sh *strictHandler) PostHsmTest(w http.ResponseWriter, r *http.Request, name string) {
+	var request PostHsmTestRequestObject
+
+	request.Name = name
+
+	var body PostHsmTestJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostHsmTest(ctx, request.(PostHsmTestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostHsmTest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostHsmTestResponseObject); ok {
+		if err := validResponse.VisitPostHsmTestResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

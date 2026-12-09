@@ -45,7 +45,7 @@ func loadSteps(t *testing.T) []kube.Step {
 }
 
 func TestOrderSteps(t *testing.T) {
-	want := []string{"cilium", "coredns", "storage", "cert-manager", "cnpg", "rabbitmq", "keycloak", "traefik", "ilm-operator", "registry"}
+	want := []string{"cilium", "coredns", "device-plugin", "storage", "cert-manager", "cnpg", "rabbitmq", "keycloak", "traefik", "ilm-operator", "registry"}
 	var got []string
 	for _, step := range loadSteps(t) {
 		got = append(got, step.Name)
@@ -732,5 +732,42 @@ func TestZotConfigReadAnonymousPushAuth(t *testing.T) {
 	issuer, _ := cert["issuerRef"].(map[string]any)
 	if issuer["name"] != "appliance-ca" || issuer["kind"] != "ClusterIssuer" || cert["secretName"] != "zot-tls" {
 		t.Errorf("zot-tls Certificate spec = %v, want one from ClusterIssuer appliance-ca into Secret zot-tls", cert)
+	}
+}
+
+// TestDevicePluginOffersTheYubiHSM runs the generic device plugin on every node, unprivileged, so that a node with a
+// YubiHSM 2 advertises it as devic.es/yubihsm.
+func TestDevicePluginOffersTheYubiHSM(t *testing.T) {
+	ds := daemonSet(t, "generic-device-plugin.yaml", "generic-device-plugin")
+	if ds.Namespace != "kube-system" {
+		t.Errorf("namespace %s, want kube-system, which Pod Security exempts on Talos", ds.Namespace)
+	}
+	pod := ds.Spec.Template.Spec
+	if len(pod.Containers) != 1 {
+		t.Fatalf("containers %v, want the plugin alone", pod.Containers)
+	}
+	c := pod.Containers[0]
+	if !strings.HasPrefix(c.Image, "ghcr.io/squat/generic-device-plugin:") || !strings.Contains(c.Image, "@sha256:") {
+		t.Errorf("image %s, want generic-device-plugin pinned by digest", c.Image)
+	}
+	args := strings.Join(c.Args, "\n")
+	for _, want := range []string{"name: yubihsm", `vendor: "1050"`, `product: "0030"`} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args %q lack %s", args, want)
+		}
+	}
+	sc := c.SecurityContext
+	if sc == nil || sc.Privileged != nil && *sc.Privileged || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation ||
+		sc.Capabilities == nil || len(sc.Capabilities.Add) != 0 || !slices.Contains(sc.Capabilities.Drop, "ALL") {
+		t.Errorf("security context %+v, want unprivileged with every capability dropped", sc)
+	}
+	if len(pod.Volumes) != 1 || pod.Volumes[0].HostPath == nil || pod.Volumes[0].HostPath.Path != "/var/lib/kubelet/device-plugins" {
+		t.Errorf("volumes %+v, want the kubelet's device-plugin directory only", pod.Volumes)
+	}
+	for _, step := range loadSteps(t) {
+		if slices.Contains(step.Files, "generic-device-plugin.yaml") &&
+			!slices.Contains(step.Wait, kube.WaitFor{Kind: "DaemonSet", Namespace: "kube-system", Name: "generic-device-plugin", For: "Rollout"}) {
+			t.Errorf("step %s waits for %+v, want the plugin's rollout", step.Name, step.Wait)
+		}
 	}
 }

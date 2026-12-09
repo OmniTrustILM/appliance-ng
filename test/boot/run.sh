@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot test: boots the appliance offline, drives the onboarding wizard through its API and waits until it is ready.
 #
-#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] [TPM=1 [TPM_LOSS=1]] run.sh <iso|qcow2> <arch>
+#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] [TPM=1 [TPM_LOSS=1]] [HSM=softhsm|yubihsm [HSM_REPLUG=1] [HSM_REBOOT=1]] run.sh <iso|qcow2> <arch>
 #
 # The VM gets a random setup code preset through SMBIOS. While the node waits in maintenance mode, no resource Talos
 # serves without credentials may show the preset. test/boot/drive then answers both wizard parts, checks the
@@ -90,6 +90,17 @@
 # Secure Boot: on Linux with KVM and, slowly under TCG, on macOS with Apple silicon (use PORT_OFFSET there and give
 # the scenario time; the ISO needs about 90 s to its maintenance mode); see test/boot/vm.sh for the hosts and the
 # firmware, and python3-virt-firmware for SECUREBOOT=wrongkey. Keys never enter the repository or a log.
+# With HSM=softhsm drive then replaces the HSM profiles with a SoftHSM network profile, boot-softhsm, and a PIN drawn
+# for the run, waits until the profile is available with its token UP and runs its self test, which generates a key
+# pair on the token and signs with it; no answer of the HSM API, the audit log or the status may hold the PIN, and the
+# leak check covers it. HSM=yubihsm does the same with a usb profile, boot-yubihsm, on the VM's node, for a YubiHSM 2
+# the host passes to the VM with USB_HOST (see vm.sh) and the PIN in YUBIHSM_PIN, which the run refuses to go without
+# and never prints. With HSM_REPLUG=1 (HSM=yubihsm only) drive then asks the person at the host to unplug the
+# YubiHSM and plug it in again, and the manager must recreate the connector's pod by itself and the self test pass
+# again. With HSM_REBOOT=1 the VM is then powered off and on, its serial log kept as serial-before-reboot.log; once
+# the appliance is ready again the profile must be available and pass the self test with nothing saved again. HSM
+# runs apart from CLUSTER=1, RESTORE=1, TPM_LOSS=1, PLATFORM_UPDATE=1 and SYSTEM_UPDATE=1, and prints
+# "PASS <seconds> hsm <seconds>".
 # Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with TPM_LOSS=1 "PASS <seconds>
 # locked out <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
 # <seconds> updated <seconds> rolled back <seconds>", with SYSTEM_UPDATE=1 "PASS <seconds> system updated <seconds>
@@ -127,7 +138,7 @@ READY_TIMEOUT=1500
 RESTORE_READY_TIMEOUT=3000
 # A node's disk passphrase, of any node and kit: six groups of five Crockford base32 characters (internal/diskkey).
 DISK_PASSPHRASE='[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){5}'
-LEAK_PATTERNS=(-e 'BEGIN ' -e 'PRIVATE KEY' -e 'client-key-data' -e 'AGE-SECRET-KEY-' -e 'INSERT INTO' -e 'COPY public.')
+LEAK_PATTERNS=('BEGIN ' 'PRIVATE KEY' 'client-key-data' 'AGE-SECRET-KEY-' 'INSERT INTO' 'COPY public.')
 CODE_ALPHABET=23456789ABCDEFGHJKLMNPQRSTUVWXYZ
 SECRET_ALPHABET=A-Za-z0-9
 PRESET_KEY=io.otilm.appliance.setup-code-sha256=
@@ -151,6 +162,9 @@ SECUREBOOT="${SECUREBOOT:-0}"
 # vm.sh reads TPM.
 export TPM="${TPM:-0}"
 TPM_LOSS="${TPM_LOSS:-0}"
+HSM="${HSM:-0}"
+HSM_REPLUG="${HSM_REPLUG:-0}"
+HSM_REBOOT="${HSM_REBOOT:-0}"
 # TPM_LOSS=1: seconds to the failed open of STATE after the boot with a new TPM, and how long the node must stay silent.
 TPM_LOSS_TIMEOUT=900
 TPM_LOSS_GRACE="${TPM_LOSS_GRACE:-120}"
@@ -201,6 +215,7 @@ platform_bundle="${PLATFORM_BUNDLE_FILE:-$REPO/out/$arch/platform-update.tar}"
 updated="" rolled_back=""
 system_bundle="${SYSTEM_BUNDLE_FILE:-$REPO/out/$arch/system-update.tar}"
 system_updated="" rebooted="" power_cycled=""
+hsm_tested="" hsm_pin=""
 
 export CPUS=4 MEM=12G DISK=50G
 first_dir="$REPO/out/boot/$arch-$media"
@@ -226,6 +241,8 @@ setup_cert="$dir/setup-cert.pem"
 # The ILM administrator's credential, kept for RESTORE=1, and the password it is encrypted with.
 p12_file="$dir/admin.p12"
 p12_password_file="$dir/admin.p12.password"
+# The HSM profile's PIN, drawn for HSM=softhsm, YUBIHSM_PIN for HSM=yubihsm.
+hsm_pin_file="$dir/hsm.pin"
 restored_kit_file="$restore_dir/recovery-kit.tar.age"
 client_secret_file="$restore_dir/oidc-client.secret"
 backup_file=""
@@ -255,17 +272,22 @@ sha256() { # sha256 <text>: prints the hex SHA-256 of text
 }
 
 # leaked prints whether a serial log holds key material, dump content, a disk passphrase or a secret of the wizard, the
-# kit, the targets, the ILM administrator's credential or the ILM client.
+# kit, the targets, the ILM administrator's credential, the ILM client or the HSM PIN. The patterns go to grep in a
+# file only the user reads, never on its command line; without that file every log counts as leaked.
 leaked() {
-  local secrets=() secret client="$client_secret"
+  local patterns secret client="$client_secret" found=1
   # A check that failed after drive kept the ILM client's secret still has its serial logs scanned for it.
   if [[ -z "$client" && -s "$client_secret_file" ]]; then client="$(cat "$client_secret_file")"; fi
-  for secret in "${earlier[@]}" "${node_codes[@]}" "$code" "$code_hash" "$password" "$seed" "$kit_passphrase" \
-    "$sftp_password" "$s3_secret" "$p12_password" "$client"; do
-    if [[ -n "$secret" ]]; then secrets+=(-e "$secret"); fi
+  patterns="$(umask 077 && mktemp)" || return 0
+  for secret in "${LEAK_PATTERNS[@]}" "${earlier[@]}" "${node_codes[@]}" "$code" "$code_hash" "$password" "$seed" \
+    "$kit_passphrase" "$sftp_password" "$s3_secret" "$p12_password" "$client" "$hsm_pin"; do
+    if [[ -n "$secret" ]]; then printf '%s\n' "$secret" >>"$patterns" || { rm -f "$patterns"; return 0; }; fi
   done
-  grep -qF "${LEAK_PATTERNS[@]}" "${secrets[@]}" "${serials[@]}" 2>/dev/null ||
-    grep -qaE "$DISK_PASSPHRASE" "${serials[@]}" 2>/dev/null
+  if grep -qF -f "$patterns" "${serials[@]}" 2>/dev/null || grep -qaE "$DISK_PASSPHRASE" "${serials[@]}" 2>/dev/null; then
+    found=0
+  fi
+  rm -f "$patterns"
+  return "$found"
 }
 
 # fail never prints or keeps a serial log that holds key material: the log is uploaded by CI.
@@ -632,6 +654,32 @@ system_update_test() {
   log "back after the reboot in ${rebooted}s"
   ui_answers
   drive_marker --present
+}
+
+# drive_hsm [<flag>...]: runs drive hsm for the HSM profile of the vendor HSM with the PIN in hsm_pin_file
+drive_hsm() {
+  "$drive" hsm --url "$CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file" \
+    --host-name "$host" --vendor "$HSM" --pin-file "$hsm_pin_file" --name "$host" "$@" >&2 ||
+    fail "drive hsm $* failed"
+}
+
+# hsm_test saves the HSM profile and runs its self test, with HSM_REPLUG=1 after a re-plug of the YubiHSM too, and
+# with HSM_REBOOT=1 once more after the VM was powered off and on.
+hsm_test() {
+  local start=$SECONDS replug=()
+  if [[ "$HSM_REPLUG" == 1 ]]; then replug=(--replug); fi
+  drive_hsm ${replug[@]+"${replug[@]}"}
+  if [[ "$HSM_REBOOT" == 1 ]]; then
+    "$VM" stop "$dir" || fail "the VM did not stop"
+    mv "$dir/serial.log" "$dir/serial-before-reboot.log" || fail "could not keep the serial log"
+    serials+=("$dir/serial-before-reboot.log")
+    HOST_ALIAS="$HOST_ALIAS" "$VM" start "$mode" "$arch" "$dir" || fail "the VM did not start again"
+    until_back "$READY_TIMEOUT"
+    log "ready again after the power cycle in $((SECONDS - start))s"
+    drive_hsm --present
+  fi
+  hsm_tested=$((SECONDS - start))
+  log "HSM profile tested in ${hsm_tested}s"
 }
 
 # drive_cluster <address|add|wait|primary> <console URL> [<flag>...]: runs drive cluster against the console
@@ -1155,6 +1203,19 @@ if [[ "$TPM_LOSS" == 1 ]]; then
   # A single node recovers by the restore of its backup on a fresh install.
   if [[ "$CLUSTER" != 1 ]]; then RESTORE=1; fi
 fi
+case "$HSM" in
+  0) [[ "$HSM_REPLUG$HSM_REBOOT" == 00 ]] || fail "HSM_REPLUG=1 and HSM_REBOOT=1 need HSM" ;;
+  softhsm) [[ "$HSM_REPLUG" == 0 ]] || fail "HSM_REPLUG=1 needs HSM=yubihsm"
+    hsm_pin="$(random "$SECRET_ALPHABET" 16)" || fail "could not draw the HSM PIN" ;;
+  yubihsm) [[ -n "${USB_HOST:-}" ]] || fail "HSM=yubihsm needs USB_HOST=vendorid=0x1050,productid=0x0030"
+    [[ -n "${YUBIHSM_PIN:-}" ]] || fail "HSM=yubihsm needs the YubiHSM's PIN in YUBIHSM_PIN"
+    # The PIN stays out of the environment of the processes the run starts, the VMs among them.
+    hsm_pin="$YUBIHSM_PIN" && unset YUBIHSM_PIN ;;
+  *) fail "HSM is softhsm or yubihsm" ;;
+esac
+if [[ "$HSM" != 0 && ( "$CLUSTER$RESTORE$PLATFORM_UPDATE$SYSTEM_UPDATE" != 0000 || "$SECUREBOOT" == wrongkey ) ]]; then
+  fail "HSM runs apart from CLUSTER=1, RESTORE=1, TPM_LOSS=1, PLATFORM_UPDATE=1, SYSTEM_UPDATE=1 and SECUREBOOT=wrongkey"
+fi
 if [[ "$SYSTEM_UPDATE" == 1 ]]; then
   [[ "$RESTORE$PLATFORM_UPDATE" == 00 ]] || fail "SYSTEM_UPDATE=1 runs apart from RESTORE=1 and PLATFORM_UPDATE=1"
   [[ "$media" == qcow2 ]] || fail "SYSTEM_UPDATE=1 boots a qcow2"
@@ -1201,7 +1262,7 @@ if [[ "$BUNDLE" == 1 ]]; then
   bundle_image="$ZOT/${curl_refs%:*}@$curl_digest"
 fi
 trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret_file" "$p12_file" \
-    "$p12_password_file" "$restored_kit_file" "$client_secret_file"
+    "$p12_password_file" "$restored_kit_file" "$client_secret_file" "$hsm_pin_file"
   if [[ -n "$targets_pid" ]]; then kill "$targets_pid" 2>/dev/null || true; fi
   if [[ -n "$unfreeze_pid" ]]; then kill "$unfreeze_pid" 2>/dev/null || true; fi
   if [[ ${#thaw_pids[@]} -gt 0 ]]; then kill "${thaw_pids[@]}" 2>/dev/null || true; fi
@@ -1214,7 +1275,7 @@ trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret
 if [[ "$SECUREBOOT" == wrongkey ]]; then wrongkey_test; fi
 (umask 077 && printf '%s' "$kit_passphrase" >"$kit_passphrase_file" &&
   printf '%s' "$sftp_password" >"$sftp_password_file" && printf '%s' "$s3_secret" >"$s3_secret_file" &&
-  printf '%s' "$p12_password" >"$p12_password_file") ||
+  printf '%s' "$p12_password" >"$p12_password_file" && printf '%s' "$hsm_pin" >"$hsm_pin_file") ||
   fail "could not write the secret files"
 start_vm
 until_ready "$READY_TIMEOUT" set_up wizard_part2
@@ -1253,6 +1314,7 @@ if [[ "$BUNDLE" == 1 ]]; then drive_wizard bundle-load; fi
 if [[ "$PLATFORM_UPDATE" == 1 ]]; then platform_update_test; fi
 if [[ "$SYSTEM_UPDATE" == 1 && "$CLUSTER" != 1 ]]; then system_update_test; fi
 first_ready=$ready
+if [[ "$HSM" != 0 ]]; then hsm_test; fi
 if [[ "$TPM_LOSS" == 1 && "$CLUSTER" != 1 ]]; then tpm_loss_test; fi
 if [[ "$RESTORE" == 1 ]]; then restore_test; fi
 
@@ -1273,6 +1335,8 @@ elif [[ "$SYSTEM_UPDATE" == 1 && "$CLUSTER" == 1 ]]; then
   echo "PASS $first_ready sized $sized system updated $system_updated power-cycled $power_cycled"
 elif [[ "$SYSTEM_UPDATE" == 1 ]]; then
   echo "PASS $first_ready system updated $system_updated rebooted $rebooted"
+elif [[ "$HSM" != 0 ]]; then
+  echo "PASS $first_ready hsm $hsm_tested"
 elif [[ "$CLUSTER" == 1 ]]; then
   echo "PASS $first_ready address $address_set added $added sized $sized caught up $caught_up replaced $replaced" \
     "rejoined $rejoined voting rebooted $voting_rebooted worker $worker restored $restored_in_place shrunk $shrunk"

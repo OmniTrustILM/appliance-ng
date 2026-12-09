@@ -807,3 +807,44 @@ describe('UpdatesPage system update', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
+
+describe('UpdatesPage system update with USB HSMs', () => {
+  const refusal = {
+    code: 'invalid',
+    field: 'confirmHsm',
+    message: 'Confirm the update for the USB HSMs: each node is drained and rebooted, and these HSMs are unavailable while their node is: yubi-1 on node2.example.com, yubi-2 on appliance.example.com.',
+  };
+
+  it('lists the USB HSMs the update interrupts and resends the request with the confirmation', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let update: object | undefined;
+    const { sent } = stubApi({
+      [UPDATES]: () => [200, updates({ loaded: [loadedSystem], update })],
+      [SYSTEM]: (body) => {
+        if (!(body as { confirmHsm?: boolean }).confirmHsm) return [400, refusal];
+        update = systemProgress();
+        return [202];
+      },
+    });
+    render(<UpdatesPage />);
+    await openSystemDialog();
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /install/i }));
+    const dialog = await screen.findByRole('dialog', { name: /usb hsms/i });
+    expect(dialog).toHaveTextContent('yubi-1 on node2.example.com, yubi-2 on appliance.example.com');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: /install/i }));
+    expect(sent[SYSTEM]).toEqual([{ version: '1.3.0', confirm: true }, { version: '1.3.0', confirm: true, confirmHsm: true }]);
+    expect(await screen.findByText(/updating the system from 1\.2\.0 to 1\.3\.0/i)).toBeInTheDocument();
+  });
+
+  it('sends nothing more when the HSM confirmation is cancelled', async () => {
+    const { sent } = stubApi({ [UPDATES]: [200, updates({ loaded: [loadedSystem] })], [SYSTEM]: [400, refusal] });
+    render(<UpdatesPage />);
+    await openSystemDialog();
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /install/i }));
+    const dialog = await screen.findByRole('dialog', { name: /usb hsms/i });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(sent[SYSTEM]).toHaveLength(1);
+  });
+});

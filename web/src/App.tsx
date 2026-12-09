@@ -10,6 +10,7 @@ import { NodePage } from './console/node/NodePage';
 import { MailPage } from './console/mail/MailPage';
 import { PlatformPage } from './console/platform/PlatformPage';
 import { RecoveryKitPage } from './console/recovery/RecoveryKitPage';
+import { HsmPage } from './console/hsm/HsmPage';
 import { RegistriesPage } from './console/registries/RegistriesPage';
 import { DashboardPage } from './console/dashboard/DashboardPage';
 import { SystemPage } from './console/system/SystemPage';
@@ -50,6 +51,7 @@ export default function App() {
         <Route path="/cluster" element={<ConsolePage><ClusterPage /></ConsolePage>} />
         <Route path="/certificate" element={<ConsolePage><CertificatePage /></ConsolePage>} />
         <Route path="/trust" element={<ConsolePage><TrustPage /></ConsolePage>} />
+        <Route path="/hsm" element={<ConsolePage><HsmPage /></ConsolePage>} />
         <Route path="/registries" element={<ConsolePage><RegistriesPage /></ConsolePage>} />
         <Route path="/platform" element={<ConsolePage><PlatformPage /></ConsolePage>} />
         <Route path="/mail" element={<ConsolePage><MailPage /></ConsolePage>} />

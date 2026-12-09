@@ -21,6 +21,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/access"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 )
 
@@ -99,6 +100,12 @@ func TestAPIRunsWithTheManagerRBAC(t *testing.T) {
 	wantStatus(t, h.request(http.MethodPut, pathPlatform, platform, s), http.StatusAccepted)
 	wantStatus(t, h.request(http.MethodDelete, pathMail, nil, s), http.StatusAccepted)
 	wantStatus(t, h.request(http.MethodDelete, pathTestRegistry, nil, s), http.StatusAccepted)
+
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", ptr(hsmSoftPIN))}), http.StatusAccepted)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", nil)}), http.StatusAccepted)
+	h.srv.deps.Hsm = &fakeHsm{token: "UP"}
+	wantStatus(t, h.request(http.MethodPost, pathHsm+"/soft/test", HsmTestRequest{SelfTest: ptr(true)}, s), http.StatusOK)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{}), http.StatusAccepted)
 
 	accessAnswers(t, h, s)
 }
@@ -233,7 +240,7 @@ func managerConfig(t *testing.T) *rest.Config {
 			}
 			t.Fatal(err)
 		}
-		if obj.GroupVersionKind().Group != rbacv1.GroupName || !slices.Contains([]string{"", SystemNamespace, platform.Namespace, access.Namespace, certs.ClusterResourceNamespace}, obj.GetNamespace()) {
+		if obj.GroupVersionKind().Group != rbacv1.GroupName || !slices.Contains([]string{"", SystemNamespace, platform.Namespace, access.Namespace, certs.ClusterResourceNamespace, hsm.Namespace}, obj.GetNamespace()) {
 			continue
 		}
 		if err := testClient.Create(ctx, obj); err != nil {

@@ -1881,6 +1881,22 @@ func TestFreshRestoreOfAnExternalDatabase(t *testing.T) {
 	}
 }
 
+// TestFreshRestoreWritesTheHsmPINs brings back the PIN Secrets of the backup's HSM profiles.
+func TestFreshRestoreWritesTheHsmPINs(t *testing.T) {
+	f := newRestoreFixture(t, false)
+	spec := backupSpec()
+	spec.Hsm = []v1alpha1.HsmProfile{{Name: "soft", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorSoftHSM, SecretRef: "hsm-soft-pin"}}
+	f.file = buildBackup(t, f.key, spec, portableSecret("ilm-hsm", "hsm-soft-pin", "", nil, map[string]string{"pin": "backup-pin"}))
+	f.start(t, f.engine(testClient), Options{})
+	f.wantDone(t)
+	if got := string(getSecret(t, "ilm-hsm", "hsm-soft-pin").Data["pin"]); got != "backup-pin" {
+		t.Errorf("PIN %q, want the backup's", got)
+	}
+	if got := getAppliance(t).Spec.Hsm; len(got) != 1 || got[0].SecretRef != "hsm-soft-pin" {
+		t.Errorf("spec.hsm %+v, want the backup's profile", got)
+	}
+}
+
 func TestFreshRestoreWithExternalIdentity(t *testing.T) {
 	f := newRestoreFixture(t, false)
 	spec := backupSpec()

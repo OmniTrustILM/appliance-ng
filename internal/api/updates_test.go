@@ -22,6 +22,8 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
@@ -734,4 +736,99 @@ func TestClusterNotReadyText(t *testing.T) {
 		strings.Contains(e.Message, "maintenance") {
 		t.Errorf("refusal %+v", systemRefusals[update.ClusterNotReady])
 	}
+}
+
+// TestRollingRequiresConfirmationForUSBHSMNode refuses a system update while a usb HSM profile names a node it drains
+// and reboots, until the request confirms it; the answer names each such profile and its node. Network profiles need
+// no confirmation.
+func TestRollingRequiresConfirmationForUSBHSMNode(t *testing.T) {
+	h := newHarness(t)
+	createAppliance(t, v1alpha1.SetupComplete)
+	p := h.withPlatform()
+	s := h.signIn()
+	a := getAppliance(t)
+	a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes, v1alpha1.ClusterNode{HostName: "node2.example.com"})
+	a.Spec.Hsm = []v1alpha1.HsmProfile{
+		{Name: "soft", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorSoftHSM},
+		{Name: "yubi-1", Kind: v1alpha1.HsmKindUSB, Vendor: v1alpha1.HsmVendorYubiHSM, Node: "node2.example.com"},
+		{Name: "yubi-2", Kind: v1alpha1.HsmKindUSB, Vendor: v1alpha1.HsmVendorYubiHSM, Node: "appliance.example.com"},
+	}
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, confirmHsm := range []*bool{nil, ptr(false)} {
+		rec := h.request(http.MethodPost, pathUpdatesSystem, SystemUpdateStart{Version: "9.0.0", Confirm: true, ConfirmHsm: confirmHsm}, s)
+		wantCode(t, rec, http.StatusBadRequest, codeInvalid)
+		var e Error
+		decode(t, rec, &e)
+		if e.Field == nil || *e.Field != "confirmHsm" {
+			t.Errorf("answer %+v, want field confirmHsm", e)
+		}
+		for _, want := range []string{"yubi-1 on node2.example.com", "yubi-2 on appliance.example.com"} {
+			if !strings.Contains(e.Message, want) {
+				t.Errorf("message %q does not name %s", e.Message, want)
+			}
+		}
+		if strings.Contains(e.Message, "soft") {
+			t.Errorf("message %q names the network profile", e.Message)
+		}
+	}
+	if len(p.systemStarted) != 0 {
+		t.Fatalf("started %v without the HSM confirmation", p.systemStarted)
+	}
+	if e := h.entry(update.AuditSystemUpdateStart); e.Details[detailRefused] != codeInvalid {
+		t.Errorf("audit entry %+v", e)
+	}
+	wantStatus(t, h.request(http.MethodPost, pathUpdatesSystem, SystemUpdateStart{Version: "9.0.0", Confirm: true, ConfirmHsm: ptr(true)}, s), http.StatusAccepted)
+	if len(p.systemStarted) != 1 {
+		t.Errorf("started %v, want the confirmed update", p.systemStarted)
+	}
+
+	// Without usb profiles no confirmation is needed.
+	a = getAppliance(t)
+	a.Spec.Hsm = a.Spec.Hsm[:1]
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, h.request(http.MethodPost, pathUpdatesSystem, SystemUpdateStart{Version: "9.0.0", Confirm: true}, s), http.StatusAccepted)
+}
+
+// TestHsmConfirmationReadsTheProfilesPastTheCache needs the confirmation for a usb profile the cache does not hold
+// yet, as right after it was saved.
+func TestHsmConfirmationReadsTheProfilesPastTheCache(t *testing.T) {
+	stale := interceptor.NewClient(watchingClient(t), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			err := c.Get(ctx, key, obj, opts...)
+			if a, ok := obj.(*v1alpha1.Appliance); ok {
+				a.Spec.Hsm = nil
+			}
+			return err
+		},
+	})
+	h := newHarnessAs(t, stale)
+	h.srv.deps.Reader = testClient
+	createAppliance(t, v1alpha1.SetupComplete)
+	p := h.withPlatform()
+	s := h.signIn()
+	a := getAppliance(t)
+	a.Spec.Hsm = []v1alpha1.HsmProfile{{Name: "yubi-1", Kind: v1alpha1.HsmKindUSB, Vendor: v1alpha1.HsmVendorYubiHSM, Node: "appliance.example.com"}}
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	rec := h.request(http.MethodPost, pathUpdatesSystem, SystemUpdateStart{Version: "9.0.0", Confirm: true}, s)
+	wantCode(t, rec, http.StatusBadRequest, codeInvalid)
+	if len(p.systemStarted) != 0 {
+		t.Errorf("started %v without the HSM confirmation", p.systemStarted)
+	}
+}
+
+// TestSystemUpdateWithoutApplianceNeedsNoHsmConfirmation leaves the answer to the update's own refusal when there is
+// no Appliance.
+func TestSystemUpdateWithoutApplianceNeedsNoHsmConfirmation(t *testing.T) {
+	h := newHarness(t)
+	p := h.withPlatform()
+	s := h.signIn()
+	p.err = &update.Error{Reason: update.NotInstalled}
+	wantCode(t, h.request(http.MethodPost, pathUpdatesSystem, SystemUpdateStart{Version: "9.0.0", Confirm: true}, s), http.StatusConflict, "not_installed")
 }

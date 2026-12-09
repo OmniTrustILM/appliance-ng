@@ -15,11 +15,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/url"
-	"strconv"
 	"sync"
 	"time"
 
@@ -27,10 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/portforward"
-	"k8s.io/client-go/transport/spdy"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -469,40 +464,7 @@ func CoreForward(cfg *rest.Config, c client.Reader) func(context.Context) (strin
 		if err != nil {
 			return "", nil, err
 		}
-		cs, err := kubernetes.NewForConfig(cfg)
-		if err != nil {
-			return "", nil, fmt.Errorf("port-forward client: %w", err)
-		}
-		transport, upgrader, err := spdy.RoundTripperFor(cfg)
-		if err != nil {
-			return "", nil, fmt.Errorf("port-forward transport: %w", err)
-		}
-		u := cs.CoreV1().RESTClient().Post().Resource("pods").Namespace(platform.Namespace).Name(pod).SubResource("portforward").URL()
-		dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, u)
-		stop, ready := make(chan struct{}), make(chan struct{})
-		pf, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:" + strconv.Itoa(corePort)}, stop, ready, io.Discard, io.Discard)
-		if err != nil {
-			return "", nil, fmt.Errorf("port-forward to %s/%s: %w", platform.Namespace, pod, err)
-		}
-		failed := make(chan error, 1)
-		go func() { failed <- pf.ForwardPorts() }()
-		select {
-		case <-ready:
-		case err := <-failed:
-			return "", nil, fmt.Errorf("port-forward to %s/%s: %w", platform.Namespace, pod, err)
-		case <-ctx.Done():
-			close(stop)
-			return "", nil, ctx.Err()
-		}
-		ports, err := pf.GetPorts()
-		if err == nil && len(ports) == 0 {
-			err = errors.New("none is listed")
-		}
-		if err != nil {
-			close(stop)
-			return "", nil, fmt.Errorf("port-forward to %s/%s has no local port: %w", platform.Namespace, pod, err)
-		}
-		return "http://127.0.0.1:" + strconv.Itoa(int(ports[0].Local)), func() { close(stop) }, nil
+		return kube.PortForward(ctx, cfg, platform.Namespace, pod, corePort)
 	}
 }
 

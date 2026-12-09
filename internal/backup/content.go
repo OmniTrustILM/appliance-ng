@@ -15,6 +15,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -28,11 +29,11 @@ type secretRef struct {
 }
 
 // CollectSecrets returns the Secrets a restore needs, without the metadata of the cluster they came from, sorted by
-// namespace and name: every Secret the Appliance references (a missing one is an error), the appliance's own
-// account, key, recipient and ILM identity Secrets, the CA Secrets, and in the platform namespace the CA key pairs, the
-// administrator certificate and password, the Keycloak client and administrator Secrets and the key Secret of every Connector and
-// of every connector named in keyed. A removed connector's key Secret stays, and so does what the connector stored
-// with it in the database. Other Secrets that do not exist are skipped.
+// namespace and name: every Secret the Appliance references (a missing one is an error, an HSM PIN aside), the
+// appliance's own account, key, recipient and ILM identity Secrets, the CA Secrets, and in the platform namespace the
+// CA key pairs, the administrator certificate and password, the Keycloak client and administrator Secrets and the key
+// Secret of every Connector and of every connector named in keyed. A removed connector's key Secret stays, and so does
+// what the connector stored with it in the database. Other Secrets that do not exist are skipped.
 func CollectSecrets(ctx context.Context, c client.Reader, a *v1alpha1.Appliance, keyed []string) ([]corev1.Secret, error) {
 	refs := append(referenced(a), ownRefs()...)
 	connectors := &otilm.ConnectorList{}
@@ -115,13 +116,19 @@ func dedupe(refs []secretRef) []secretRef {
 	return out
 }
 
-// referenced lists the Secrets of the Appliance's spec and the ACME account key of a custom directory, all in the
-// appliance namespace.
+// referenced lists the Secrets of the Appliance's spec, in the appliance namespace, the PIN Secrets of its HSM
+// profiles, in the HSM namespace, and the ACME account key of a custom directory. A missing PIN Secret leaves its
+// profile without a PIN, as it was.
 func referenced(a *v1alpha1.Appliance) []secretRef {
 	var refs []secretRef
 	for _, name := range referencedNames(a.Spec) {
 		if name != "" {
 			refs = append(refs, secretRef{namespace: kube.SystemNamespace, name: name, required: true})
+		}
+	}
+	for _, p := range a.Spec.Hsm {
+		if p.SecretRef != "" {
+			refs = append(refs, secretRef{namespace: hsm.Namespace, name: p.SecretRef})
 		}
 	}
 	// A custom directory may take its binding once only, so its account key is kept once cert-manager registered.

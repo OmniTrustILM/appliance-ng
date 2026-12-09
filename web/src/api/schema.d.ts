@@ -1067,6 +1067,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hsm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The HSM profiles
+         * @description The HSM profiles with the state the manager observes. The PIN is never returned: `pinSet` tells whether the
+         *     profile's PIN Secret holds one. `version` identifies the profiles; a change sends it back.
+         */
+        get: operations["getHsm"];
+        /**
+         * Replace the HSM profiles
+         * @description Replaces the HSM profiles. The PIN of a profile goes to the Secret `hsm-<name>-pin` in the namespace
+         *     `ilm-hsm`; a new profile needs `pin`, and an edit without it keeps the stored one. The PIN Secrets of removed
+         *     profiles are deleted. A usb profile takes the vendor `yubihsm` and names the node its device is plugged into;
+         *     a network profile takes the vendor `softhsm` and names a tag some node carries, or none. A profile that breaks
+         *     a rule is answered with 400 and the field, such as `items[0].node`. The PIN of a stored softhsm profile
+         *     cannot change, since its running token keeps the PIN it was created with: the profile is removed and added
+         *     again, which creates a new token without the keys of the old one. `items` replaces all profiles, so it must
+         *     be present; an empty list removes them all. A `version` that no longer matches the stored profiles is
+         *     answered with 409 and the code `hsm_changed`.
+         */
+        put: operations["putHsm"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hsm/{name}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test an HSM profile
+         * @description Reads the status of the profile's token from its connector. With `selfTest` set, it then generates a
+         *     throwaway ECDSA key pair on the token with the stored PIN, signs a test message with it and destroys the key
+         *     pair; the provider is called directly, without ILM Core. A failure is reported with a fixed reason, never the
+         *     provider's error text.
+         */
+        post: operations["postHsmTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/access": {
         parameters: {
             query?: never;
@@ -1708,6 +1766,8 @@ export interface paths {
          *     manager restarts and the node reboots once, so the API and the console are gone for about 10 minutes. On a
          *     cluster the nodes are updated one at a time, workers first, the leader's node last.
          *     `update` in GET /updates shows its progress. Needs `confirm` set to true; otherwise it is answered with 400.
+         *     While a usb HSM profile names a node of the cluster it also needs `confirmHsm` set to true; otherwise it is
+         *     answered with 400, field `confirmHsm`, and a message that names each such profile and its node.
          *     Refused with 409: `update_running`, `backup_running`, `restore_running`, `bundle_loading`, `busy` while another
          *     operation is being admitted, `address_changing`, `joining` or `node_action` while that job runs on the cluster,
          *     `upgrade_in_progress` while the ILM operator upgrades the platform,
@@ -1844,6 +1904,8 @@ export interface components {
             version: string;
             /** @description Must be true; the manager restarts and the node reboots, which takes the appliance down for about 10 minutes. */
             confirm: boolean;
+            /** @description Must be true when a usb HSM profile names a node of the cluster: every node is drained and rebooted, and the profile's HSM is unavailable while its node is. */
+            confirmHsm?: boolean;
         };
         /** @description The latest update, while it runs and once it ended. */
         UpdateProgress: {
@@ -2369,7 +2431,7 @@ export interface components {
             /** @description The signed-in user, or the existing account a sign-in attempt named; `system:manager` for what the manager did on its own, an expired kubeconfig revoked or a backup it started; empty otherwise. */
             user: string;
             /** @enum {string} */
-            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action";
+            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test";
             /**
              * @description `denied` when the request had a missing or wrong CSRF token or its session expired mid-request, `failure` when it was refused for another reason.
              * @enum {string}
@@ -2377,7 +2439,7 @@ export interface components {
             result: "success" | "failure" | "denied";
             /** @description The Appliance fields the request changed, as JSON paths; never their values. */
             paths: string[];
-            /** @description What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and `solver`; never a token, certificate, key or passphrase. */
+            /** @description What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and `solver`, and the HSM `profiles` a change added, changed or removed; never a token, certificate, key, passphrase or PIN. */
             details?: {
                 [key: string]: string;
             };
@@ -3011,6 +3073,73 @@ export interface components {
              * @description When a restore test last succeeded; absent when none did.
              */
             lastRestoreTest?: string;
+        };
+        HsmProfile: {
+            /** @description Lowercase letters, digits and dashes, at most 40; the connector is `hsm-<name>`. */
+            name: string;
+            kind: components["schemas"]["HsmKind"];
+            vendor: components["schemas"]["HsmVendor"];
+            /** @description The host name of the node a usb device is plugged into. */
+            node?: string;
+            /** @description The tag of the nodes the connector of a network profile runs on. */
+            nodeTag?: string;
+            /** @description The profile's PIN Secret holds a PIN. */
+            pinSet: boolean;
+            status?: components["schemas"]["HsmProfileStatus"];
+        };
+        /** @enum {string} */
+        HsmKind: "usb" | "network";
+        /** @enum {string} */
+        HsmVendor: "yubihsm" | "softhsm";
+        /** @description The state the manager observes; absent until it first checks the profile. */
+        HsmProfileStatus: {
+            /** @description The profile's node is in the cluster, its device is present and its connector is ready. */
+            available: boolean;
+            /** @description The node advertises the usb device; absent for a network profile. */
+            devicePresent?: boolean;
+            /** @description The provider's status of the token, such as UP or DOWN; absent while unknown. */
+            token?: string;
+            /**
+             * Format: date-time
+             * @description When the manager last recreated the connector's pod.
+             */
+            lastRecovery?: string;
+            /** @description Why the profile is not available: NotRendered, NodeNotInSpec, NodeNotInCluster, DeviceAbsent, ConnectorNotReady or TokenNotPresent. */
+            reason?: string;
+        };
+        HsmList: {
+            /** @description Identifies the stored profiles; it changes whenever they do. */
+            version: string;
+            items: components["schemas"]["HsmProfile"][];
+        };
+        HsmProfileUpdate: {
+            name: string;
+            kind: components["schemas"]["HsmKind"];
+            vendor: components["schemas"]["HsmVendor"];
+            node?: string;
+            nodeTag?: string;
+            /** @description The PIN; needed for a new profile, kept when absent on an edit. Never returned. */
+            pin?: string;
+        };
+        HsmUpdate: {
+            /** @description The `version` of the profiles this change was made from. */
+            version: string;
+            items: components["schemas"]["HsmProfileUpdate"][];
+        };
+        HsmTestRequest: {
+            /** @description Also generate a throwaway key pair, sign with it and destroy it. */
+            selfTest?: boolean;
+        };
+        HsmTestResult: {
+            /** @description The token is UP and, when asked, the self test passed. */
+            ok: boolean;
+            /** @description The provider's status of the token, such as UP or DOWN; empty when it could not be read. */
+            token: string;
+            /**
+             * @description Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker does not publish exactly one token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
+             * @enum {string}
+             */
+            reason?: "not_running" | "rolling_out" | "unreachable" | "token_down" | "no_pin" | "no_token" | "generate" | "sign" | "destroy";
         };
         BackupTargetTest: {
             ok: boolean;
@@ -4754,6 +4883,93 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailTestFailure"];
+                };
+            };
+        };
+    };
+    getHsm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The HSM profiles. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HsmList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    putHsm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HsmUpdate"];
+            };
+        };
+        responses: {
+            /** @description The profiles are saved; their connectors follow shortly. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    postHsmTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["HsmTestRequest"];
+            };
+        };
+        responses: {
+            /** @description The result of the test. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HsmTestResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description The manager runs without access to the HSM connectors. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };

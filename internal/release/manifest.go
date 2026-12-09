@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -28,6 +30,8 @@ type Manifest struct {
 	Charts     []Chart     `json:"charts,omitempty"`
 	Images     []Image     `json:"images"`
 	Connectors []Connector `json:"connectors,omitempty"`
+	// Hsm names the images of the HSM connectors the manager renders.
+	Hsm *HsmImages `json:"hsm,omitempty"`
 	// SecureBoot names the keys the Secure Boot media of the release are signed with; absent for an unsigned release.
 	SecureBoot *SecureBootPin `json:"secureBoot,omitempty"`
 }
@@ -147,6 +151,25 @@ type Connector struct {
 	Schema string `json:"schema,omitempty"`
 	// Keys names the variables that hold a random key generated on the device.
 	Keys []string `json:"keys,omitempty"`
+}
+
+// HsmImages are the images of an HSM connector: the PKCS#11 provider and, by HSM vendor, the broker sidecar that
+// reaches the module. Each is a reference with its tag, also listed in Images.
+type HsmImages struct {
+	Provider string            `json:"provider"`
+	Sidecars map[string]string `json:"sidecars"`
+}
+
+// refs returns the provider and the sidecar images, the sidecars in vendor order.
+func (h *HsmImages) refs() []string {
+	if h == nil {
+		return nil
+	}
+	refs := []string{h.Provider}
+	for _, vendor := range slices.Sorted(maps.Keys(h.Sidecars)) {
+		refs = append(refs, h.Sidecars[vendor])
+	}
+	return refs
 }
 
 // V1Only reports whether the connector speaks interface v1 only.

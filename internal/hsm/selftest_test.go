@@ -1,0 +1,251 @@
+package hsm_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
+)
+
+const testPIN = "0001password-of-the-test"
+
+// fakeProvider serves the parts of the provider's v2 API that the self test calls, for one profile and its tokens.
+type fakeProvider struct {
+	mu        sync.Mutex
+	routes    []string
+	failSign  bool
+	created   []string
+	destroyed []string
+	pins      []string
+	labels    []string
+}
+
+func definition(uuid, name, contentType string, values ...any) map[string]any {
+	content := []map[string]any{}
+	for _, v := range values {
+		content = append(content, map[string]any{"contentType": contentType, "data": v})
+	}
+	return map[string]any{"uuid": uuid, "name": name, "contentType": contentType, "content": content, "properties": map[string]any{"required": len(values) > 0}}
+}
+
+type wireAttribute struct {
+	Name    string `json:"name"`
+	Content []struct {
+		Data json.RawMessage `json:"data"`
+	} `json:"content"`
+}
+
+type wireRequest struct {
+	AttributeName       string           `json:"attributeName"`
+	TokenAttributes     []wireAttribute  `json:"tokenAttributes"`
+	CreateKeyAttributes []wireAttribute  `json:"createKeyAttributes"`
+	KeyMeta             []map[string]any `json:"keyMeta"`
+	KeyCreationID       string           `json:"keyCreationId"`
+}
+
+func (f *fakeProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var req wireRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	for _, a := range req.TokenAttributes {
+		if a.Name == "pin" && len(a.Content) == 1 {
+			var secret struct {
+				Content struct {
+					Content string `json:"content"`
+				} `json:"content"`
+			}
+			_ = json.Unmarshal(a.Content[0].Data, &secret)
+			f.pins = append(f.pins, secret.Content.Content)
+		}
+	}
+	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	switch r.URL.Path {
+	case "/v2/health":
+		answer(map[string]any{"components": map[string]any{"yubi-1": map[string]string{"status": "UP"}}})
+	case "/v2/cryptographyProvider/tokens/attributes":
+		answer([]any{definition("u-profile", "profile", "string"), definition("u-pin", "pin", "resource"), definition("u-token", "token", "string")})
+	case "/v2/attributes/callback":
+		switch req.AttributeName {
+		case "token":
+			var content []map[string]string
+			for _, route := range f.routes {
+				content = append(content, map[string]string{"data": route, "reference": "token " + route})
+			}
+			answer(map[string]any{"content": content})
+		case "keySpec":
+			answer(map[string]any{"attributes": []any{definition("u-curve", "ecCurve", "string", "secp256r1", "secp384r1")}})
+		default:
+			http.Error(w, "unknown callback", http.StatusBadRequest)
+		}
+	case "/v2/cryptographyProvider/keys/create/attributes":
+		answer([]any{definition("u-alg", "keyAlgorithm", "string", "RSA", "ECDSA"), definition("u-spec", "keySpec", "string"), definition("u-label", "keyLabel", "string")})
+	case "/v2/cryptographyProvider/keys":
+		for _, a := range req.CreateKeyAttributes {
+			if a.Name == "keyLabel" {
+				f.labels = append(f.labels, string(a.Content[0].Data))
+			}
+		}
+		f.created = append(f.created, req.KeyCreationID)
+		answer(map[string]any{
+			"privateKeyData": map[string]any{"keyMeta": []map[string]string{{"id": "private"}}},
+			"publicKeyData":  map[string]any{"keyMeta": []map[string]string{{"id": "public"}}},
+		})
+	case "/v2/cryptographyProvider/operations/sign/attributes":
+		answer([]any{definition("u-scheme", "signatureScheme", "string", "ECDSA_SHA256")})
+	case "/v2/cryptographyProvider/operations/sign":
+		if f.failSign {
+			http.Error(w, `{"detail":"CKR_FUNCTION_FAILED"}`, http.StatusBadGateway)
+			return
+		}
+		answer(map[string]any{"signatures": []map[string]string{{"identifier": "d1", "data": "c2ln"}}})
+	case "/v2/cryptographyProvider/keys/destroy":
+		f.destroyed = append(f.destroyed, req.KeyMeta[0]["id"].(string))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// newTester returns a tester whose profile yubi-1 has a rolled-out Deployment and, when running, a pod on node n1 that
+// forwards to provider; deploy changes the Deployment before the tester reads it.
+func newTester(t *testing.T, provider http.Handler, running bool, deploy ...func(*appsv1.Deployment)) hsm.Tester {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "hsm-yubi-1", Namespace: hsm.Namespace, Generation: 2},
+		Spec:       appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: podLabels}},
+		Status:     appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1},
+	}
+	for _, change := range deploy {
+		change(d)
+	}
+	objects := []client.Object{d}
+	if running {
+		objects = append(objects, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "hsm-yubi-1-abc", Namespace: hsm.Namespace, Labels: podLabels},
+			Spec:       corev1.PodSpec{NodeName: "n1"},
+		})
+	}
+	server := httptest.NewServer(provider)
+	t.Cleanup(server.Close)
+	return hsm.Tester{
+		Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(),
+		Forward: func(_ context.Context, namespace, pod string, port int) (string, func(), error) {
+			if namespace != hsm.Namespace || pod != "hsm-yubi-1-abc" || port != 8080 {
+				t.Errorf("forward to %s/%s:%d, want the profile's pod", namespace, pod, port)
+			}
+			return server.URL, func() {}, nil
+		},
+	}
+}
+
+// testPod returns the pod tester resolves for the USB profile yubi-1 on n1, failing the test when there is none.
+func testPod(t *testing.T, tester hsm.Tester) *corev1.Pod {
+	t.Helper()
+	pod, err := tester.Pod(context.Background(), usb("yubi-1", "n1.example.com"))
+	if err != nil {
+		t.Fatalf("pod: %v", err)
+	}
+	return pod
+}
+
+func TestTesterReadsTheTokenOfTheRunningPod(t *testing.T) {
+	tester := newTester(t, &fakeProvider{}, true)
+	if got, err := tester.Token(context.Background(), testPod(t, tester), "yubi-1"); err != nil || got != "UP" {
+		t.Errorf("token = %q, %v; want UP", got, err)
+	}
+	stopped := newTester(t, &fakeProvider{}, false)
+	if _, err := stopped.Pod(context.Background(), usb("yubi-1", "n1.example.com")); !errors.Is(err, hsm.ErrNotRunning) {
+		t.Errorf("pod without one: %v, want ErrNotRunning", err)
+	}
+	if _, err := stopped.Pod(context.Background(), usb("other", "n1.example.com")); !errors.Is(err, hsm.ErrNotRunning) {
+		t.Errorf("pod without a Deployment: %v, want ErrNotRunning", err)
+	}
+}
+
+// TestTesterRefusesAPodOfAnotherRevision refuses the pod while the Deployment rolls out a new revision, and a USB
+// profile's pod that runs on another node than the profile names.
+func TestTesterRefusesAPodOfAnotherRevision(t *testing.T) {
+	for name, change := range map[string]func(*appsv1.Deployment){
+		"generation not observed": func(d *appsv1.Deployment) { d.Status.ObservedGeneration = 1 },
+		"old replica left":        func(d *appsv1.Deployment) { d.Status.Replicas = 2 },
+	} {
+		tester := newTester(t, &fakeProvider{}, true, change)
+		if _, err := tester.Pod(context.Background(), usb("yubi-1", "n1.example.com")); !errors.Is(err, hsm.ErrRollingOut) {
+			t.Errorf("%s: %v, want ErrRollingOut", name, err)
+		}
+	}
+	tester := newTester(t, &fakeProvider{}, true)
+	if _, err := tester.Pod(context.Background(), usb("yubi-1", "n2.example.com")); !errors.Is(err, hsm.ErrRollingOut) {
+		t.Errorf("usb profile moved to n2: %v, want ErrRollingOut", err)
+	}
+	if pod, err := tester.Pod(context.Background(), network("yubi-1", "")); err != nil || pod.Name != "hsm-yubi-1-abc" {
+		t.Errorf("network profile: %v, %v; want the pod wherever it runs", pod, err)
+	}
+}
+
+func TestSelfTestGeneratesSignsAndDestroysAThrowawayKey(t *testing.T) {
+	provider := &fakeProvider{routes: []string{"route-1"}}
+	tester := newTester(t, provider, true)
+	if err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN); err != nil {
+		t.Fatalf("self test: %v", err)
+	}
+	if len(provider.created) != 1 || !strings.HasPrefix(provider.created[0], "appliance-self-test-") {
+		t.Errorf("created %v, want one throwaway key", provider.created)
+	}
+	if len(provider.labels) != 1 || !strings.Contains(provider.labels[0], provider.created[0]) {
+		t.Errorf("labels %v, want the throwaway label", provider.labels)
+	}
+	slices.Sort(provider.destroyed)
+	if !slices.Equal(provider.destroyed, []string{"private", "public"}) {
+		t.Errorf("destroyed %v, want both halves of the key pair", provider.destroyed)
+	}
+	if len(provider.pins) == 0 || slices.ContainsFunc(provider.pins, func(p string) bool { return p != testPIN }) {
+		t.Errorf("token attributes carried the PINs %d times, not all the stored one", len(provider.pins))
+	}
+}
+
+func TestSelfTestReportsTheStepThatFailed(t *testing.T) {
+	failing := &fakeProvider{routes: []string{"route-1"}, failSign: true}
+	tester := newTester(t, failing, true)
+	err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
+	var failed *hsm.SelfTestError
+	if !errors.As(err, &failed) || failed.Step != hsm.StepSign {
+		t.Fatalf("self test with a failing sign: %v, want the sign step", err)
+	}
+	if strings.Contains(err.Error(), testPIN) || strings.Contains(err.Error(), "CKR_") {
+		t.Errorf("the error carries the PIN or the provider's text: %v", err)
+	}
+	slices.Sort(failing.destroyed)
+	if !slices.Equal(failing.destroyed, []string{"private", "public"}) {
+		t.Errorf("destroyed %v after a failed sign, want both halves", failing.destroyed)
+	}
+
+	for _, routes := range [][]string{nil, {"route-1", "route-2"}} {
+		tester := newTester(t, &fakeProvider{routes: routes}, true)
+		err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
+		if !errors.As(err, &failed) || failed.Step != hsm.StepToken {
+			t.Errorf("self test with routes %v: %v, want the token step", routes, err)
+		}
+	}
+}

@@ -47,6 +47,25 @@ func TestCacheListHasCBOMImages(t *testing.T) {
 	}
 }
 
+func TestCacheListHasHsmImages(t *testing.T) {
+	m, err := release.Parse(ReleaseManifest, "release.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Hsm == nil || len(m.Hsm.Sidecars) != 2 {
+		t.Fatalf("hsm images %+v, want the provider and the yubihsm and softhsm sidecars", m.Hsm)
+	}
+	want := []string{m.Hsm.Provider, m.Hsm.Sidecars["yubihsm"], m.Hsm.Sidecars["softhsm"]}
+	for _, arch := range release.Arches {
+		cached := release.CacheList(m, arch)
+		for _, ref := range want {
+			if ref == "" || !slices.Contains(cached, ref) {
+				t.Errorf("%s: the image cache lacks %q", arch, ref)
+			}
+		}
+	}
+}
+
 func TestReleaseManifestIsValid(t *testing.T) {
 	m, err := release.Parse(ReleaseManifest, "release.yaml")
 	if err != nil {

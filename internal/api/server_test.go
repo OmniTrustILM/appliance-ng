@@ -31,6 +31,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
@@ -80,7 +81,7 @@ func run(m *testing.M) int {
 		println("client:", err.Error())
 		return 1
 	}
-	for _, ns := range []string{SystemNamespace, platform.Namespace, access.Namespace, certs.ClusterResourceNamespace} {
+	for _, ns := range []string{SystemNamespace, platform.Namespace, access.Namespace, certs.ClusterResourceNamespace, hsm.Namespace} {
 		if err := testClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 			println("namespace:", err.Error())
 			return 1
@@ -171,7 +172,7 @@ func resetCluster(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	deleteAppliance(t)
-	for _, ns := range []string{SystemNamespace, platform.Namespace} {
+	for _, ns := range []string{SystemNamespace, platform.Namespace, hsm.Namespace} {
 		if err := testClient.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(ns)); err != nil {
 			t.Fatal(err)
 		}

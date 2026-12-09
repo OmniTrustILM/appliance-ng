@@ -29,6 +29,15 @@ kind: Namespace
 metadata:
   name: cert-manager
 ---
+# The namespace of the HSM connectors, so the manager's Role in it can be bound. The manager applies the same
+# Namespace when it reconciles the HSM profiles.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ilm-hsm
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
 # The ServiceAccounts of the kubeconfigs the console issues and the record of the talosconfigs it issued.
 apiVersion: v1
 kind: Namespace
@@ -418,6 +427,41 @@ kind: RoleBinding
 metadata:
   name: appliance-manager
   namespace: ilm-operator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: appliance-manager
+subjects:
+  - kind: ServiceAccount
+    name: appliance-manager
+    namespace: appliance-system
+---
+# The HSM connectors: their NetworkPolicy, their pods, which the manager lists, asks for the token status through a
+# port-forward and recreates after a re-plug, and the PIN Secrets the API writes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: appliance-manager
+  namespace: ilm-hsm
+rules:
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, create, update, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, delete]
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: appliance-manager
+  namespace: ilm-hsm
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

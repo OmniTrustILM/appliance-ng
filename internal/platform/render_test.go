@@ -355,8 +355,8 @@ func TestSplitTag(t *testing.T) {
 		"busybox:1":              {"busybox", "1"},
 		"registry.example/app":   {"registry.example/app", ""},
 	} {
-		if repository, tag := splitTag(ref); repository != want[0] || tag != want[1] {
-			t.Errorf("splitTag(%q) = %q, %q, want %q, %q", ref, repository, tag, want[0], want[1])
+		if repository, tag := SplitTag(ref); repository != want[0] || tag != want[1] {
+			t.Errorf("SplitTag(%q) = %q, %q, want %q, %q", ref, repository, tag, want[0], want[1])
 		}
 	}
 }

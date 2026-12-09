@@ -36,6 +36,9 @@
 # to the guest as an SMBIOS type 11 OEM string (no commas). Serial log: <dir>/serial.log.
 # EXTRA_DISK=<size> adds a second blank disk with serial ilm-data (created with the VM). It sits at a fixed PCI
 # address because a device in the automatic order would rename the NIC and lose its static address.
+# USB_HOST=vendorid=0x<vvvv>,productid=0x<pppp> passes the host's USB device of that vendor and product to the VM
+# through an xHCI controller at a fixed PCI address, as EXTRA_DISK's; QEMU attaches it again when it is plugged in
+# again. QEMU must be allowed to open the device: on Linux the user needs write access to its node in /dev/bus/usb.
 #
 # Several VMs share one segment, like appliances on one LAN: test/boot/segdhcp is the switch at 127.0.0.1 UDP port
 # 17700+PORT_OFFSET, with a DHCP server that leases <net>.1n to VM n (SEGMENT_NET, default 10.0.1), and a gateway
@@ -264,8 +267,13 @@ start() {
     fi
     nic=(-netdev "user,id=n0,restrict=on,$fwd" -device "virtio-net-pci,netdev=n0")
   fi
-  local smbios=()
+  local smbios=() usb=()
   if [[ -n "${SMBIOS_OEM:-}" ]]; then smbios=(-smbios "type=11,value=$SMBIOS_OEM"); fi
+  if [[ -n "${USB_HOST:-}" ]]; then
+    [[ "$USB_HOST" =~ ^vendorid=0x[0-9a-fA-F]{4},productid=0x[0-9a-fA-F]{4}$ ]] ||
+      die "USB_HOST is vendorid=0x<vvvv>,productid=0x<pppp>"
+    usb=(-device "qemu-xhci,id=xhci,addr=0x12" -device "usb-host,bus=xhci.0,$USB_HOST")
+  fi
   TPM_ARGS=()
   if tpm; then start_tpm "$dir"; fi
   : >"$dir/serial.log"
@@ -276,6 +284,7 @@ start() {
     "${nic[@]}" \
     -device virtio-rng-pci \
     ${smbios[@]+"${smbios[@]}"} \
+    ${usb[@]+"${usb[@]}"} \
     -uuid "$(uuid "$dir")" \
     ${TPM_ARGS[@]+"${TPM_ARGS[@]}"} \
     -display none \

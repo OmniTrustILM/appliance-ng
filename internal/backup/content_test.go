@@ -126,6 +126,28 @@ func TestCollectSecretsHoldsTheACMESecrets(t *testing.T) {
 	}
 }
 
+// TestCollectSecretsHoldsTheHsmPINs collects the PIN Secret each HSM profile references, skipping a missing one, and
+// takes no other Secret of the HSM namespace.
+func TestCollectSecretsHoldsTheHsmPINs(t *testing.T) {
+	secret(t, "ilm-hsm", "hsm-soft-pin", map[string][]byte{"pin": []byte("v")})
+	secret(t, "ilm-hsm", "unrelated", map[string][]byte{"k": []byte("v")})
+	a := &v1alpha1.Appliance{}
+	a.Spec.Hsm = []v1alpha1.HsmProfile{
+		{Name: "soft", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorSoftHSM, SecretRef: "hsm-soft-pin"},
+		{Name: "gone", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorSoftHSM, SecretRef: "hsm-gone-pin"},
+	}
+	got, err := CollectSecrets(context.Background(), testClient, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ilm-hsm/hsm-soft-pin"}; !slices.Equal(names(got), want) {
+		t.Errorf("collected %v, want %v", names(got), want)
+	}
+	if !Restorable(a, "ilm-hsm", "hsm-soft-pin") || Restorable(a, "ilm-hsm", "unrelated") || Restorable(a, "appliance-system", "hsm-soft-pin") {
+		t.Error("want the referenced PIN Secret restorable, and no other")
+	}
+}
+
 func TestCollectSecretsKeepsTheKeysOfARemovedConnector(t *testing.T) {
 	secret(t, "ilm", "removed-provider-keys", map[string][]byte{"ENCRYPTION_KEY": []byte("v")})
 	got, err := CollectSecrets(context.Background(), testClient, &v1alpha1.Appliance{}, []string{"removed-provider", "never-enabled"})

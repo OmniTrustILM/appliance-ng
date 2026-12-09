@@ -1,0 +1,49 @@
+# generic-device-plugin (github.com/squat/generic-device-plugin, Apache-2.0), as the PKCS#11 provider's YubiHSM 2 guide
+# deploys it: every node with a YubiHSM 2 (USB 1050:0030) advertises it as devic.es/yubihsm, so the HSM connector's pod
+# gets that device alone and passes Pod Security restricted. The plugin runs unprivileged and mounts only the kubelet's
+# device-plugin directory. kube-system is exempt from Talos' Pod Security defaults, which refuse a hostPath volume.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: generic-device-plugin, namespace: kube-system}
+spec:
+  selector: {matchLabels: {app: generic-device-plugin}}
+  template:
+    metadata: {labels: {app: generic-device-plugin}}
+    spec:
+      # The plugin registers over the kubelet's local socket and needs no API access.
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      # Runs on tainted nodes too, such as a control-plane or dedicated HSM node.
+      tolerations:
+        - {operator: Exists, effect: NoSchedule}
+        - {operator: Exists, effect: NoExecute}
+      containers:
+        - name: plugin
+          image: ghcr.io/squat/generic-device-plugin:f7c3291@sha256:8dc84958301f054bf72d9753a7a2c9af3d6642a9844b34d1171b3f2cdb4a15f6
+          args:
+            - --device
+            - |
+              name: yubihsm
+              groups:
+                - count: 1
+                  usb:
+                    - vendor: "1050"
+                      product: "0030"
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+          resources:
+            requests: {cpu: 50m, memory: 10Mi}
+            limits: {cpu: 50m, memory: 20Mi}
+          # It finds USB devices through sysfs and needs no privileges.
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: device-plugin, mountPath: /var/lib/kubelet/device-plugins}
+      volumes:
+        - {name: device-plugin, hostPath: {path: /var/lib/kubelet/device-plugins}}

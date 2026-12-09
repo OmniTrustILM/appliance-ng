@@ -10,6 +10,7 @@ export const consoleLinks = [
   { to: '/trust', label: 'Trusted CAs' },
   { to: '/registries', label: 'Registries' },
   { to: '/platform', label: 'Components' },
+  { to: '/hsm', label: 'HSM' },
   { to: '/mail', label: 'Mail' },
   { to: '/access', label: 'Cluster access' },
   { to: '/recovery-kit', label: 'Recovery kit' },

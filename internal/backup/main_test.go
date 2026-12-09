@@ -71,7 +71,7 @@ func run(m *testing.M) int {
 		println("create client:", err.Error())
 		return 1
 	}
-	for _, ns := range []string{"appliance-system", "ilm", "cert-manager"} {
+	for _, ns := range []string{"appliance-system", "ilm", "cert-manager", "ilm-hsm"} {
 		if err := testClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 			println(err.Error())
 			return 1

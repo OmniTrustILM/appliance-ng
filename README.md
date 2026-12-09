@@ -487,6 +487,31 @@ test needs `BUNDLE_TEST_KEY` (the public key that both builds trust) and the sys
 `KIND=system test/boot/bundle.sh`; see the comments in `test/boot/run.sh` and `test/boot/previous.sh`. If the host
 ports are taken, set `PORT_OFFSET` to move all of them.
 
+With `HSM=softhsm` the test then saves a SoftHSM network profile with a PIN drawn for the run, waits until it is
+available with its token `UP` and runs its self test, which generates a key pair on the token and signs with it; no
+answer of the HSM API, the audit log or the status may hold the PIN. It prints `PASS <seconds> hsm <seconds>`.
+`HSM=yubihsm` does the same with a usb profile on the VM's node, for a YubiHSM 2 the host passes to the VM. It needs
+the device's PIN in `YUBIHSM_PIN`, read without echo so that it stays out of the shell history and the log:
+
+```bash
+read -rs YUBIHSM_PIN && export YUBIHSM_PIN
+USB_HOST=vendorid=0x1050,productid=0x0030 HSM=yubihsm make boot-test MEDIA=iso ARCH=arm64
+```
+
+Two checks of the recovery need a person at the host and run only when asked for:
+
+- `HSM_REPLUG=1`: after the first self test the log says `unplug the YubiHSM`. Unplug it, wait for `plug the YubiHSM
+  ... in again`, then plug it back in. The manager must recreate the connector's pod by itself: the log names the new
+  `lastRecovery` of the profile's status and the self test must pass again.
+- `HSM_REBOOT=1`: the VM is then powered off and on. Once the appliance is ready again the profile must be available
+  and the self test pass without the profile being saved again.
+
+```bash
+USB_HOST=vendorid=0x1050,productid=0x0030 HSM=yubihsm HSM_REPLUG=1 HSM_REBOOT=1 make boot-test MEDIA=iso ARCH=arm64
+```
+
+On Linux, QEMU needs write access to the device's node in `/dev/bus/usb`.
+
 By default `test/boot/drive` answers the wizard through the API. With `E2E=1` the Playwright tests in `test/e2e` answer
 it in Chromium instead and then change settings in the console (DNS servers, a trusted CA, a component, the audit log):
 

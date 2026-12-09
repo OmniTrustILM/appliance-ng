@@ -23,6 +23,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup/target"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/keycloak"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
@@ -129,6 +130,8 @@ type Deps struct {
 	// Actions drains, reboots, shuts down, removes and replaces nodes; without it, and on a cluster of several nodes,
 	// no node can be acted on.
 	Actions NodeActor
+	// Hsm tests the HSM profiles through their connectors; without it they cannot be tested.
+	Hsm HsmTester
 }
 
 // Server serves the manager's API under auth.APIBase.
@@ -153,6 +156,8 @@ type Server struct {
 	// credentialsMu keeps the saves of the wizard, the Platform page, the mail settings and the start of a restore
 	// one at a time, so that the credentials they write and the settings that use them change together.
 	credentialsMu sync.Mutex
+	// hsmMu keeps HSM profile changes one at a time, so that the profiles and their PIN Secrets change together.
+	hsmMu sync.Mutex
 	// restoreMu keeps the uploads, fetches, inspections and resumes of a restore one at a time.
 	restoreMu sync.Mutex
 	// inspectMu guards inspected.
@@ -258,6 +263,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPut, mailPath), change(AuditEntryActionMailSettings))
 	mux.Handle(route(http.MethodDelete, mailPath), change(AuditEntryActionMailRemove))
 	mux.Handle(route(http.MethodPost, mailPath+"/test"), change(AuditEntryActionMailTest))
+	mux.Handle(route(http.MethodPut, hsmPath), change(AuditEntryActionHsmSet))
+	mux.Handle(route(http.MethodPost, hsmPath+"/{name}/test"), withWriteDeadline(hsm.TestTimeout+answerMargin, change(AuditEntryActionHsmTest)))
 	mux.Handle(route(http.MethodPost, kubeconfigPath), change(AuditEntryActionKubeconfigIssue))
 	mux.Handle(route(http.MethodDelete, kubeconfigPath+namePath), change(AuditEntryActionKubeconfigRevoke))
 	mux.Handle(route(http.MethodPost, talosconfigPath), change(AuditEntryActionTalosconfigIssue))
