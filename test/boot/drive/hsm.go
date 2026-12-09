@@ -28,8 +28,8 @@ const (
 )
 
 // transientTestReasons are the answers of a test that can pass on a later try: the connector or its token is not
-// there yet.
-var transientTestReasons = []string{"not_running", "unreachable", "token_down"}
+// there yet, or its Deployment still rolls out.
+var transientTestReasons = []string{"not_running", "rolling_out", "unreachable", "token_down"}
 
 type hsmStatus struct {
 	Available     bool       `json:"available"`

@@ -133,6 +133,8 @@ func (h *harness) pod(name string, waiting *corev1.ContainerStateWaiting) *corev
 	broker := corev1.ContainerStatus{Name: "broker-yubihsm", Ready: waiting == nil}
 	if waiting != nil {
 		broker.State.Waiting = waiting
+	} else {
+		broker.State.Running = &corev1.ContainerStateRunning{StartedAt: metav1.Time{Time: h.now}}
 	}
 	p.Status = corev1.PodStatus{
 		Phase:             corev1.PodRunning,
@@ -298,6 +300,24 @@ func TestRecreatesPodOnCreateContainerErrorUSBPath(t *testing.T) {
 	}
 }
 
+// TestRecreatesAnUnreadyBrokerWithoutItsToken recreates the pod whose running broker fails its readiness probe because
+// its token is missing, as after a re-plug the device count did not see.
+func TestRecreatesAnUnreadyBrokerWithoutItsToken(t *testing.T) {
+	h := newHarness(t)
+	p := h.pod("p", nil)
+	p.Status.ContainerStatuses[1].Ready = false
+	p.Status.Conditions[0].Status = corev1.ConditionFalse
+	if err := h.c.Status().Update(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	h.tokens.status["yubi-1"] = "DOWN"
+	h.now = h.now.Add(time.Minute)
+	h.reconcile()
+	if h.exists(p) {
+		t.Fatal("the pod whose unready broker publishes no token was kept")
+	}
+}
+
 func TestRecreatesOnTokenNotPresent(t *testing.T) {
 	h := newHarness(t)
 	// A broker that is not ready yet publishes no token either.
@@ -319,6 +339,11 @@ func TestRecreatesOnTokenNotPresent(t *testing.T) {
 	}
 
 	h.tokens.status["yubi-1"] = "DOWN"
+	h.reconcile()
+	if !h.exists(p) {
+		t.Fatal("the pod whose broker has just started was recreated")
+	}
+	h.now = h.now.Add(time.Minute)
 	h.reconcile()
 	if h.exists(p) {
 		t.Fatal("the pod whose provider reports no token was kept")

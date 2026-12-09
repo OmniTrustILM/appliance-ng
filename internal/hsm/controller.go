@@ -41,6 +41,8 @@ const (
 	backoffBase  = 30 * time.Second
 	backoffCap   = 10 * time.Minute
 	healthyAfter = 10 * time.Minute
+	// tokenGrace is how long a broker runs before its missing token counts: a starting broker publishes none yet.
+	tokenGrace = time.Minute
 	// tokenDown is the provider's health status of a profile whose broker publishes no token.
 	tokenDown = "DOWN"
 	// usbPath names the USB device nodes; a container that cannot open its device node fails to be created.
@@ -284,7 +286,8 @@ func (r *Reconciler) observe(ctx context.Context, a *v1alpha1.Appliance, p v1alp
 	if err != nil {
 		return s, err
 	}
-	if ready && pod != nil && r.Tokens != nil {
+	// The token is read whether the connector is ready or not: a broker without its token fails its readiness probe.
+	if pod != nil && r.Tokens != nil {
 		token, err := r.Tokens.Token(ctx, pod, p.Name)
 		if err != nil {
 			log.FromContext(ctx).V(1).Info("could not read the token status", "profile", p.Name, "error", err.Error())
@@ -310,7 +313,7 @@ func (r *Reconciler) observe(ctx context.Context, a *v1alpha1.Appliance, p v1alp
 	if nodeReason != "" || p.Kind != v1alpha1.HsmKindUSB || pod == nil {
 		return s, nil
 	}
-	why := recreateReason(rec, pod, s.Token)
+	why := recreateReason(rec, pod, s.Token, now)
 	switch {
 	case why == "":
 		if readySince(pod, now) >= healthyAfter {
@@ -415,25 +418,26 @@ func nodeName(host string) string {
 }
 
 // recreateReason returns why pod needs recreating, or "" when it does not: a container cannot open its USB device
-// node, the pod started before its device was plugged back, or its ready broker publishes no token. While the device
-// is absent the pod is kept, since a new one could not get the device either.
-func recreateReason(rec *recovery, pod *corev1.Pod, token string) string {
+// node, the pod started before its device was plugged back, or its broker, running for tokenGrace, publishes no
+// token. Readiness does not count, since the broker's probe fails without its token. While the device is absent the
+// pod is kept, since a new one could not get the device either.
+func recreateReason(rec *recovery, pod *corev1.Pod, token string, now time.Time) string {
 	if rec.absent {
 		return ""
 	}
-	brokerReady := false
+	brokerSettled := false
 	for _, c := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
 		if w := c.State.Waiting; w != nil && w.Reason == "CreateContainerError" && strings.Contains(w.Message, usbPath) {
 			return "a container cannot open its USB device"
 		}
-		if strings.HasPrefix(c.Name, "broker-") && c.Ready {
-			brokerReady = true
+		if run := c.State.Running; strings.HasPrefix(c.Name, "broker-") && run != nil && now.Sub(run.StartedAt.Time) >= tokenGrace {
+			brokerSettled = true
 		}
 	}
 	if start := pod.Status.StartTime; start != nil && !rec.returned.IsZero() && start.Time.Before(rec.returned) {
 		return "the device was plugged in again"
 	}
-	if token == tokenDown && brokerReady {
+	if token == tokenDown && brokerSettled {
 		return "the provider reports no token"
 	}
 	return ""

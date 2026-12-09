@@ -254,3 +254,16 @@ func TestNetworkPolicyAdmitsILMAndTheOperator(t *testing.T) {
 		t.Errorf("ingress from %v, want %v", from, want)
 	}
 }
+
+// TestYubiHSMProfileNeedsItsNode refuses a YubiHSM profile without a USB node, as an Appliance applied directly can
+// hold: its pod could take a device on any node.
+func TestYubiHSMProfileNeedsItsNode(t *testing.T) {
+	for name, p := range map[string]v1alpha1.HsmProfile{
+		"no node":      usb("yubi-1", ""),
+		"network kind": {Name: "yubi-1", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorYubiHSM},
+	} {
+		if _, err := hsm.Render(p, images); err == nil {
+			t.Errorf("%s: rendered a yubihsm profile that is not placed on a node", name)
+		}
+	}
+}

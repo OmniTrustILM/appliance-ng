@@ -328,6 +328,16 @@ describe('HsmPage', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent(/Keys on the YubiHSM stay on it/);
   });
 
+  it('opens the edit form of a profile whose name could be taken for the add form', async () => {
+    stubApi({ [`GET ${HSM}`]: list([{ ...soft, name: 'add-0' }, { ...soft, name: 'new-0' }]), 'GET /appliance/api/v1/cluster': [200, cluster] });
+    render(<HsmPage />);
+    for (const name of ['add-0', 'new-0']) {
+      await userEvent.click(await screen.findByRole('button', { name: `Edit ${name}` }));
+      expect(screen.getByLabelText('Name')).toHaveValue(name);
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    }
+  });
+
   it('removes a profile after the confirmation', async () => {
     let items = [yubi, soft];
     const { sent } = stubApi({

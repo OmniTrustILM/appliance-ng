@@ -52,6 +52,11 @@ func Render(p v1alpha1.HsmProfile, images release.HsmImages) (otilm.Connector, e
 	var volumes []otilm.VolumeSpec
 	switch p.Vendor {
 	case v1alpha1.HsmVendorYubiHSM:
+		// The API validates this, but an Appliance applied directly is not: without its node the pod could take a
+		// YubiHSM on any node.
+		if p.Kind != v1alpha1.HsmKindUSB || p.Node == "" {
+			return otilm.Connector{}, fmt.Errorf("hsm profile %s: a yubihsm profile needs kind usb and a node", p.Name)
+		}
 		port = yubiHSMPort
 		sidecar = broker(p.Vendor, image, port)
 		// Without Yubico's udev rule the device node belongs to root:root with mode 0664.

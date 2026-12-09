@@ -117,7 +117,7 @@ export function HsmPage() {
             </p>
             {cluster.error && <Alert tone="error">{cluster.error}</Alert>}
             <HsmForm
-              key={`${editing?.name ?? 'new'}-${saves}`}
+              key={editing ? `edit ${editing.name} ${saves}` : `add ${saves}`}
               profiles={data.items}
               version={data.version}
               editing={editing}
