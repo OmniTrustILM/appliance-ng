@@ -282,6 +282,28 @@ describe('HsmPage', () => {
     expect(sent[`POST ${HSM}/yubi-1/test`]).toEqual([{ selfTest: false }, { selfTest: true }]);
   });
 
+  it('clears a test result once the profiles change', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answer: readonly [number, object] = list([yubi]);
+      stubApi({
+        [`GET ${HSM}`]: () => answer,
+        'GET /appliance/api/v1/cluster': [200, cluster],
+        [`POST ${HSM}/yubi-1/test`]: [200, { ok: true, token: 'UP' }],
+      });
+      render(<HsmPage />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Test yubi-1' }));
+      expect(await screen.findByText(/the token is up/i)).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(refreshMs);
+      expect(screen.getByText(/the token is up/i)).toBeInTheDocument();
+      answer = [200, { items: [{ ...yubi, node: 'ilm2.example.com' }], version: 'v2' }];
+      await vi.advanceTimersByTimeAsync(refreshMs);
+      await vi.waitFor(() => expect(screen.queryByText(/the token is up/i)).not.toBeInTheDocument());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reports a test that cannot run', async () => {
     stubApi({
       [`GET ${HSM}`]: list([yubi]),

@@ -121,7 +121,8 @@ export function HsmPage() {
                 {profile.status?.lastRecovery && (
                   <p className="m-0 text-content-muted">Last recovery: {new Date(profile.status.lastRecovery).toLocaleString()}</p>
                 )}
-                <HsmTest profile={profile} />
+                {/* A result holds for the profiles it was tested with: any change of them clears it. */}
+                <HsmTest key={`${data?.version} ${saves}`} profile={profile} />
               </ItemRow>
             ))}
           </ul>
