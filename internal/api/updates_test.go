@@ -828,6 +828,35 @@ func TestHsmConfirmationReadsTheProfilesPastTheCache(t *testing.T) {
 	}
 }
 
+// TestUnconfirmedSystemUpdateWaitsForAnHsmSave checks the HSM profiles of an unconfirmed system update only once a
+// save in progress is done, so that a USB profile it saves is seen.
+func TestUnconfirmedSystemUpdateWaitsForAnHsmSave(t *testing.T) {
+	h := newHarness(t)
+	createAppliance(t, v1alpha1.SetupComplete)
+	p := h.withPlatform()
+	s := h.signIn()
+	h.srv.hsmMu.Lock()
+	answered := make(chan *httptest.ResponseRecorder)
+	go func() {
+		answered <- h.request(http.MethodPost, pathUpdatesSystem, SystemUpdateStart{Version: "9.0.0", Confirm: true}, s)
+	}()
+	select {
+	case <-answered:
+		t.Fatal("the update was answered during an HSM save")
+	case <-time.After(200 * time.Millisecond):
+	}
+	a := getAppliance(t)
+	a.Spec.Hsm = []v1alpha1.HsmProfile{{Name: "yubi-1", Kind: v1alpha1.HsmKindUSB, Vendor: v1alpha1.HsmVendorYubiHSM, Node: "appliance.example.com"}}
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.hsmMu.Unlock()
+	wantCode(t, <-answered, http.StatusBadRequest, codeInvalid)
+	if len(p.systemStarted) != 0 {
+		t.Errorf("started %v without the HSM confirmation", p.systemStarted)
+	}
+}
+
 // TestSystemUpdateWithoutApplianceNeedsNoHsmConfirmation leaves the answer to the update's own refusal when there is
 // no Appliance.
 func TestSystemUpdateWithoutApplianceNeedsNoHsmConfirmation(t *testing.T) {

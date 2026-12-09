@@ -1090,7 +1090,8 @@ export interface paths {
          *     cannot change, since its running token keeps the PIN it was created with: the profile is removed and added
          *     again, which creates a new token without the keys of the old one. `items` replaces all profiles, so it must
          *     be present; an empty list removes them all. A `version` that no longer matches the stored profiles is
-         *     answered with 409 and the code `hsm_changed`.
+         *     answered with 409 and the code `hsm_changed`. While a system update runs, a save that places a usb profile on
+         *     a node it was not on is answered with 409 and the code `update_running`.
          */
         put: operations["putHsm"];
         post?: never;

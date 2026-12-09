@@ -419,6 +419,10 @@ func (s *Server) PostUpdatesSystem(ctx context.Context, req PostUpdatesSystemReq
 	var admit func(context.Context) (*restoreAnswer, error)
 	if req.Body.ConfirmHsm == nil || !*req.Body.ConfirmHsm {
 		admit = s.unconfirmedHsm
+		// No HSM profile save lands between the check and the start of the update, which then refuses new USB
+		// placements.
+		s.hsmMu.Lock()
+		defer s.hsmMu.Unlock()
 	}
 	return s.startUpdate(ctx, &req.Body.Version, req.Body.Confirm, answerSystemUnconfirmed, admit, s.systemStarter, systemRefusal)
 }

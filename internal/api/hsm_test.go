@@ -206,6 +206,22 @@ func TestHsmPutRefusals(t *testing.T) {
 	wantCode(t, h.request(http.MethodPut, pathHsm, HsmUpdate{Items: []HsmProfileUpdate{}, Version: "any"}, s), http.StatusConflict, codeNotSetUp)
 }
 
+// TestHsmPutRefusesANewUSBPlacementDuringASystemUpdate refuses to place a usb profile on a node while a system update,
+// which may have been admitted without seeing it, reboots the nodes; other saves go on.
+func TestHsmPutRefusesANewUSBPlacementDuringASystemUpdate(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN))}), http.StatusAccepted)
+	setStatus(t, func(st *v1alpha1.ApplianceStatus) {
+		st.Update = &v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindSystem, From: "1.0.0", To: "1.1.0", Step: "backup", StartedAt: metav1.Now()}
+	})
+	wantCode(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", nil), usbProfile("yubi-2", ptr(hsmPINNext))}), http.StatusConflict, "update_running")
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", nil), softProfile("soft", ptr(hsmSoftPIN))}), http.StatusAccepted)
+	setStatus(t, func(st *v1alpha1.ApplianceStatus) { st.Update.Kind = "platform" })
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", nil), usbProfile("yubi-2", ptr(hsmPINNext))}), http.StatusAccepted)
+}
+
 // fakeHsm answers the token status and the self test of every profile; each Pod call resolves a new pod.
 type fakeHsm struct {
 	token                     string

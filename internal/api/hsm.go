@@ -48,6 +48,7 @@ var (
 	hsmNotFound    = NotFoundJSONResponse{Code: codeNotFound, Message: "There is no HSM profile of that name."}
 	hsmUnavailable = Error{Code: "hsm_unavailable", Message: "The manager cannot reach the HSM connectors."}
 	hsmChanged     = ConflictJSONResponse{Code: "hsm_changed", Message: "The HSM profiles were changed meanwhile. Reload them and make the change again."}
+	hsmUpdating    = ConflictJSONResponse{Code: "update_running", Message: "A system update is rebooting the nodes. Place a USB HSM on a node once it is done."}
 
 	// hsmTestReasons are the answers to a failed step of the self test.
 	hsmTestReasons = map[string]HsmTestResultReason{
@@ -117,6 +118,21 @@ func hsmStatus(st v1alpha1.HsmProfileStatus) *HsmProfileStatus {
 	return out
 }
 
+// newUSBPlacement tells whether items place a usb profile on a node that previous does not place it on.
+func newUSBPlacement(previous []v1alpha1.HsmProfile, items []HsmProfileUpdate) bool {
+	for _, item := range items {
+		if item.Kind != Usb || item.Node == nil {
+			continue
+		}
+		if !slices.ContainsFunc(previous, func(p v1alpha1.HsmProfile) bool {
+			return p.Name == item.Name && p.Kind == v1alpha1.HsmKindUSB && p.Node == *item.Node
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 // PutHsm replaces the HSM profiles, when they are still those of the version the change was made from. A PIN goes to
 // the profile's Secret in the HSM namespace, which the profile then references; a profile without one keeps the
 // Secret it references. The PIN Secrets of removed profiles are deleted. Once the first PIN is written, the save and
@@ -142,6 +158,10 @@ func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmRes
 	}
 	if hsmVersion(a.Spec.Hsm) != req.Body.Version {
 		return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, nil
+	}
+	// A system update was admitted without a confirmation for the USB HSMs it did not see.
+	if u := a.Status.Update; u.Unfinished() && u.Kind == v1alpha1.UpdateKindSystem && newUSBPlacement(a.Spec.Hsm, req.Body.Items) {
+		return PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}, nil
 	}
 	// The profiles are checked before any PIN is written, and again against the Appliance they replace.
 	if _, ferr := hsmProfiles(a.Spec, req.Body.Items); ferr != nil {
