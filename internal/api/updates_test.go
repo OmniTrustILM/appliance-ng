@@ -148,17 +148,22 @@ func (h *harness) uploadBundle(kind string, body io.Reader, size int64, s *sessi
 	return rec
 }
 
-// waitLoad waits for the load in the background to end and returns its state.
+// waitLoad waits for the load in the background to end and release its admission, and returns its state.
 func (f *updatesFixture) waitLoad(t *testing.T) update.LoadState {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for f.loader.Last().State == update.StateRunning {
+	for {
+		if f.loader.Last().State != update.StateRunning {
+			if release, err := f.runner.Hold(); err == nil {
+				release()
+				return f.loader.Last()
+			}
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("the load did not end")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return f.loader.Last()
 }
 
 // entry is the newest audit entry of action.
