@@ -761,7 +761,7 @@ export interface paths {
         get?: never;
         /**
          * Set the tags of a node
-         * @description Replaces the tags of the node with host name `name`. The manager labels the node with `appliance.otilm.com/tag-<tag>` for each tag and moves the connectors whose node tag the node no longer has to a node that has it. Refused with 400 for more than 8 tags or a tag that is not 1 to 31 lowercase letters, digits and dashes, starting and ending with a letter or digit; with 404 `unknown_node` for a node the cluster does not have; with 409 `not_set_up` before the appliance is set up.
+         * @description Replaces the tags of the node with host name `name`. The manager labels the node with `appliance.otilm.com/tag-<tag>` for each tag and moves the connectors whose node tag the node no longer has to a node that has it. Refused with 400 for more than 8 tags or a tag that is not 1 to 31 lowercase letters, digits and dashes, starting and ending with a letter or digit; with 404 `unknown_node` for a node the cluster does not have; with 409 `not_set_up` before the appliance is set up. A change that removes the node tag of a softhsm HSM profile is refused with 400 and the field `confirmHsmKeyLoss`, naming the profiles, until the request confirms it: the profile's test token moves off the node if it runs there, and its keys are lost.
          */
         put: operations["putClusterNodeTags"];
         post?: never;
@@ -2702,6 +2702,8 @@ export interface components {
         };
         NodeTags: {
             tags: string[];
+            /** @description Confirms that the SoftHSM test tokens placed by a tag the node loses may move to another node, which deletes every key on them. */
+            confirmHsmKeyLoss?: boolean;
         };
         /**
          * @description `tagMatchesNoNode` when no node has the connector's node tag, so that the connector cannot start; `tagMatchesOneNode` when only one node of a cluster of several has it, so that the connector stops with that node.

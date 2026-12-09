@@ -113,7 +113,19 @@ func setComponentTags(platform *v1alpha1.PlatformSpec, tags *map[string]string) 
 	}
 }
 
-// PutClusterNodeTags replaces the tags of a node; the node controller labels the nodes with them.
+// softHsmPlacedBy names the softhsm profiles placed by a tag in before that after lacks.
+func softHsmPlacedBy(profiles []v1alpha1.HsmProfile, before, after []string) []string {
+	var named []string
+	for _, p := range profiles {
+		if p.Vendor == v1alpha1.HsmVendorSoftHSM && p.NodeTag != "" && slices.Contains(before, p.NodeTag) && !slices.Contains(after, p.NodeTag) {
+			named = append(named, p.Name)
+		}
+	}
+	return named
+}
+
+// PutClusterNodeTags replaces the tags of a node; the node controller labels the nodes with them. A change that
+// removes the node tag of a softhsm profile needs its key loss confirmed.
 func (s *Server) PutClusterNodeTags(ctx context.Context, req PutClusterNodeTagsRequestObject) (PutClusterNodeTagsResponseObject, error) {
 	if req.Body == nil || req.Body.Tags == nil || invalidTags(req.Body.Tags) {
 		return PutClusterNodeTags400JSONResponse{BadRequestJSONResponse: badRequestField("tags", msgInvalidTags)}, nil
@@ -123,6 +135,8 @@ func (s *Server) PutClusterNodeTags(ctx context.Context, req PutClusterNodeTagsR
 	recordDetails(ctx, map[string]string{"node": name, "tags": strings.Join(tags, ",")})
 	recordPaths(ctx, []string{specClusterNodes})
 	found := true
+	var keyLoss []string
+	confirmed := req.Body.ConfirmHsmKeyLoss != nil && *req.Body.ConfirmHsmKeyLoss
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		a, err := s.appliance(ctx)
 		if err != nil {
@@ -130,6 +144,9 @@ func (s *Server) PutClusterNodeTags(ctx context.Context, req PutClusterNodeTagsR
 		}
 		node := a.Spec.NodeNamed(name)
 		if found = node != nil; !found {
+			return nil
+		}
+		if keyLoss = softHsmPlacedBy(a.Spec.Hsm, node.Tags, tags); len(keyLoss) > 0 && !confirmed {
 			return nil
 		}
 		node.Tags = tags
@@ -142,6 +159,10 @@ func (s *Server) PutClusterNodeTags(ctx context.Context, req PutClusterNodeTagsR
 		return nil, err
 	case !found:
 		return PutClusterNodeTags404JSONResponse{NotFoundJSONResponse: NotFoundJSONResponse{Code: "unknown_node", Message: "The cluster has no such node."}}, nil
+	case len(keyLoss) > 0 && !confirmed:
+		return PutClusterNodeTags400JSONResponse{BadRequestJSONResponse: badRequestField("confirmHsmKeyLoss", fmt.Sprintf(
+			"Confirm that these SoftHSM test tokens move off the node if they run on it, which deletes every key on them: %s.",
+			strings.Join(keyLoss, ", ")))}, nil
 	}
 	s.deps.Log.Info("node tags saved", "node", name, "tags", tags)
 	return PutClusterNodeTags202Response{}, nil

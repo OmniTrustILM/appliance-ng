@@ -2558,7 +2558,9 @@ type NodeTagCount struct {
 
 // NodeTags defines model for NodeTags.
 type NodeTags struct {
-	Tags []string `json:"tags"`
+	// ConfirmHsmKeyLoss Confirms that the SoftHSM test tokens placed by a tag the node loses may move to another node, which deletes every key on them.
+	ConfirmHsmKeyLoss *bool    `json:"confirmHsmKeyLoss,omitempty"`
+	Tags              []string `json:"tags"`
 }
 
 // NodeUpdate defines model for NodeUpdate.
