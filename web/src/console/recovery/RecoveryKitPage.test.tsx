@@ -47,6 +47,40 @@ describe('RecoveryKitPage', () => {
     expect(await screen.findByText(/cluster address or the voting nodes changed since this kit was issued/i)).toBeInTheDocument();
   });
 
+  it('prompts for a new kit once a node joined and shows the kit out of date until the new one is confirmed', async () => {
+    let state: object = { ...confirmed, outOfDate: true };
+    const { sent } = stubApi({
+      'GET /appliance/api/v1/recovery-kit': () => [200, state],
+      'POST /appliance/api/v1/recovery-kit/reissue': () => {
+        state = { ...issued, issuance: 'issuance-2', outOfDate: true };
+        return [200, kitFile, { [issuanceHeader]: 'issuance-2' }];
+      },
+      'POST /appliance/api/v1/recovery-kit/confirm': () => {
+        state = { ...confirmed, issuance: 'issuance-2', outOfDate: false };
+        return [204];
+      },
+    });
+    renderPage();
+    expect(await screen.findByText(/kit out of date/i)).toBeInTheDocument();
+    expect(screen.getByText(/a node joined the cluster or replaced another/i)).toBeInTheDocument();
+    expect(screen.queryByText(/the kit is confirmed/i)).not.toBeInTheDocument();
+
+    const form = screen.getByRole('form', { name: 'Issue the kit again' });
+    await userEvent.upload(within(form).getByLabelText(/current kit/i), new File(['kit'], 'kit.tar.age'));
+    await userEvent.type(within(form).getByLabelText('Current passphrase'), 'the old passphrase');
+    await userEvent.type(within(form).getByLabelText('New passphrase'), passphrase);
+    await userEvent.type(within(form).getByLabelText('Repeat the new passphrase'), passphrase);
+    await userEvent.click(within(form).getByRole('button', { name: 'Issue the kit again' }));
+    expect(sent['POST /appliance/api/v1/recovery-kit/reissue']).toHaveLength(1);
+    expect(await screen.findByText(/not confirmed/i)).toBeInTheDocument();
+    expect(screen.getByText(/kit out of date/i)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'I have stored the kit safely' }));
+    expect(sent['POST /appliance/api/v1/recovery-kit/confirm']).toEqual([{ issuance: 'issuance-2' }]);
+    expect(await screen.findByText(/the kit is confirmed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/kit out of date/i)).not.toBeInTheDocument();
+  });
+
   it('issues the kit, downloads it without keeping it and asks to confirm it', async () => {
     let state: object = notIssued;
     const { sent } = stubApi({

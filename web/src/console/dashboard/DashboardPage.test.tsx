@@ -216,6 +216,13 @@ describe('DashboardPage', () => {
     expect(screen.getByRole('link', { name: 'Open the recovery kit page' })).toHaveAttribute('href', '/recovery-kit');
   });
 
+  it('says the recovery kit is out of date once a node joined, until the new kit is confirmed', async () => {
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, recoveryKit: { issued: true, confirmed: false, outOfDate: true } }] });
+    renderPage();
+    expect(await screen.findByText(/recovery kit out of date/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the recovery kit page' })).toHaveAttribute('href', '/recovery-kit');
+  });
+
   it('sums up the cluster: nodes ready of all, and its warnings', async () => {
     const conditions = [{ type: 'ClusterHealthy', status: 'False', reason: 'nodeDown', message: 'not ready: ilm3.example.com' }];
     stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, conditions, cluster: { nodes: 3, ready: 2, voting: 2 } }] });

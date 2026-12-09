@@ -283,7 +283,7 @@ func (c *client) reissueKit(ctx context.Context, o options, kit []byte, passphra
 	step("issue the recovery kit again")
 	fields := map[string]string{partPassphrase: passphrase, "newPassphrase": passphrase}
 	var data []byte
-	if err := c.multipart(ctx, "/appliance/api/v1/recovery-kit/reissue", fields, kit, &data); err != nil {
+	if err := c.withTimeout(kitTimeout).multipart(ctx, "/appliance/api/v1/recovery-kit/reissue", fields, kit, &data); err != nil {
 		return err
 	}
 	if err := writeSecret(o.out, data); err != nil {

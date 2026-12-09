@@ -3,13 +3,17 @@ package recovery
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"runtime"
 	"strings"
 	"testing"
 
 	"filippo.io/age"
+
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 )
 
 const testPassphrase = "a recovery passphrase"
@@ -81,6 +85,141 @@ func TestKitRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(names["backup.key"], k.BackupKey.String()) {
 		t.Error("backup.key does not hold the key")
+	}
+}
+
+func testEntry(t *testing.T, node string) Entry {
+	t.Helper()
+	p, err := diskkey.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Entry{Node: node, Passphrase: p, Check: p.Check()}
+}
+
+// openTar returns the files of the tar inside the kit data.
+func openTar(t *testing.T, data []byte) map[string]string {
+	t.Helper()
+	id, err := age.NewScryptIdentity(testPassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := age.Decrypt(bytes.NewReader(data), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	tr := tar.NewReader(plain)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return files
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Mode != 0o600 {
+			t.Errorf("%s has mode %o, want 0600", h.Name, h.Mode)
+		}
+		body, _ := io.ReadAll(tr)
+		files[h.Name] = string(body)
+	}
+}
+
+func TestKitHoldsOneEntryPerNode(t *testing.T) {
+	k := testKit(t)
+	k.Entries = []Entry{testEntry(t, "ilm1.example.com"), testEntry(t, "ilm2.example.com"), testEntry(t, "ilm3.example.com")}
+	data, err := Build(k, testPassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := openTar(t, data)
+	var written []struct{ Node, Passphrase, Check string }
+	if err := json.Unmarshal([]byte(files["disk-passphrases.json"]), &written); err != nil {
+		t.Fatalf("disk-passphrases.json: %v", err)
+	}
+	if len(written) != len(k.Entries) {
+		t.Fatalf("%d entries written, want one per node", len(written))
+	}
+	for i, e := range k.Entries {
+		if written[i].Node != e.Node || written[i].Passphrase != e.Passphrase.Reveal() || written[i].Check != e.Passphrase.Check() {
+			t.Errorf("entry %d does not hold the node's passphrase and check", i)
+		}
+	}
+	readme := files["README.txt"]
+	for _, want := range []string{"disk-passphrases.json", "cryptsetup open", "--key-file=-", "read -rs", "EPHEMERAL", "data", "no trailing newline", "STATE", "fresh install"} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("the README does not mention %q", want)
+		}
+	}
+	if strings.Contains(readme, "> key") {
+		t.Error("the README writes the passphrase to a key file")
+	}
+
+	got, err := Open(data, testPassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Entries) != len(k.Entries) {
+		t.Fatalf("opened %d entries, want %d", len(got.Entries), len(k.Entries))
+	}
+	for i, e := range k.Entries {
+		if got.Entries[i].Node != e.Node || got.Entries[i].Passphrase.Reveal() != e.Passphrase.Reveal() || got.Entries[i].Check != e.Check {
+			t.Errorf("entry %d did not round-trip", i)
+		}
+	}
+}
+
+func TestOpenKitWithoutEntries(t *testing.T) {
+	data, err := Build(testKit(t), testPassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := openTar(t, data)["disk-passphrases.json"]; ok {
+		t.Error("a kit without entries has the passphrase file")
+	}
+	got, err := Open(data, testPassphrase)
+	if err != nil || len(got.Entries) != 0 {
+		t.Errorf("Open = %d entries, %v", len(got.Entries), err)
+	}
+
+	// A kit issued before the entries existed has no file and still opens.
+	old := encrypt(t, tarOf(t, map[string]string{"backup.key": testKitKey(t), "kubeconfig": "x", "talosconfig": "y", "appliance.json": "{}"}))
+	if _, err := Open(old, testPassphrase); err != nil {
+		t.Errorf("an older kit does not open: %v", err)
+	}
+}
+
+func TestOpenRejectsBadEntries(t *testing.T) {
+	secret := "SECRT-SECRT-SECRT-SECRT-SECRT-SECR!"
+	for name, entries := range map[string]string{
+		"not json":       "[",
+		"bad passphrase": `[{"node":"ilm1","passphrase":"` + secret + `","check":"00000000"}]`,
+		"no node":        `[{"node":"","passphrase":"` + testEntry(t, "").Passphrase.Reveal() + `"}]`,
+	} {
+		data := encrypt(t, tarOf(t, map[string]string{
+			"backup.key": testKitKey(t), "kubeconfig": "x", "talosconfig": "y", "appliance.json": "{}", "disk-passphrases.json": entries,
+		}))
+		_, err := Open(data, testPassphrase)
+		if !errors.Is(err, ErrInvalidKit) || strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: %v, want ErrInvalidKit without the passphrase", name, err)
+		}
+	}
+}
+
+func TestKitEntriesNeverPrinted(t *testing.T) {
+	k := testKit(t)
+	k.Entries = []Entry{testEntry(t, "ilm1.example.com")}
+	secret := k.Entries[0].Passphrase.Reveal()
+	encoded, err := json.Marshal(k.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v", k, k.Entries, k.Entries[0]), string(encoded)} {
+		if strings.Contains(out, secret) {
+			t.Errorf("printed entry shows the passphrase: %s", out)
+		}
 	}
 }
 

@@ -144,6 +144,9 @@ type JoinInfo struct {
 	Cpus  int        `json:"cpus"`
 	Disks []JoinDisk `json:"disks"`
 
+	// EncryptsVolumes The node adds the encryption of its volumes to the configuration it joins with. A node that does not report it applies the configuration as sent, with plaintext volumes, and is refused.
+	EncryptsVolumes *bool `json:"encryptsVolumes,omitempty"`
+
 	// Installed False while the node runs from the ISO and installs once configured.
 	Installed bool `json:"installed"`
 
@@ -151,6 +154,9 @@ type JoinInfo struct {
 	Link        *string      `json:"link,omitempty"`
 	MemoryBytes int64        `json:"memoryBytes"`
 	Network     DhcpSettings `json:"network"`
+
+	// PcrKeyFingerprint The SHA-256 fingerprint of the PCR signing key the node would seal its volumes to its TPM under; absent when it would not seal them to a TPM.
+	PcrKeyFingerprint *string `json:"pcrKeyFingerprint,omitempty"`
 
 	// Release The appliance release the node runs.
 	Release string `json:"release"`

@@ -20,6 +20,7 @@ import (
 	runtimeconfig "github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime/extensions"
 	"github.com/siderolabs/talos/pkg/machinery/resources/config"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
@@ -310,4 +311,20 @@ func EncodeDocument(doc configdoc.Document) ([]byte, error) {
 		return nil, fmt.Errorf("encode configuration document %s: %w", DocumentID(doc), err)
 	}
 	return encoded, nil
+}
+
+// ReadErrorCategory names the kind of err, an error reading a node's machine configuration, without its text: a
+// decoding error can quote configuration values. It is "timeout", "canceled", the gRPC code of a gRPC error, or
+// "unreadable".
+func ReadErrorCategory(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	if s, ok := status.FromError(err); ok && s.Code() != codes.Unknown {
+		return s.Code().String()
+	}
+	return "unreadable"
 }

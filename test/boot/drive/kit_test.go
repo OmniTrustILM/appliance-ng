@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
 )
 
@@ -106,8 +107,13 @@ func TestDriveKitNeverPrintsSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	disk, err := diskkey.New()
+	if err != nil {
+		t.Fatal(err)
+	}
 	kit, err := recovery.Build(recovery.Kit{
 		BackupKey: key, Kubeconfig: []byte("token: " + testKubeSecret), Talosconfig: []byte("key: " + testTalosSecret),
+		Entries: []recovery.Entry{{Node: testHostName, Passphrase: disk}},
 	}, testPassphrase)
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +124,7 @@ func TestDriveKitNeverPrintsSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := options{out: filepath.Join(dir, "kit.tar.age"), passphraseFile: passphraseFile}
-	secrets := []string{testPassphrase, testKubeSecret, testTalosSecret, key.String(), "AGE-SECRET-KEY-"}
+	secrets := []string{testPassphrase, testKubeSecret, testTalosSecret, key.String(), "AGE-SECRET-KEY-", disk.Reveal()}
 
 	t.Run("issues, confirms and checks the kit", func(t *testing.T) {
 		srv := kitConsole(t, kit, key.Recipient().String(), "")
@@ -144,8 +150,9 @@ func TestDriveKitNeverPrintsSecrets(t *testing.T) {
 		if len(cl.talosconfigs) != 1 || !strings.Contains(cl.talosconfigs[0], testTalosSecret) {
 			t.Errorf("checked talosconfigs = %q, want the kit's", cl.talosconfigs)
 		}
-		if !strings.Contains(strings.Join(cl.logSecrets, " "), testPassphrase) {
-			t.Error("the logs were not searched for the passphrase")
+		if searched := strings.Join(cl.logSecrets, " "); !strings.Contains(searched, testPassphrase) ||
+			!strings.Contains(searched, disk.Reveal()) {
+			t.Error("the logs were not searched for the kit passphrase and the disk passphrase")
 		}
 	})
 

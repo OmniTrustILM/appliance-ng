@@ -97,6 +97,9 @@ type Deps struct {
 	Now       func() time.Time
 	// Talos returns the Talos API of the node, or an error while it cannot be reached.
 	Talos func(context.Context) (talos.Node, error)
+	// Nodes returns the Talos API of every node, from which a recovery kit reads the nodes' disk passphrases; without
+	// it no kit can be issued.
+	Nodes func(context.Context) (talos.Cluster, error)
 	// Backups takes a backup to every target once a recovery kit is confirmed and serves the backup operations.
 	Backups BackupRunner
 	// Restore restores a backup onto the appliance.
@@ -258,9 +261,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPost, kubeconfigPath), change(AuditEntryActionKubeconfigIssue))
 	mux.Handle(route(http.MethodDelete, kubeconfigPath+namePath), change(AuditEntryActionKubeconfigRevoke))
 	mux.Handle(route(http.MethodPost, talosconfigPath), change(AuditEntryActionTalosconfigIssue))
-	mux.Handle(route(http.MethodPost, recoveryKitPath), change(AuditEntryActionRecoveryKitIssue))
-	mux.Handle(route(http.MethodPost, recoveryKitPath+"/reissue"), change(AuditEntryActionRecoveryKitReissue))
-	mux.Handle(route(http.MethodPost, recoveryKitPath+"/replace"), change(AuditEntryActionRecoveryKitReplace))
+	mux.Handle(route(http.MethodPost, recoveryKitPath), withWriteDeadline(kitWriteTimeout, change(AuditEntryActionRecoveryKitIssue)))
+	mux.Handle(route(http.MethodPost, recoveryKitPath+"/reissue"), withWriteDeadline(kitWriteTimeout, change(AuditEntryActionRecoveryKitReissue)))
+	mux.Handle(route(http.MethodPost, recoveryKitPath+"/replace"), withWriteDeadline(kitWriteTimeout, change(AuditEntryActionRecoveryKitReplace)))
 	mux.Handle(route(http.MethodPost, recoveryKitPath+"/confirm"), change(AuditEntryActionRecoveryKitConfirm))
 	mux.Handle(route(http.MethodPost, backupsPath), change(AuditEntryActionBackup))
 	mux.Handle(route(http.MethodPut, backupTargetsPath+namePath), change(AuditEntryActionBackupTargetSet))

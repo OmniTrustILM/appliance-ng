@@ -15,12 +15,16 @@ import (
 	"text/template"
 
 	"github.com/siderolabs/talos/pkg/machinery/config"
+	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
 	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
+	"github.com/siderolabs/talos/pkg/machinery/config/container"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
 	"github.com/siderolabs/talos/pkg/machinery/config/machine"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/block"
 	"github.com/siderolabs/talos/pkg/machinery/constants"
 
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 )
 
@@ -36,7 +40,8 @@ var patchFS embed.FS
 
 var patchTemplates = template.Must(template.ParseFS(patchFS, "patches/*.yaml"))
 
-// Input describes the node to generate the configuration for. Handover carries secrets: an Input is never logged.
+// Input describes the node to generate the configuration for. Handover and Passphrase carry secrets: an Input is never
+// logged.
 type Input struct {
 	ClusterName    string
 	NodeIP         string
@@ -60,11 +65,37 @@ type Input struct {
 	// DataDisk is the serial, else the WWID, of the empty disk that holds the data volume; empty puts the data volume
 	// on the system disk, behind the other volumes.
 	DataDisk string
+	// Encryption is how the node seals its volumes; Generate always encrypts them.
+	Encryption Encryption
+	// Passphrase is the node's recovery passphrase, generated on the node, which opens its EPHEMERAL and data volumes
+	// offline; Generate requires it.
+	Passphrase diskkey.Passphrase
 	// Handover is the content of the hand-over file mounted into the firstboot service, if any.
 	Handover []byte
-	// Join is a cluster's configuration for the node, with the join request; when set, it is applied as it is and the
-	// other fields are unused.
+	// Join is a cluster's configuration for the node, with the join request; when set, Generate returns it with the
+	// node's volume encryption and the other fields but Encryption and Passphrase are unused.
 	Join []byte
+}
+
+// Encryption chooses the key that seals the STATE, EPHEMERAL and data volumes of a new node.
+type Encryption struct {
+	// TPM seals the volumes to the TPM under the signed PCR policy; otherwise a key derived from the node identity
+	// seals them.
+	TPM bool
+}
+
+// The modes an Encryption is recorded in.
+const (
+	ModeTPM     = "tpm"
+	ModeNodeKey = "node-key"
+)
+
+// Mode returns the name of the encryption mode.
+func (e Encryption) Mode() string {
+	if e.TPM {
+		return ModeTPM
+	}
+	return ModeNodeKey
 }
 
 // Proxy is the outbound HTTP proxy of the node and its services.
@@ -85,8 +116,17 @@ func (metalMode) String() string        { return constants.PlatformMetal }
 func (metalMode) RequiresInstall() bool { return true }
 func (metalMode) InContainer() bool     { return false }
 
-// Generate returns a new single-node control-plane machine configuration with fresh secrets.
+// Generate returns a new single-node control-plane machine configuration with fresh secrets, or with Join set the
+// cluster's configuration of a joining node; either seals the node's volumes.
 func Generate(in Input) ([]byte, error) {
+	if in.Passphrase.IsZero() {
+		return nil, errors.New("the recovery passphrase is required")
+	}
+
+	if in.Join != nil {
+		return encryptJoin(in)
+	}
+
 	addr, err := netip.ParseAddr(in.NodeIP)
 	if err != nil || !usableNodeAddress(addr) {
 		return nil, fmt.Errorf("node address %q is not a global unicast IPv4 address", in.NodeIP)
@@ -165,9 +205,11 @@ func loadPatches(in Input, take func(name string) bool) ([]configpatcher.Patch, 
 	templates := slices.DeleteFunc(patchTemplates.Templates(), func(t *template.Template) bool { return !take(t.Name()) })
 	slices.SortFunc(templates, func(a, b *template.Template) int { return strings.Compare(a.Name(), b.Name()) })
 
-	params := struct{ InstallerImage, DiskSelector, DataSelector string }{
-		in.InstallerImage, InstallDiskSelector, dataSelector(in.DataDisk),
-	}
+	params := struct {
+		InstallerImage, DiskSelector, DataSelector, Passphrase string
+		RecoverySlot                                           int
+		TPM                                                    bool
+	}{in.InstallerImage, InstallDiskSelector, dataSelector(in.DataDisk), in.Passphrase.Reveal(), diskkey.Slot, in.Encryption.TPM}
 	patches := make([]configpatcher.Patch, 0, len(templates))
 
 	for _, tmpl := range templates {
@@ -185,6 +227,57 @@ func loadPatches(in Input, take func(name string) bool) ([]configpatcher.Patch, 
 	}
 
 	return patches, nil
+}
+
+// encryptJoin returns the cluster's configuration in.Join with the encryption of the joining node's volumes. No error
+// quotes the configuration, which holds the cluster's secrets.
+func encryptJoin(in Input) ([]byte, error) {
+	cfg, err := configloader.NewFromBytes(in.Join)
+	if err != nil {
+		return nil, errors.New("the join configuration does not load")
+	}
+
+	cleared, err := withoutVolumeEncryption(cfg)
+	if err != nil {
+		return nil, errors.New("the join configuration does not take the volume encryption")
+	}
+
+	patches, err := loadPatches(in, func(name string) bool { return slices.Contains(newNodeTemplates, name) })
+	if err != nil {
+		return nil, err
+	}
+
+	patched, err := configpatcher.Apply(configpatcher.WithConfig(cleared), patches)
+	if err != nil {
+		return nil, errors.New("the join configuration does not take the volume encryption")
+	}
+
+	out, err := patched.Config()
+	if err != nil {
+		return nil, errors.New("the join configuration does not take the volume encryption")
+	}
+
+	return encodeValid(out)
+}
+
+// withoutVolumeEncryption returns a copy of cfg without the encryption of the STATE, EPHEMERAL and data volumes and
+// with their provisioning kept. The encryption patch merges key lists, so keys left in place would survive it.
+func withoutVolumeEncryption(cfg config.Provider) (config.Provider, error) {
+	docs := cfg.Clone().Documents()
+	for _, doc := range docs {
+		switch d := doc.(type) {
+		case *block.VolumeConfigV1Alpha1:
+			if d.MetaName == constants.StatePartitionLabel || d.MetaName == constants.EphemeralPartitionLabel {
+				d.EncryptionSpec = block.EncryptionSpec{}
+			}
+		case *block.UserVolumeConfigV1Alpha1:
+			if d.MetaName == "data" {
+				d.EncryptionSpec = block.EncryptionSpec{}
+			}
+		}
+	}
+
+	return container.New(docs...)
 }
 
 // dataSelector returns the YAML value of the disk selector of the data volume: the system disk, or the non-system

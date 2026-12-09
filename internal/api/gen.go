@@ -1847,6 +1847,9 @@ type ClusterNodeState struct {
 	// DataVolume The size and free space of the data volume; absent while the manager cannot read it.
 	DataVolume *DataVolume `json:"dataVolume,omitempty"`
 
+	// Encryption One of `tpm`, `node-key` or `none`: whether the node's volumes are sealed to its TPM, sealed to a key derived from the node's identity, which a copy of the virtual disk does not protect against, or not encrypted; absent while the node's configuration cannot be read.
+	Encryption *string `json:"encryption,omitempty"`
+
 	// EtcdHealthy The node's etcd member is a healthy voter; always false for a worker.
 	EtcdHealthy bool    `json:"etcdHealthy"`
 	HostName    string  `json:"hostName"`
@@ -2112,6 +2115,9 @@ type JoinInfo struct {
 	Cpus  int        `json:"cpus"`
 	Disks []JoinDisk `json:"disks"`
 
+	// EncryptsVolumes The node adds the encryption of its volumes to the configuration it joins with. A node that does not report it applies the configuration as sent, with plaintext volumes, and is refused.
+	EncryptsVolumes *bool `json:"encryptsVolumes,omitempty"`
+
 	// Installed False while the node runs from the ISO and installs once configured.
 	Installed bool `json:"installed"`
 
@@ -2119,6 +2125,9 @@ type JoinInfo struct {
 	Link        *string      `json:"link,omitempty"`
 	MemoryBytes int64        `json:"memoryBytes"`
 	Network     DhcpSettings `json:"network"`
+
+	// PcrKeyFingerprint The SHA-256 fingerprint of the PCR signing key the node would seal its volumes to its TPM under; absent when it would not seal them to a TPM.
+	PcrKeyFingerprint *string `json:"pcrKeyFingerprint,omitempty"`
 
 	// Release The appliance release the node runs.
 	Release string `json:"release"`
@@ -2520,6 +2529,9 @@ type RecoveryKit struct {
 	// Issued A backup key is stored. When the latest kit was not handed out, the other fields but the recipient are absent and the kit can only be replaced.
 	Issued   bool       `json:"issued"`
 	IssuedAt *time.Time `json:"issuedAt,omitempty"`
+
+	// OutOfDate A node joined the cluster or replaced another since the kit the administrator confirmed, which lacks the recovery passphrase of its disks; issue the kit again and confirm the new one. Nothing is blocked meanwhile.
+	OutOfDate *bool `json:"outOfDate,omitempty"`
 
 	// Recipient The public key the backups are encrypted to.
 	Recipient *string `json:"recipient,omitempty"`

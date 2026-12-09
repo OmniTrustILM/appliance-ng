@@ -60,11 +60,18 @@ function KitState({ kit, downloaded, onConfirmed }: Readonly<{ kit: Kit; downloa
           </Alert>
         </div>
       )}
+      {kit.outOfDate && (
+        <div className="mt-4">
+          <Alert tone="warning">
+            Recovery kit out of date: a node joined the cluster or replaced another since the kit you confirmed, so that kit
+            lacks the recovery passphrase of the node's disks. Download a new kit by issuing it again below, then confirm it.
+          </Alert>
+        </div>
+      )}
       <div className="mt-4">
         {error && <Alert tone="error">{error}</Alert>}
-        {confirmed ? (
-          <Alert tone="success">The kit is confirmed.</Alert>
-        ) : (
+        {confirmed && !kit.outOfDate && <Alert tone="success">The kit is confirmed.</Alert>}
+        {!confirmed && (
           <>
             <Alert tone="warning">
               The latest kit is not confirmed yet. Store it and its passphrase apart and safely, then confirm.

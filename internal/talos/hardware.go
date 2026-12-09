@@ -47,3 +47,12 @@ func (n *node) Hardware(ctx context.Context) (Hardware, error) {
 	}
 	return hw, nil
 }
+
+// MachineUUID returns the SMBIOS UUID of the node, which Talos derives the node key of a volume from.
+func (n *node) MachineUUID(ctx context.Context) (string, error) {
+	r, err := safe.StateGetByID[*hardware.SystemInformation](ctx, n.st, hardware.SystemInformationID)
+	if err != nil {
+		return "", fmt.Errorf("read the system information: %w", err)
+	}
+	return r.TypedSpec().UUID, nil
+}

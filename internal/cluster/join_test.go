@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -43,6 +44,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -213,7 +215,11 @@ func (c *fakeJoinCluster) snapshot() (removed []uint64, resets []string) {
 // cluster's secrets bundle.
 func firstNodeDocuments(t *testing.T) ([]configdoc.Document, *secrets.Bundle) {
 	t.Helper()
-	out, err := machineconfig.Generate(machineconfig.Input{ClusterName: "ilm", NodeIP: nodeIP, InstallerImage: installerImage})
+	passphrase, err := diskkey.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := machineconfig.Generate(machineconfig.Input{ClusterName: "ilm", NodeIP: nodeIP, InstallerImage: installerImage, Passphrase: passphrase})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,6 +804,62 @@ func TestJoinFailures(t *testing.T) {
 		}
 		if j := w.wait(); j.Nodes[0].Step != v1alpha1.JoinStepDone {
 			t.Errorf("join %+v", j.Nodes[0])
+		}
+	})
+
+	t.Run("ISO sealing under another PCR key", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			release, clusterKey, key, want string
+			// peerKey is the key a second node of the cluster reports; pin the key the cluster's release names.
+			peerKey, pin string
+		}{
+			"same release, peers of mixed keys":            {release: clusterRelease, clusterKey: "AA:AA", peerKey: "BB:BB", key: "BB:BB", want: ReasonReleaseMismatch},
+			"other release, peers of mixed keys":           {release: "0.1.0", clusterKey: "AA:AA", peerKey: "BB:BB", key: "AA:AA", want: ReasonReleaseMismatch},
+			"the release's key, a peer of another":         {release: clusterRelease, clusterKey: "BB:BB", pin: "AA:AA", key: "AA:AA"},
+			"another than the release's key, as the peers": {release: clusterRelease, clusterKey: "BB:BB", pin: "AA:AA", key: "BB:BB", want: ReasonReleaseMismatch},
+			"other release, another key":                   {release: "0.1.0", clusterKey: "AA:AA", key: "BB:BB", want: ReasonReleaseMismatch},
+			"other release, the cluster's key":             {release: "0.1.0", clusterKey: "AA:AA", key: "AA:AA", want: ""},
+			"other release, no key in cluster":             {release: "0.1.0", clusterKey: "", key: "BB:BB", want: ReasonReleaseMismatch},
+			"same release, another key":                    {release: clusterRelease, clusterKey: "AA:AA", key: "BB:BB", want: ReasonReleaseMismatch},
+			"same release, the cluster's key":              {release: clusterRelease, clusterKey: "AA:AA", key: "AA:AA", want: ""},
+			"same release, no key in the cluster":          {release: clusterRelease, clusterKey: "", key: "BB:BB", want: ""},
+		} {
+			t.Run(name, func(t *testing.T) {
+				a := joinedAppliance()
+				a.Status.Cluster.Nodes[0].PCRKeyFingerprint = tc.clusterKey
+				if tc.peerKey != "" {
+					a.Status.Cluster.Nodes = append(a.Status.Cluster.Nodes, v1alpha1.NodeStatus{HostName: "ilm3.example.com", PCRKeyFingerprint: tc.peerKey})
+				}
+				key, want := tc.key, tc.want
+				w := newJoinWorld(t, a)
+				w.jobs.deps.PCRKey = tc.pin
+				w.inZot = true
+				n := newJoinNode(t, tc.release, false, nil)
+				n.info.PCRKeyFingerprint = key
+				err := w.jobs.Start(ctx, []NewNode{w.probe(n, "ilm2.example.com", "10.0.1.12/24")}, "admin")
+				if want == "" {
+					if err != nil {
+						t.Fatalf("an ISO sealing under the cluster's PCR key: %v", err)
+					}
+					return
+				}
+				wantReason(t, err, want)
+				wantRelease(t, err)
+				if len(n.applied) != 0 {
+					t.Error("a configuration went to a node that could not unlock its volumes after the install")
+				}
+			})
+		}
+	})
+
+	t.Run("ISO that does not encrypt its volumes", func(t *testing.T) {
+		w := newJoinWorld(t, joinedAppliance())
+		w.inZot = true
+		n := newJoinNode(t, "0.1.0", false, withoutVolumeEncryption)
+		err := w.jobs.Start(ctx, []NewNode{w.probe(n, "ilm2.example.com", "10.0.1.12/24")}, "admin")
+		wantReason(t, err, ReasonNodeTooOld)
+		if len(n.applied) != 0 {
+			t.Error("a configuration went to a node that applies it with plaintext volumes")
 		}
 	})
 
@@ -1442,11 +1504,33 @@ func TestJoinSurvivesALostAnswer(t *testing.T) {
 	}
 }
 
+// withoutVolumeEncryption serves the join info of a first-boot service that does not add the encryption of the
+// node's volumes, as one of a release before it did.
+func withoutVolumeEncryption(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/join/info") {
+			next.ServeHTTP(rw, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		var info map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		delete(info, "encryptsVolumes")
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(rec.Code)
+		_ = json.NewEncoder(rw).Encode(info)
+	})
+}
+
 // recordingSession is a sign-in that records the configurations sent.
 type recordingSession struct{ joins int }
 
 func (*recordingSession) Info(context.Context) (setupapi.JoinInfo, error) {
-	return setupapi.JoinInfo{}, nil
+	return setupapi.JoinInfo{EncryptsVolumes: new(true)}, nil
 }
 func (s *recordingSession) Join(context.Context, string, []byte) error {
 	s.joins++
@@ -1523,7 +1607,7 @@ type releaseSession struct{ config []byte }
 
 func (*releaseSession) Info(context.Context) (setupapi.JoinInfo, error) {
 	address := "10.0.1.12/24"
-	return setupapi.JoinInfo{Release: clusterRelease, Network: setupapi.DhcpSettings{Address: &address}}, nil
+	return setupapi.JoinInfo{Release: clusterRelease, EncryptsVolumes: new(true), Network: setupapi.DhcpSettings{Address: &address}}, nil
 }
 func (s *releaseSession) Join(_ context.Context, _ string, config []byte) error {
 	s.config = config

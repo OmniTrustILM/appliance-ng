@@ -22,10 +22,16 @@ const versionLabels: ReadonlyArray<readonly [keyof Status['versions'], string]> 
   ['ilm', 'ILM'],
 ];
 
-/** The warning about the recovery kit: not confirmed once setup is complete, or its talosconfig near its expiry. */
+/**
+ * The warning about the recovery kit once setup is complete: out of date after a node joined, not confirmed, or its
+ * talosconfig near its expiry.
+ */
 function recoveryKitNotice(status: Status, now: number) {
   const kit = status.recoveryKit;
   if (!kit || status.setup !== 'complete') return undefined;
+  if (kit.outOfDate) {
+    return 'Recovery kit out of date: a node joined the cluster or replaced another since the kit was confirmed. Issue the kit again and confirm it.';
+  }
   if (!kit.confirmed) return 'The recovery kit is not confirmed. Issue and store it before you rely on backups.';
   const notAfter = kit.talosconfigNotAfter ? new Date(kit.talosconfigNotAfter).getTime() : Infinity;
   if (notAfter <= now) return 'The talosconfig in the recovery kit has expired. Issue the kit again now.';

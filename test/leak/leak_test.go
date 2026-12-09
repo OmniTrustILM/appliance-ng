@@ -1,0 +1,436 @@
+// Package leak checks that the secrets an appliance holds never reach what an operator can read: the API's answers,
+// the audit log and the logs.
+package leak
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"log/slog"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
+	talosx509 "github.com/siderolabs/crypto/x509"
+	clientconfig "github.com/siderolabs/talos/pkg/machinery/client/config"
+	configdoc "github.com/siderolabs/talos/pkg/machinery/config/config"
+	"github.com/siderolabs/talos/pkg/machinery/config/types/block"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/access"
+	"github.com/OmniTrustILM/appliance-ng/internal/api"
+	"github.com/OmniTrustILM/appliance-ng/internal/audit"
+	"github.com/OmniTrustILM/appliance-ng/internal/auth"
+	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
+	"github.com/OmniTrustILM/appliance-ng/internal/kube"
+	"github.com/OmniTrustILM/appliance-ng/internal/platform"
+	"github.com/OmniTrustILM/appliance-ng/internal/talos"
+)
+
+const (
+	user         = "admin"
+	password     = "correct horse battery staple"
+	peerAddress  = "192.0.2.10:40000"
+	nodeAddress  = "192.0.2.10"
+	nodeHostName = "appliance.example.com"
+	apiBase      = "/appliance/api/v1"
+)
+
+var (
+	testClient client.Client
+	testConfig *rest.Config
+)
+
+func TestMain(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	_ = os.Setenv(kube.NodeNameEnv, "ilm")
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		println("KUBEBUILDER_ASSETS is not set; run the tests with make test")
+		return 1
+	}
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd")},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		println("start envtest:", err.Error())
+		return 1
+	}
+	defer func() { _ = env.Stop() }()
+	testConfig = cfg
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, v1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			println("scheme:", err.Error())
+			return 1
+		}
+	}
+	if testClient, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+		println("client:", err.Error())
+		return 1
+	}
+	for _, ns := range []string{api.SystemNamespace, platform.Namespace, access.Namespace, certs.ClusterResourceNamespace} {
+		if err := testClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+			println("namespace:", err.Error())
+			return 1
+		}
+	}
+	return m.Run()
+}
+
+// secrets are the values that must never be readable: each is random, so that no fixed text in an answer can match.
+type secrets struct {
+	// recovery is the passphrase of a node's volumes, held in its machine configuration.
+	recovery diskkey.Passphrase
+	// pin is the PIN of an HSM, held in a Secret of the appliance.
+	pin string
+	// diskKey is a key of a node's volumes, held in a Secret of the appliance.
+	diskKey string
+	// kit is the passphrase that encrypts the recovery kit.
+	kit string
+}
+
+func randomText(t *testing.T, n int) string {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func newSecrets(t *testing.T) secrets {
+	t.Helper()
+	p, err := diskkey.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return secrets{recovery: p, pin: "pin-" + randomText(t, 8), diskKey: "diskkey-" + randomText(t, 16), kit: "kit-" + randomText(t, 12)}
+}
+
+func (s secrets) named() map[string]string {
+	return map[string]string{"recovery passphrase": s.recovery.Reveal(), "HSM PIN": s.pin, "disk key": s.diskKey, "kit passphrase": s.kit}
+}
+
+// forms returns the text as it is and as base64 and hex, whichever way a dump could have encoded it.
+func forms(secret string) []string {
+	raw := []byte(secret)
+	return []string{
+		secret,
+		base64.StdEncoding.EncodeToString(raw),
+		base64.RawStdEncoding.EncodeToString(raw),
+		base64.URLEncoding.EncodeToString(raw),
+		base64.RawURLEncoding.EncodeToString(raw),
+		hex.EncodeToString(raw),
+		strings.ToUpper(hex.EncodeToString(raw)),
+	}
+}
+
+// leaks returns the descriptions of the secrets that data holds, in any of their forms.
+func (s secrets) leaks(data []byte) []string {
+	var found []string
+	for name, secret := range s.named() {
+		for _, form := range forms(secret) {
+			if bytes.Contains(data, []byte(form)) {
+				found = append(found, name+" as "+form[:min(len(form), 8)]+"...")
+			}
+		}
+	}
+	return found
+}
+
+func (s secrets) check(t *testing.T, where string, data []byte) {
+	t.Helper()
+	for _, found := range s.leaks(data) {
+		t.Errorf("%s holds the %s", where, found)
+	}
+}
+
+func TestLeakScannerFindsEveryEncoding(t *testing.T) {
+	s := newSecrets(t)
+	for name, secret := range s.named() {
+		for _, form := range forms(secret) {
+			if got := s.leaks([]byte(`{"x":"` + form + `"}`)); len(got) == 0 {
+				t.Errorf("the scan missed the %s as %q", name, form)
+			}
+		}
+	}
+	if got := s.leaks([]byte(`{"encryption":"node-key"}`)); len(got) != 0 {
+		t.Errorf("the scan found %v in an answer without secrets", got)
+	}
+}
+
+// node is a Talos node that holds the recovery passphrase in its volume documents and generates talosconfigs.
+type node struct {
+	talos.Node
+	recovery diskkey.Passphrase
+}
+
+func (n *node) Documents(context.Context, ...string) ([]configdoc.Document, error) {
+	state, ephemeral, data := block.NewVolumeConfigV1Alpha1(), block.NewVolumeConfigV1Alpha1(), block.NewUserVolumeConfigV1Alpha1()
+	state.MetaName, ephemeral.MetaName, data.MetaName = "STATE", "EPHEMERAL", "data"
+	keys := []block.EncryptionKey{{KeySlot: 0, KeyNodeID: &block.EncryptionKeyNodeID{}}}
+	state.EncryptionSpec.EncryptionKeys = keys
+	withRecovery := append(keys[:1:1], block.EncryptionKey{KeySlot: diskkey.Slot, KeyStatic: &block.EncryptionKeyStatic{KeyData: n.recovery.Reveal()}})
+	ephemeral.EncryptionSpec.EncryptionKeys, data.EncryptionSpec.EncryptionKeys = withRecovery, withRecovery
+	return []configdoc.Document{state, ephemeral, data}, nil
+}
+
+func (n *node) ClientConfig(_ context.Context, _ []string, ttl time.Duration) ([]byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(ttl)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		return nil, err
+	}
+	crt := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	cfg := clientconfig.NewConfig("appliance", []string{nodeAddress}, []byte("ca"),
+		&talosx509.PEMEncodedCertificateAndKey{Crt: crt, Key: []byte("talos-client-key")})
+	return cfg.Bytes()
+}
+
+// cluster is the Talos API of the nodes: all of them are n.
+type cluster struct {
+	talos.Cluster
+	n *node
+}
+
+func (c cluster) Node(string) talos.Node { return c.n }
+
+// appliance is a running API server with its audit log and captured log.
+type appliance struct {
+	handler  http.Handler
+	auditDir string
+	logs     *bytes.Buffer
+	now      time.Time
+	seed     string
+}
+
+// start sets up an appliance whose node holds s and returns its API.
+func start(t *testing.T, s secrets) *appliance {
+	t.Helper()
+	ctx := context.Background()
+	for _, ns := range []string{api.SystemNamespace, platform.Namespace} {
+		if err := testClient.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(ns)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := testClient.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(access.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if err := testClient.Delete(ctx, &v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName}}); client.IgnoreNotFound(err) != nil {
+		t.Fatal(err)
+	}
+	seedAppliance(t)
+	fillAccessTokens(t)
+	for name, value := range map[string]string{"hsm-credentials": s.pin, "node-disk-key": s.diskKey} {
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: api.SystemNamespace}, Data: map[string][]byte{"value": []byte(value)}}
+		if err := testClient.Create(ctx, secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := t.TempDir()
+	log, err := audit.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	users := auth.NewSecretUserStore(testClient, api.SystemNamespace)
+	seed, _, err := auth.NewTOTP(user, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.Create(ctx, auth.User{Name: user, PasswordHash: hash, TOTPSeed: seed}); err != nil {
+		t.Fatal(err)
+	}
+	kubeClient, err := kubernetes.NewForConfig(testConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &appliance{auditDir: dir, logs: &bytes.Buffer{}, now: time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC), seed: seed}
+	n := &node{recovery: s.recovery}
+	a.handler = api.NewServer(api.Deps{
+		Client:    testClient,
+		Reader:    testClient,
+		Kube:      kubeClient,
+		ClusterCA: testConfig.CAData,
+		Users:     users,
+		Audit:     log,
+		Log:       slog.New(slog.NewJSONHandler(a.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Now:       func() time.Time { return a.now },
+		Talos:     func(context.Context) (talos.Node, error) { return n, nil },
+		Nodes:     func(context.Context) (talos.Cluster, error) { return cluster{n: n}, nil },
+	}).Handler()
+	return a
+}
+
+// seedAppliance creates a set-up Appliance with one node whose volumes are sealed with a node key.
+func seedAppliance(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	a := &v1alpha1.Appliance{
+		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName},
+		Spec:       v1alpha1.ApplianceSpec{Cluster: v1alpha1.ClusterSpec{Nodes: []v1alpha1.ClusterNode{{HostName: nodeHostName}}}},
+	}
+	if err := testClient.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	a.Status.Setup, a.Status.NodeAddress = v1alpha1.SetupComplete, nodeAddress
+	a.Status.Cluster = &v1alpha1.ClusterStatus{Nodes: []v1alpha1.NodeStatus{{HostName: nodeHostName, Ready: true, Encryption: "node-key"}}}
+	if err := testClient.Status().Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fillAccessTokens plays the token controller, which envtest does not run, until the test ends.
+func fillAccessTokens(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			list := &corev1.SecretList{}
+			_ = testClient.List(ctx, list, client.InNamespace(access.Namespace))
+			for i := range list.Items {
+				if item := &list.Items[i]; len(item.Data[corev1.ServiceAccountTokenKey]) == 0 {
+					item.Data = map[string][]byte{corev1.ServiceAccountTokenKey: []byte("token-" + time.Now().Format(time.RFC3339Nano))}
+					_ = testClient.Update(ctx, item)
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+}
+
+type session struct{ cookie, csrf string }
+
+func (a *appliance) do(t *testing.T, s *session, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(data)
+	}
+	req := httptest.NewRequest(method, apiBase+path, r)
+	req.RemoteAddr = peerAddress
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if s != nil {
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: s.cookie})
+		req.Header.Set(auth.CSRFHeader, s.csrf)
+	}
+	rec := httptest.NewRecorder()
+	a.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func (a *appliance) signIn(t *testing.T) *session {
+	t.Helper()
+	code, err := totp.GenerateCodeCustom(a.seed, a.now, totp.ValidateOpts{Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := a.do(t, nil, http.MethodPost, "/session", map[string]string{"user": user, "password": password, "totp": code})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sign-in status %d: %s", rec.Code, rec.Body)
+	}
+	var body api.CsrfToken
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			return &session{cookie: c.Value, csrf: body.CsrfToken}
+		}
+	}
+	t.Fatal("sign-in set no session cookie")
+	return nil
+}
+
+// dump is an answer as an operator sees it: its headers and its body.
+func dump(rec *httptest.ResponseRecorder) []byte {
+	var b bytes.Buffer
+	_ = rec.Header().Write(&b)
+	b.Write(rec.Body.Bytes())
+	return b.Bytes()
+}
+
+func TestNoSecretInSupportBundleAuditOrAPI(t *testing.T) {
+	s := newSecrets(t)
+	a := start(t, s)
+	session := a.signIn(t)
+
+	kit := a.do(t, session, http.MethodPost, "/recovery-kit", api.RecoveryKitRequest{Passphrase: &s.kit})
+	if kit.Code != http.StatusOK {
+		t.Fatalf("issuing the kit: status %d: %s", kit.Code, kit.Body)
+	}
+	// The kit is encrypted with its passphrase: no secret is in it as it is sent.
+	s.check(t, "the recovery kit answer", dump(kit))
+
+	for _, path := range []string{"/cluster", "/recovery-kit", "/appliance", "/status", "/node", "/access", "/audit?limit=100"} {
+		rec := a.do(t, session, http.MethodGet, path, nil)
+		if rec.Code >= http.StatusInternalServerError {
+			t.Errorf("GET %s: status %d", path, rec.Code)
+		}
+		s.check(t, "GET "+path, dump(rec))
+	}
+	cluster := a.do(t, session, http.MethodGet, "/cluster", nil)
+	if cluster.Code != http.StatusOK || !strings.Contains(cluster.Body.String(), `"encryption":"node-key"`) {
+		t.Errorf("GET /cluster: status %d, body %s; want the node's encryption", cluster.Code, cluster.Body)
+	}
+
+	files, err := os.ReadDir(a.auditDir)
+	if err != nil || len(files) == 0 {
+		t.Fatalf("audit files %v, %v", files, err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(filepath.Join(a.auditDir, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.check(t, "the audit file "+f.Name(), data)
+	}
+	s.check(t, "the log", a.logs.Bytes())
+}

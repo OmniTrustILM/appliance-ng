@@ -20,6 +20,9 @@ type NodeInfo struct {
 	Disks    []talos.Disk
 	// Network is the network setup DHCP gave the node.
 	Network talos.Network
+	// PCRKeyFingerprint is the fingerprint of the PCR signing key the node would seal its volumes to its TPM under;
+	// empty when it would not seal them to a TPM.
+	PCRKeyFingerprint string
 }
 
 // GetSetupJoinInfo reports the node to the cluster that signed in with the setup code.
@@ -30,12 +33,15 @@ func (w *wizard) GetSetupJoinInfo(ctx context.Context, _ setupapi.GetSetupJoinIn
 	}
 	data, dedicated := talos.DataDisk(info.Disks)
 	out := setupapi.JoinInfo{
-		Release: info.Release, Arch: info.Arch, Installed: info.Hardware.Installed, Cpus: info.Hardware.CPUs,
+		Release: info.Release, Arch: info.Arch, Installed: info.Hardware.Installed, EncryptsVolumes: new(true), Cpus: info.Hardware.CPUs,
 		MemoryBytes: int64(info.Hardware.MemoryBytes), Disks: make([]setupapi.JoinDisk, 0, len(info.Disks)),
 		Network: dhcpSettings(info.Network),
 	}
 	if info.Network.Link != "" {
 		out.Link = &info.Network.Link
+	}
+	if info.PCRKeyFingerprint != "" {
+		out.PcrKeyFingerprint = &info.PCRKeyFingerprint
 	}
 	for _, d := range info.Disks {
 		disk := setupapi.JoinDisk{

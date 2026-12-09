@@ -1171,9 +1171,11 @@ export interface paths {
          * Issue the recovery kit
          * @description Generates the backup key pair and issues the recovery kit: a tar of the backup private key, a break-glass
          *     kubeconfig with the `cluster-admin` role, a talosconfig with the `os:admin` role valid for a year, the
-         *     appliance identity and a README, encrypted with the passphrase using the age scrypt recipient. The appliance
-         *     keeps only the public key. Answered with 409 once a kit was issued; use reissue or replace instead. The
-         *     passphrase has at least 12 characters and is not one of the most common passwords.
+         *     appliance identity, the recovery passphrase of every node's encrypted disks read from the node, and a README,
+         *     encrypted with the passphrase using the age scrypt recipient. The appliance keeps only the public key.
+         *     Answered with 409 once a kit was issued; use reissue or replace instead, and with 503 while a node's disk
+         *     passphrase cannot be read, naming the node. The passphrase has at least 12 characters and is not one of the
+         *     most common passwords.
          */
         post: operations["postRecoveryKit"];
         delete?: never;
@@ -2012,6 +2014,10 @@ export interface components {
             arch: string;
             /** @description False while the node runs from the ISO and installs once configured. */
             installed: boolean;
+            /** @description The node adds the encryption of its volumes to the configuration it joins with. A node that does not report it applies the configuration as sent, with plaintext volumes, and is refused. */
+            encryptsVolumes?: boolean;
+            /** @description The SHA-256 fingerprint of the PCR signing key the node would seal its volumes to its TPM under; absent when it would not seal them to a TPM. */
+            pcrKeyFingerprint?: string;
             cpus: number;
             /** Format: int64 */
             memoryBytes: number;
@@ -2277,6 +2283,8 @@ export interface components {
             dataVolume?: components["schemas"]["DataVolume"];
             /** @description One of `enabled`, `disabled` or `unknown`: whether the node booted with Secure Boot enforced; `unknown` while the node cannot be read. Absent before the first reading. */
             secureBoot?: string;
+            /** @description One of `tpm`, `node-key` or `none`: whether the node's volumes are sealed to its TPM, sealed to a key derived from the node's identity, which a copy of the virtual disk does not protect against, or not encrypted; absent while the node's configuration cannot be read. */
+            encryption?: string;
             tags: string[];
             /** @description The node lacks some of the leader's audit log, local backups or bundle files. */
             copyBehind: boolean;
@@ -2592,6 +2600,8 @@ export interface components {
             issuance?: string;
             /** @description The cluster address or the voting nodes changed since the latest kit was issued, so its kubeconfig and talosconfig point elsewhere; issue the kit again. Nothing is blocked meanwhile. */
             reissueRecommended?: boolean;
+            /** @description A node joined the cluster or replaced another since the kit the administrator confirmed, which lacks the recovery passphrase of its disks; issue the kit again and confirm the new one. Nothing is blocked meanwhile. */
+            outOfDate?: boolean;
         };
         RecoveryKitConfirm: {
             /** @description The issuance of the kit that was stored, as its download answer named it. */

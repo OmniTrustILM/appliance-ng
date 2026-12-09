@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 )
@@ -89,7 +90,9 @@ func kinds(docs []config.Document) []string {
 // generated returns a complete machine configuration from first boot, for validating documents in their context.
 func generated(t *testing.T) coreconfig.Provider {
 	t.Helper()
-	out, err := machineconfig.Generate(machineconfig.Input{ClusterName: "appliance", NodeIP: nodeIP, InstallerImage: "factory.talos.dev/installer/abc:v1.14.5"})
+	out, err := machineconfig.Generate(machineconfig.Input{
+		ClusterName: "appliance", NodeIP: nodeIP, InstallerImage: "factory.talos.dev/installer/abc:v1.14.5", Passphrase: passphrase(t),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +173,16 @@ func encodeAll(t *testing.T, docs []config.Document) string {
 	return b.String()
 }
 
+// passphrase returns a random disk passphrase.
+func passphrase(t *testing.T) diskkey.Passphrase {
+	t.Helper()
+	p, err := diskkey.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // TestRenderMatchesFirstBoot checks that the documents of an Appliance equal those first boot generated for the same
 // answers, so the manager changes nothing on a node it just took over.
 func TestRenderMatchesFirstBoot(t *testing.T) {
@@ -177,10 +190,11 @@ func TestRenderMatchesFirstBoot(t *testing.T) {
 	out, err := machineconfig.Generate(machineconfig.Input{
 		ClusterName: "appliance", NodeIP: nodeIP, InstallerImage: "factory.talos.dev/installer/abc:v1.14.5",
 		HostName: a.Spec.FirstNode().HostName, Link: link, Address: netip.MustParsePrefix(a.Spec.FirstNode().Address),
-		Gateway: netip.MustParseAddr(a.Spec.FirstNode().Gateway),
-		DNS:     []netip.Addr{netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("2001:db8::53")},
-		NTP:     a.Spec.NTP.Servers,
-		Proxy:   &machineconfig.Proxy{HTTP: proxyURL, HTTPS: proxyURL, NoProxy: ".example.com"},
+		Gateway:    netip.MustParseAddr(a.Spec.FirstNode().Gateway),
+		DNS:        []netip.Addr{netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("2001:db8::53")},
+		NTP:        a.Spec.NTP.Servers,
+		Proxy:      &machineconfig.Proxy{HTTP: proxyURL, HTTPS: proxyURL, NoProxy: ".example.com"},
+		Passphrase: passphrase(t),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -98,6 +98,8 @@ type Node interface {
 	DataVolume(ctx context.Context) (size, free uint64, err error)
 	// SecurityState reports whether the node booted with Secure Boot enforced and the key of its PCR signatures.
 	SecurityState(ctx context.Context) (SecurityState, error)
+	// MachineUUID returns the SMBIOS UUID of the node, which Talos derives the node key of a volume from.
+	MachineUUID(ctx context.Context) (string, error)
 	// ExtensionVersion returns the version of the system extension name the node runs, empty without one.
 	ExtensionVersion(ctx context.Context, name string) (string, error)
 	// Versions returns the Talos version of the node and the Kubernetes version of its machine configuration.

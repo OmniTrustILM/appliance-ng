@@ -319,3 +319,23 @@ func TestDriveAPIPrintsNoAnswers(t *testing.T) {
 		t.Errorf("output %q, want the step name only", out)
 	}
 }
+
+func TestWithTimeoutOutlastsTheClientsTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c := newClient(srv.URL, nil, "")
+	c.http.Timeout = 50 * time.Millisecond
+	if err := c.call(context.Background(), http.MethodGet, "/slow", nil, nil); err == nil {
+		t.Fatal("the client's own timeout did not stop the slow answer")
+	}
+	long := c.withTimeout(time.Second)
+	if err := long.call(context.Background(), http.MethodGet, "/slow", nil, nil); err != nil {
+		t.Fatalf("the longer timeout did not wait for the slow answer: %v", err)
+	}
+	if c.http.Timeout != 50*time.Millisecond || long.http.Jar != c.http.Jar {
+		t.Errorf("withTimeout changed the client's timeout to %s or did not share its session", c.http.Timeout)
+	}
+}

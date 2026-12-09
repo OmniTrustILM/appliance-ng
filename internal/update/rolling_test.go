@@ -301,7 +301,8 @@ func (c *fakeCluster) join(name string) {
 		a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes, v1alpha1.ClusterNode{HostName: name + domain, Role: v1alpha1.NodeRoleWorker})
 	})
 	e.updateStatus(func(st *v1alpha1.ApplianceStatus) {
-		st.Cluster.Nodes = append(st.Cluster.Nodes, v1alpha1.NodeStatus{HostName: name + domain, SecureBoot: secureboot.Disabled})
+		st.Cluster.Nodes = append(st.Cluster.Nodes, v1alpha1.NodeStatus{HostName: name + domain, SecureBoot: secureboot.Disabled,
+			Encryption: talos.EncryptionNodeKey})
 	})
 	e.t.Cleanup(func() { _ = e.c.Delete(context.Background(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}) })
 }

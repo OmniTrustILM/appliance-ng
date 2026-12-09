@@ -253,6 +253,7 @@ func main() {
 	fs.IntVar(&o.nodeCount, "nodes", 0, "number of nodes the cluster has (cluster wait)")
 	fs.StringVar(&o.to, "to", "", "host name of the node the database primary switches to (cluster primary)")
 	fs.StringVar(&o.name, "name", "", "host name of the node to act on or reach (cluster replace, remove, reboot, proxy)")
+	fs.StringVar(&o.encryption, "encryption", "", "tpm, node-key or none, how the node --name protects its volumes (cluster encryption)")
 	fs.Func("via", "address of a node's API server, repeated (cluster proxy)", appendTo(&o.vias))
 	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
 	fs.Int64Var(&o.baselineFrom, "baseline-from", 0, "unix second the baseline starts at; earlier requests are planned work (probe report)")
@@ -318,7 +319,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       drive cbom --create|--check --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive serve-targets --sftp <addr> --s3 <addr> --dir <dir> --guest-host <host> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive api METHOD PATH --url <console> [--body <json>] [flags]")
-	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary|replace|remove|proxy --url <console> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary|replace|remove|proxy|encryption --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive kubeconfig --kit <file> --passphrase-file <file> --out <file>")
 	fmt.Fprintln(os.Stderr, "       drive probe start|stop|report --dir <dir> [flags]")
 	os.Exit(2)
@@ -339,6 +340,7 @@ type options struct {
 	kind, talosVersion, kubernetesVersion, managerImage     string
 	nodesLog                                                string
 	action, virtual, console, to, name                      string
+	encryption                                              string
 	nodes, codeFiles, joinHosts, vias                       []string
 	nodeCount                                               int
 	event, baselineFrom                                     int64
@@ -451,10 +453,13 @@ func (o options) validateMarker() error {
 // validateCluster checks the flags of drive cluster's action besides those of the sign-in.
 func (o options) validateCluster() error {
 	switch {
-	case !slices.Contains([]string{"address", "add", "wait", "primary", actionReplace, actionRemove, actionReboot, actionProxy}, o.action):
-		return errors.New("the action is address, add, wait, primary, replace, remove, reboot or proxy")
-	case slices.Contains([]string{actionReplace, actionRemove, actionReboot, actionProxy}, o.action) && o.name == "":
+	case !slices.Contains([]string{"address", "add", "wait", "primary", actionReplace, actionRemove, actionReboot, actionProxy,
+		actionEncryption}, o.action):
+		return errors.New("the action is address, add, wait, primary, replace, remove, reboot, proxy or encryption")
+	case slices.Contains([]string{actionReplace, actionRemove, actionReboot, actionProxy, actionEncryption}, o.action) && o.name == "":
 		return errors.New("--name is required")
+	case o.action == actionEncryption && !slices.Contains([]string{"tpm", "node-key", "none"}, o.encryption):
+		return errors.New("--encryption is tpm, node-key or none")
 	case o.action == actionProxy && len(o.vias) == 0:
 		return errors.New("--via is required")
 	case o.action == "address" && (o.virtual == "" || o.console == ""):
@@ -1147,6 +1152,15 @@ func (c *client) call(ctx context.Context, method, path string, body, out any) e
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return c.do(req, path, out)
+}
+
+// withTimeout returns a copy of c, sharing its session, whose requests time out after d.
+func (c *client) withTimeout(d time.Duration) *client {
+	bounded := *c
+	h := *c.http
+	h.Timeout = d
+	bounded.http = &h
+	return &bounded
 }
 
 // do sends req, a request of path, with the CSRF token and handles the answer like call.

@@ -246,7 +246,7 @@ func (f *fakeJoins) Probe(_ context.Context, address, code, fingerprint string) 
 	f.probed = append(f.probed, address+" "+code+" "+fingerprint)
 	id := "ilm-data"
 	return cluster.Probe{Fingerprint: "AB:CD", Info: setupapi.JoinInfo{
-		Release: "0.2.0", Arch: "arm64", Cpus: 4, MemoryBytes: 8 << 30,
+		Release: "0.2.0", Arch: "arm64", EncryptsVolumes: new(true), Cpus: 4, MemoryBytes: 8 << 30,
 		Disks: []setupapi.JoinDisk{{DevPath: "/dev/vdb", Id: &id, SizeBytes: 100, Empty: true, Data: true}},
 	}}, nil
 }
@@ -316,7 +316,8 @@ func TestPostClusterNodesProbe(t *testing.T) {
 	wantStatus(t, rec, http.StatusOK)
 	var out NodeProbeResult
 	decode(t, rec, &out)
-	if out.Fingerprint != "AB:CD" || out.Info.Release != "0.2.0" || out.Info.Arch != "arm64" || len(out.Info.Disks) != 1 || !out.Info.Disks[0].Data {
+	if out.Fingerprint != "AB:CD" || out.Info.Release != "0.2.0" || out.Info.Arch != "arm64" || len(out.Info.Disks) != 1 || !out.Info.Disks[0].Data ||
+		out.Info.EncryptsVolumes == nil || !*out.Info.EncryptsVolumes {
 		t.Errorf("probe %+v", out)
 	}
 	if !slices.Equal(f.probed, []string{"192.0.2.50 " + testSetupCode + " AB:CD"}) {
@@ -499,7 +500,7 @@ func TestGetCluster(t *testing.T) {
 			Nodes: []v1alpha1.NodeStatus{
 				{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleWorker, Address: "192.0.2.12", Ready: true, Talos: "v1.14.5",
 					Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 8 << 30, DataVolume: &v1alpha1.VolumeStatus{SizeBytes: 100, FreeBytes: 50},
-					Tags: []string{"hsm"}, CopyBehind: true, ConfigPending: true, SecureBoot: "disabled"},
+					Tags: []string{"hsm"}, CopyBehind: true, ConfigPending: true, SecureBoot: "disabled", Encryption: "node-key"},
 				{HostName: "gone.example.com", Ready: true},
 			},
 			Join: &v1alpha1.NodeJoin{StartedAt: started, StartedBy: testUser, Nodes: []v1alpha1.JoiningNode{{
@@ -520,7 +521,7 @@ func TestGetCluster(t *testing.T) {
 	if n.Role != ClusterNodeStateRoleWorker || !n.Ready || n.EtcdHealthy || deref(n.Talos) != "v1.14.5" || deref(n.Kubernetes) != "v1.37.1" ||
 		n.Cpus == nil || *n.Cpus != 4 || n.MemoryBytes == nil || *n.MemoryBytes != 8<<30 || n.DataVolume == nil || n.DataVolume.FreeBytes != 50 ||
 		!slices.Equal(n.Tags, []string{"hsm"}) || !n.CopyBehind || !n.ConfigPending || deref(n.Address) != "192.0.2.12" ||
-		deref(n.SecureBoot) != "disabled" {
+		deref(n.SecureBoot) != "disabled" || deref(n.Encryption) != "node-key" {
 		t.Errorf("node %+v", n)
 	}
 	j := state.Join

@@ -134,6 +134,7 @@ func clusterNodeState(entry v1alpha1.ClusterNode, st *v1alpha1.ClusterStatus) Cl
 	out.Talos, out.Kubernetes = optional(n.Talos), optional(n.Kubernetes)
 	out.CopyBehind, out.ConfigPending = n.CopyBehind, n.ConfigPending
 	out.SecureBoot = optional(n.SecureBoot)
+	out.Encryption = optional(n.Encryption)
 	if n.CPUs > 0 {
 		cpus := int(n.CPUs)
 		out.Cpus = &cpus
@@ -410,8 +411,8 @@ func (s *Server) PostClusterNodesProbe(ctx context.Context, req PostClusterNodes
 // joinInfo is info as the API shows it.
 func joinInfo(info setupapi.JoinInfo) JoinInfo {
 	out := JoinInfo{
-		Release: info.Release, Arch: info.Arch, Installed: info.Installed, Cpus: info.Cpus, MemoryBytes: info.MemoryBytes, Link: info.Link,
-		Network: DhcpSettings(info.Network), Disks: make([]JoinDisk, 0, len(info.Disks)),
+		Release: info.Release, Arch: info.Arch, Installed: info.Installed, EncryptsVolumes: info.EncryptsVolumes, Cpus: info.Cpus, MemoryBytes: info.MemoryBytes, Link: info.Link,
+		PcrKeyFingerprint: info.PcrKeyFingerprint, Network: DhcpSettings(info.Network), Disks: make([]JoinDisk, 0, len(info.Disks)),
 	}
 	for _, d := range info.Disks {
 		out.Disks = append(out.Disks, JoinDisk(d))

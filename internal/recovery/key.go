@@ -100,3 +100,49 @@ func ReissueRecommended(st *v1alpha1.RecoveryKitStatus, server string, talosEndp
 	recorded, current := slices.Sorted(slices.Values(st.TalosEndpoints)), slices.Sorted(slices.Values(talosEndpoints))
 	return st.Server != server || !slices.Equal(recorded, current)
 }
+
+// OutOfDate tells whether the kit the administrator confirmed lacks the disk passphrase of one of nodes, the host
+// names of the cluster's nodes, as after a node joined or replaced another. A kit never confirmed is not judged, as
+// the administrator is asked to confirm it anyway; a confirmed kit from before the passphrases covers no node.
+func OutOfDate(st *v1alpha1.RecoveryKitStatus, nodes []string) bool {
+	if st == nil || (!st.Confirmed && !st.ConfirmedBefore && len(st.ConfirmedNodes) == 0) {
+		return false
+	}
+	for _, n := range nodes {
+		if !slices.Contains(st.ConfirmedNodes, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// Issued returns the status of the newly issued kit next, which keeps the nodes of the kit confirmed before it, in
+// prev, until it is confirmed itself.
+func Issued(prev *v1alpha1.RecoveryKitStatus, next v1alpha1.RecoveryKitStatus) *v1alpha1.RecoveryKitStatus {
+	next.Confirmed, next.ConfirmedNodes, next.ConfirmedBefore = false, nil, false
+	if prev != nil {
+		next.ConfirmedNodes = slices.Clone(prev.ConfirmedNodes)
+		next.ConfirmedBefore = prev.Confirmed || prev.ConfirmedBefore
+	}
+	return &next
+}
+
+// Confirm records that the administrator stored the kit st describes: it covers its nodes.
+func Confirm(st *v1alpha1.RecoveryKitStatus) {
+	st.Confirmed, st.ConfirmedNodes = true, slices.Clone(st.Nodes)
+}
+
+// Covers tells whether a kit of st covers host.
+func Covers(st *v1alpha1.RecoveryKitStatus, host string) bool {
+	return st != nil && (slices.Contains(st.Nodes, host) || slices.Contains(st.ConfirmedNodes, host))
+}
+
+// ForgetNode drops host from the nodes the kits of st cover: a node that takes its place has a passphrase of its own.
+func ForgetNode(st *v1alpha1.RecoveryKitStatus, host string) {
+	if st == nil {
+		return
+	}
+	leaving := func(n string) bool { return n == host }
+	st.Nodes = slices.DeleteFunc(st.Nodes, leaving)
+	st.ConfirmedNodes = slices.DeleteFunc(st.ConfirmedNodes, leaving)
+}

@@ -159,13 +159,17 @@ func Join(bundle *secrets.Bundle, in JoinInput) ([]byte, error) {
 // controlPlaneTemplates are the embedded patches only a voting node takes.
 var controlPlaneTemplates = []string{"cluster.yaml", "talos-api-access.yaml"}
 
+// newNodeTemplates are the embedded patches the cluster leaves out of a joining node's configuration: the node adds
+// the encryption of its volumes itself, with its own passphrase and in the mode its TPM allows.
+var newNodeTemplates = []string{"encryption.yaml"}
+
 // joinPatches returns the patches of a joining node: the embedded ones its role takes, its node settings with the
 // proxy, the trusted CA certificates and the registry credentials, the registry mirrors, the hosts entries of the
 // endpoint and the node-loss detection timings of base.
 func joinPatches(base coreconfig.Provider, in JoinInput) ([]configpatcher.Patch, error) {
 	voting := in.Role == v1alpha1.NodeRoleVoting
 	embedded, err := loadPatches(Input{InstallerImage: in.InstallerImage, DataDisk: in.DataDisk}, func(name string) bool {
-		return voting || !slices.Contains(controlPlaneTemplates, name)
+		return !slices.Contains(newNodeTemplates, name) && (voting || !slices.Contains(controlPlaneTemplates, name))
 	})
 	if err != nil {
 		return nil, err

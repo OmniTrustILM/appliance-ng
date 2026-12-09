@@ -1188,6 +1188,16 @@ spec:
                           - freeBytes
                           - sizeBytes
                           type: object
+                        encryption:
+                          description: |-
+                            Encryption tells how the node's volumes are protected, from its applied configuration: sealed to the TPM, to a
+                            key derived from the node's identity that a copy of the virtual disk does not protect against, or not at
+                            all; unset while it cannot be read.
+                          enum:
+                          - tpm
+                          - node-key
+                          - none
+                          type: string
                         etcdHealthy:
                           description: EtcdHealthy tells whether the node's etcd member
                             is healthy; a worker has none.
@@ -1199,6 +1209,11 @@ spec:
                         memoryBytes:
                           format: int64
                           type: integer
+                        pcrKeyFingerprint:
+                          description: |-
+                            PCRKeyFingerprint is the SHA-256 fingerprint of the key the node's PCR signatures are made with, to which a
+                            TPM-sealed node's volumes are bound; unset while it cannot be read or the node reports none.
+                          type: string
                         ready:
                           description: Ready is the node's Kubernetes Ready condition.
                           type: boolean
@@ -1358,6 +1373,19 @@ spec:
                     description: Confirmed is set once the administrator confirms
                       that the latest kit is stored safely.
                     type: boolean
+                  confirmedBefore:
+                    description: |-
+                      ConfirmedBefore is set once a kit was confirmed, and stays when a kit is issued since: it then covers only
+                      ConfirmedNodes, which may be none after their nodes were replaced.
+                    type: boolean
+                  confirmedNodes:
+                    description: |-
+                      ConfirmedNodes are the Nodes of the latest kit the administrator confirmed; they stay until a kit issued since is
+                      confirmed.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
                   issuance:
                     description: Issuance identifies the kit among the kits issued
                       with the recipient.
@@ -1365,6 +1393,14 @@ spec:
                   issuedAt:
                     format: date-time
                     type: string
+                  nodes:
+                    description: |-
+                      Nodes are the host names of the nodes the kit was issued for, which it holds the disk passphrases of; a node
+                      without one is among them. A node leaves them when it leaves the cluster.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
                   recipient:
                     description: Recipient is the public key the backups are encrypted
                       to.

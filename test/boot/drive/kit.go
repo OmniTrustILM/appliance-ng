@@ -28,6 +28,8 @@ const (
 	managerSelector  = "app.kubernetes.io/name=appliance-manager"
 	// logLimit bounds how much of a container's log is searched.
 	logLimit = 64 << 20
+	// kitTimeout bounds a kit's issue or reissue, which the console answers within a minute and a margin.
+	kitTimeout = 90 * time.Second
 	// backupKeyPrefix starts every age private key.
 	backupKeyPrefix = "AGE-SECRET-KEY-"
 )
@@ -105,7 +107,7 @@ func (c *client) ensureKit(ctx context.Context, out, passphrase string) (string,
 	if !state.Issued {
 		step("issue the recovery kit")
 		var data []byte
-		if err := c.call(ctx, http.MethodPost, "/appliance/api/v1/recovery-kit", map[string]string{"passphrase": passphrase}, &data); err != nil {
+		if err := c.withTimeout(kitTimeout).call(ctx, http.MethodPost, "/appliance/api/v1/recovery-kit", map[string]string{"passphrase": passphrase}, &data); err != nil {
 			return "", err
 		}
 		if err := writeSecret(out, data); err != nil {
@@ -133,7 +135,7 @@ func (c *client) ensureKit(ctx context.Context, out, passphrase string) (string,
 }
 
 // checkKit opens the kit in path and checks that it holds recipient's key and working credentials, and that the
-// manager logged neither the passphrase nor a key.
+// manager logged neither the passphrase, a key nor a node's disk passphrase.
 func checkKit(ctx context.Context, path, passphrase, recipient string, cl cluster) error {
 	step("open the recovery kit")
 	data, err := os.ReadFile(path)
@@ -156,7 +158,11 @@ func checkKit(ctx context.Context, path, passphrase, recipient string, cl cluste
 		return fmt.Errorf("the kit's talosconfig: %w", err)
 	}
 	step("manager logs")
-	return cl.checkManager(ctx, k.Kubeconfig, passphrase, backupKeyPrefix)
+	secrets := []string{passphrase, backupKeyPrefix}
+	for _, e := range k.Entries {
+		secrets = append(secrets, e.Passphrase.Reveal())
+	}
+	return cl.checkManager(ctx, k.Kubeconfig, secrets...)
 }
 
 type kitState struct {

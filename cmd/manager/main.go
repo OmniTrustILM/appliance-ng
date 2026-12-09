@@ -251,6 +251,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		Release:    rel,
 		Log:        log,
 		Talos:      talosAccess,
+		Nodes:      nodesAccess,
 		Backups:    backups,
 		Restore:    ops.restorer,
 		RestoreDir: filepath.Join(data, restoreDir),
@@ -445,7 +446,7 @@ func newOperations(s services, rel *release.Manifest, reconciler *manager.Applia
 	if err != nil {
 		return operations{}, err
 	}
-	joins, err := newJoins(s, backups, addresses)
+	joins, err := newJoins(s, rel, backups, addresses)
 	if err != nil {
 		return operations{}, err
 	}
@@ -501,8 +502,12 @@ func newCopies(s services) *cluster.Copies {
 // newJoins returns the additions of nodes, which share the admission of backups, reach every node through the fenced
 // Talos API, look for the installer in the node's zot, copy files with the replicas and refresh the announcement of
 // addresses. Once the manager leads, they resume an addition a restart cut off.
-func newJoins(s services, backups *backup.Runner, addresses *cluster.Addresses) (*cluster.Joins, error) {
+func newJoins(s services, rel *release.Manifest, backups *backup.Runner, addresses *cluster.Addresses) (*cluster.Joins, error) {
 	reader := s.mgr.GetAPIReader()
+	var pcrKey string
+	if rel.SecureBoot != nil {
+		pcrKey = rel.SecureBoot.PCRKeyFingerprint
+	}
 	joins := cluster.NewJoins(cluster.JoinDeps{
 		Client: s.direct, Admission: backups, Nodes: s.nodes, Audit: s.audit, Log: s.log,
 		Installer: func(ctx context.Context, image string) (bool, error) {
@@ -520,6 +525,7 @@ func newJoins(s services, backups *backup.Runner, addresses *cluster.Addresses) 
 		Announce:  addresses.Reannounce,
 		Upstreams: s.upstreams,
 		Release:   version,
+		PCRKey:    pcrKey,
 	})
 	if err := s.mgr.Add(manager.OnLeader(joins.KeepResuming)); err != nil {
 		return nil, fmt.Errorf("add the additions of nodes: %w", err)

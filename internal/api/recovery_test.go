@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,11 +16,13 @@ import (
 
 	clientconfig "github.com/siderolabs/talos/pkg/machinery/client/config"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/access"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
+	"github.com/OmniTrustILM/appliance-ng/internal/diskkey"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
 )
 
@@ -627,5 +630,221 @@ func TestKitNeedsTheNode(t *testing.T) {
 	}
 	if _, err := recovery.StoredRecipient(context.Background(), testClient); err == nil {
 		t.Error("a recipient was stored without a kit")
+	}
+}
+
+// newPassphrase returns a random disk passphrase.
+func newPassphrase(t *testing.T) diskkey.Passphrase {
+	t.Helper()
+	p, err := diskkey.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// addNode adds the voting node host to the Appliance's spec.
+func addNode(t *testing.T, host string) {
+	t.Helper()
+	a := getAppliance(t)
+	a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes, v1alpha1.ClusterNode{HostName: host, Role: v1alpha1.NodeRoleVoting})
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestKitHoldsTheNodesPassphrases: the kit holds the recovery passphrase of every node that has one, read from the
+// node's running configuration, and the status names every node the kit was issued for; no passphrase is logged or
+// answered.
+func TestKitHoldsTheNodesPassphrases(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	disks := &diskCluster{}
+	h.withDisks(disks)
+	withKitAccess(t, h)
+	addNode(t, "ilm2.example.com")
+	addNode(t, "ilm3.example.com")
+	first, second := newPassphrase(t), newPassphrase(t)
+	disks.set("appliance", first)
+	disks.set("ilm2", second)
+
+	rec := h.request(http.MethodPost, pathRecoveryKit, RecoveryKitRequest{Passphrase: ptr(kitPassphrase)}, s)
+	kit := openKit(t, rec, kitPassphrase)
+	if len(kit.Entries) != 2 || kit.Entries[0].Node != "appliance.example.com" || kit.Entries[0].Passphrase.Reveal() != first.Reveal() ||
+		kit.Entries[1].Node != "ilm2.example.com" || kit.Entries[1].Passphrase.Reveal() != second.Reveal() || kit.Entries[1].Check != second.Check() {
+		t.Errorf("kit entries %+v, want the passphrases of the encrypted nodes", kit.Entries)
+	}
+	want := []string{"appliance.example.com", "ilm2.example.com", "ilm3.example.com"}
+	if st := getAppliance(t).Status.RecoveryKit; !slices.Equal(st.Nodes, want) || st.ConfirmedNodes != nil {
+		t.Errorf("status %+v, want the kit issued for %v", st, want)
+	}
+
+	answers := kitState(t, h, s)
+	encoded, err := json.Marshal(answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []diskkey.Passphrase{first, second} {
+		if strings.Contains(h.logs.String(), p.Reveal()) || strings.Contains(string(encoded), p.Reveal()) ||
+			strings.Contains(fmt.Sprint(lastEntry(h)), p.Reveal()) {
+			t.Error("a disk passphrase is in the log, the audit entry or the kit's description")
+		}
+	}
+}
+
+// TestKitRefusedWhileANodeIsUnreadable: a node whose configuration cannot be read refuses the kit, naming the node,
+// and nothing is issued.
+func TestKitRefusedWhileANodeIsUnreadable(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	disks := &diskCluster{down: map[string]bool{"ilm2": true}}
+	h.withDisks(disks)
+	withKitAccess(t, h)
+	addNode(t, "ilm2.example.com")
+
+	rec := h.request(http.MethodPost, pathRecoveryKit, RecoveryKitRequest{Passphrase: ptr(kitPassphrase)}, s)
+	wantStatus(t, rec, http.StatusServiceUnavailable)
+	var e Error
+	decode(t, rec, &e)
+	if !strings.Contains(e.Message, "ilm2.example.com") {
+		t.Errorf("refusal %+v does not name the node", e)
+	}
+	if _, err := recovery.StoredRecipient(context.Background(), testClient); err == nil {
+		t.Error("a recipient was stored without a kit")
+	}
+	if items := accessList(t, h, s); len(items) != 0 {
+		t.Errorf("break-glass issued without a kit: %+v", items)
+	}
+}
+
+// TestKitDoesNotLogAConfigurationReadError: an error reading a node's configuration can quote its values, so only its
+// category is logged, with the node.
+func TestKitDoesNotLogAConfigurationReadError(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	const quoted = "secret-volume-value"
+	disks := &diskCluster{down: map[string]bool{"ilm2": true}, downErr: errors.New(`yaml: unmarshal: unknown value "` + quoted + `"`)}
+	h.withDisks(disks)
+	withKitAccess(t, h)
+	addNode(t, "ilm2.example.com")
+
+	wantStatus(t, h.request(http.MethodPost, pathRecoveryKit, RecoveryKitRequest{Passphrase: ptr(kitPassphrase)}, s), http.StatusServiceUnavailable)
+	if logs := h.logs.String(); strings.Contains(logs, quoted) || !strings.Contains(logs, "ilm2.example.com") {
+		t.Errorf("the log quotes the read error or does not name the node: %s", logs)
+	}
+}
+
+// TestKitReadsShareOneDeadline: the nodes' passphrases are read within one deadline, so slow nodes that answer
+// each in time cannot together use up the time left to issue the kit; the node that is late refuses it, by name,
+// before anything is issued.
+func TestKitReadsShareOneDeadline(t *testing.T) {
+	defer func(d time.Duration) { kitReadTimeout = d }(kitReadTimeout)
+	kitReadTimeout = 300 * time.Millisecond
+	h := newHarness(t)
+	s := h.signIn()
+	disks := &diskCluster{slow: map[string]time.Duration{"appliance": 200 * time.Millisecond, "ilm2": 200 * time.Millisecond}}
+	h.withDisks(disks)
+	withKitAccess(t, h)
+	addNode(t, "ilm2.example.com")
+
+	rec := h.request(http.MethodPost, pathRecoveryKit, RecoveryKitRequest{Passphrase: ptr(kitPassphrase)}, s)
+	wantStatus(t, rec, http.StatusServiceUnavailable)
+	var e Error
+	decode(t, rec, &e)
+	if !strings.Contains(e.Message, "ilm2.example.com") {
+		t.Errorf("refusal %+v does not name the late node", e)
+	}
+	if _, err := recovery.StoredRecipient(context.Background(), testClient); err == nil {
+		t.Error("a recipient was stored without a kit")
+	}
+	if items := accessList(t, h, s); len(items) != 0 {
+		t.Errorf("break-glass issued without a kit: %+v", items)
+	}
+}
+
+// TestKitDoesNotCoverALeavingNode: a node that a running remove takes out of the cluster may have forgotten its
+// coverage while the kit was read, so the kit's status does not name it, though the kit holds its passphrase.
+func TestKitDoesNotCoverALeavingNode(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	disks := &diskCluster{}
+	h.withDisks(disks)
+	withKitAccess(t, h)
+	addNode(t, "ilm2.example.com")
+	disks.set("ilm2", newPassphrase(t))
+	a := getAppliance(t)
+	a.Status.Cluster = &v1alpha1.ClusterStatus{Action: &v1alpha1.NodeAction{
+		Action: v1alpha1.NodeActionRemove, Node: "ilm2.example.com", Step: "reset", StartedAt: metav1.Now(),
+	}}
+	if err := testClient.Status().Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+
+	issueKit(t, h, s)
+	if st := getAppliance(t).Status.RecoveryKit; !slices.Equal(st.Nodes, []string{"appliance.example.com"}) {
+		t.Errorf("kit issued for %v, want the nodes that stay", st.Nodes)
+	}
+}
+
+func TestStillCovered(t *testing.T) {
+	a := &v1alpha1.Appliance{}
+	a.Spec.Cluster.Nodes = []v1alpha1.ClusterNode{{HostName: "a"}, {HostName: "b"}, {HostName: "c"}}
+	hosts := []string{"a", "b", "c", "gone"}
+	if got := stillCovered(a, hosts); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Errorf("without an action: %v", got)
+	}
+	for action, want := range map[string][]string{
+		v1alpha1.NodeActionReplace: {"a", "c"}, v1alpha1.NodeActionRemove: {"a", "c"}, v1alpha1.NodeActionReboot: {"a", "b", "c"},
+	} {
+		a.Status.Cluster = &v1alpha1.ClusterStatus{Action: &v1alpha1.NodeAction{Action: action, Node: "b", Step: "entry"}}
+		if got := stillCovered(a, hosts); !slices.Equal(got, want) {
+			t.Errorf("%s of b: %v, want %v", action, got, want)
+		}
+	}
+	a.Status.Cluster.Action = &v1alpha1.NodeAction{Action: v1alpha1.NodeActionRemove, Node: "b", Step: v1alpha1.ActionStepDone}
+	if got := stillCovered(a, hosts); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Errorf("after the remove of b ended: %v", got)
+	}
+	if !slices.Equal(hosts, []string{"a", "b", "c", "gone"}) {
+		t.Error("the hosts read were changed")
+	}
+}
+
+// TestKitOutOfDateUntilConfirmed: a node that joins makes the confirmed kit out of date; a kit issued since keeps it
+// so until the administrator confirms it.
+func TestKitOutOfDateUntilConfirmed(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	disks := &diskCluster{}
+	h.withDisks(disks)
+	withKitAccess(t, h)
+	disks.set("appliance", newPassphrase(t))
+	outOfDate := func() bool {
+		t.Helper()
+		k := kitState(t, h, s)
+		return k.OutOfDate != nil && *k.OutOfDate
+	}
+
+	first := issueKit(t, h, s)
+	if outOfDate() {
+		t.Error("a first kit not confirmed yet is out of date")
+	}
+	wantStatus(t, confirmStored(t, h, s), http.StatusNoContent)
+	if outOfDate() {
+		t.Error("the confirmed kit is out of date")
+	}
+
+	addNode(t, "ilm2.example.com")
+	disks.set("ilm2", newPassphrase(t))
+	if !outOfDate() {
+		t.Fatal("the kit is not out of date after a node joined")
+	}
+	wantStatus(t, reissue(h, s, first, kitPassphrase, nextPassphrase), http.StatusOK)
+	if !outOfDate() {
+		t.Error("the kit is not out of date before the new kit is confirmed")
+	}
+	wantStatus(t, confirmStored(t, h, s), http.StatusNoContent)
+	if outOfDate() {
+		t.Error("the kit is out of date after the new kit was confirmed")
 	}
 }

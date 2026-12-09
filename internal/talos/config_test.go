@@ -3,6 +3,7 @@ package talos
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -513,5 +514,19 @@ func TestSetInstallerImage(t *testing.T) {
 	}
 	if got != next {
 		t.Errorf("installer image %q, want %q", got, next)
+	}
+}
+
+func TestReadErrorCategory(t *testing.T) {
+	secret := errors.New(`yaml: unknown field "passphrase: 7K3QM-ABCDE"`)
+	for err, want := range map[error]string{
+		context.DeadlineExceeded:                             "timeout",
+		fmt.Errorf("read: %w", context.Canceled):             "canceled",
+		status.Error(codes.Unavailable, "passphrase: x"):     "Unavailable",
+		fmt.Errorf("read machine configuration: %w", secret): "unreadable",
+	} {
+		if got := ReadErrorCategory(err); got != want {
+			t.Errorf("ReadErrorCategory(%v) = %q, want %q", err, got, want)
+		}
 	}
 }

@@ -115,6 +115,9 @@ type JoinDeps struct {
 	Upstreams []string
 	// Release is the appliance release the cluster runs.
 	Release string
+	// PCRKey is the fingerprint of the key the cluster's release, and so its installer, signs its PCRs with; empty
+	// when the release names none.
+	PCRKey string
 	// Arch is the CPU architecture the cluster runs; the manager's own when unset.
 	Arch          string
 	Log           *slog.Logger
@@ -495,14 +498,26 @@ func (j *Joins) checkArch(info setupapi.JoinInfo) error {
 	return &Error{Reason: ReasonArchMismatch, Arch: j.deps.Arch, err: fmt.Errorf("node architecture %q", info.Arch)}
 }
 
-// checkRelease refuses a node of another release unless it runs from the ISO, which installs the cluster's
-// installer, and zot holds that installer. The manager never pushes an installer itself.
+// checkRelease refuses a node whose first-boot service does not add the encryption of its volumes, which would
+// apply the cluster's configuration with plaintext volumes, and a node of another release unless it runs from the
+// ISO, which installs the cluster's installer, zot holds that installer, and the node would seal its volumes to its
+// TPM, if at all, under the PCR key of a node of the cluster: the cluster's installer could not unlock them under
+// another. The manager never pushes an installer itself.
 func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, installer string) error {
+	if info.EncryptsVolumes == nil || !*info.EncryptsVolumes {
+		return &Error{Reason: ReasonNodeTooOld, err: fmt.Errorf("release %s does not encrypt its volumes", info.Release)}
+	}
 	if info.Release == j.deps.Release {
-		return nil
+		if info.Installed {
+			return nil
+		}
+		return j.checkPCRKey(ctx, info, true)
 	}
 	if info.Installed {
 		return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf("installed release %s", info.Release)}
+	}
+	if err := j.checkPCRKey(ctx, info, false); err != nil {
+		return err
 	}
 	ok, err := j.deps.Installer(ctx, installer)
 	switch {
@@ -512,6 +527,49 @@ func (j *Joins) checkRelease(ctx context.Context, info setupapi.JoinInfo, instal
 		return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf("release %s and no installer of %s in the registry", info.Release, j.deps.Release)}
 	}
 	return nil
+}
+
+// checkPCRKey refuses a node running from the ISO that would seal its volumes to its TPM under a PCR key the
+// cluster's installer may not sign its PCRs with: another than the key the cluster's release names, or, for a release
+// that names none, than a node of the cluster reports. For a build of the cluster's own release, sameRelease, a cluster
+// whose nodes report no key takes it.
+func (j *Joins) checkPCRKey(ctx context.Context, info setupapi.JoinInfo, sameRelease bool) error {
+	if info.PcrKeyFingerprint == nil || *info.PcrKeyFingerprint == "" {
+		return nil
+	}
+	key := *info.PcrKeyFingerprint
+	if j.deps.PCRKey != "" {
+		if key == j.deps.PCRKey {
+			return nil
+		}
+		return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf(
+			"release %s would seal the volumes under PCR key %s, the cluster's release signs with %s", info.Release, key, j.deps.PCRKey)}
+	}
+	a, err := appliance(ctx, j.deps.Client)
+	if err != nil {
+		return err
+	}
+	reported := reportedPCRKeys(a)
+	others := slices.ContainsFunc(reported, func(k string) bool { return k != key })
+	if len(reported) > 0 && !others || sameRelease && len(reported) == 0 {
+		return nil
+	}
+	return &Error{Reason: ReasonReleaseMismatch, Release: j.deps.Release, err: fmt.Errorf(
+		"release %s would seal the volumes under PCR key %s, which not every node of the cluster reports", info.Release, key)}
+}
+
+// reportedPCRKeys returns the PCR signing keys the nodes of a's cluster report.
+func reportedPCRKeys(a *v1alpha1.Appliance) []string {
+	var keys []string
+	if a.Status.Cluster == nil {
+		return keys
+	}
+	for _, n := range a.Status.Cluster.Nodes {
+		if n.PCRKeyFingerprint != "" {
+			keys = append(keys, n.PCRKeyFingerprint)
+		}
+	}
+	return keys
 }
 
 // Resume resumes the addition a restart cut off at the steps its status records, taking the shared admission again.
