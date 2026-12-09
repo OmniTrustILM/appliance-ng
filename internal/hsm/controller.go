@@ -210,7 +210,11 @@ func (r *Reconciler) applyConnectors(ctx context.Context, a *v1alpha1.Appliance)
 		images = *r.Images
 	}
 	for _, p := range a.Spec.Hsm {
-		c, err := Render(p, images)
+		pinSecret, err := r.pinSecretUID(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		c, err := Render(p, images, pinSecret)
 		if err != nil {
 			log.FromContext(ctx).Error(err, "render the connector of an hsm profile", "profile", p.Name)
 			failed[p.Name] = true
@@ -222,6 +226,22 @@ func (r *Reconciler) applyConnectors(ctx context.Context, a *v1alpha1.Appliance)
 		}
 	}
 	return failed, r.deleteRemoved(ctx, a, wanted)
+}
+
+// pinSecretUID returns the UID of a SoftHSM profile's PIN Secret, or "" for another profile or a missing Secret.
+func (r *Reconciler) pinSecretUID(ctx context.Context, p v1alpha1.HsmProfile) (string, error) {
+	if p.Vendor != v1alpha1.HsmVendorSoftHSM || p.SecretRef == "" {
+		return "", nil
+	}
+	s := &corev1.Secret{}
+	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: p.SecretRef}, s)
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the PIN Secret of hsm profile %s: %w", p.Name, err)
+	}
+	return string(s.UID), nil
 }
 
 // apply server-side-applies obj, with owner as its controller unless owner is nil.

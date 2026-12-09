@@ -25,7 +25,7 @@ var images = release.HsmImages{
 
 func render(t *testing.T, p v1alpha1.HsmProfile) otilm.Connector {
 	t.Helper()
-	c, err := hsm.Render(p, images)
+	c, err := hsm.Render(p, images, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,20 +194,20 @@ func TestNetworkProfileWithoutTag(t *testing.T) {
 }
 
 func TestSoftHSMProfileNeedsAPINSecret(t *testing.T) {
-	if _, err := hsm.Render(network("soft-1", ""), images); err == nil {
+	if _, err := hsm.Render(network("soft-1", ""), images, ""); err == nil {
 		t.Error("rendered a softhsm profile without a PIN Secret; the image's default PIN is public")
 	}
 }
 
 func TestRenderRefusesAProfileWithoutImage(t *testing.T) {
-	if _, err := hsm.Render(usb("yubi-1", "n1.example.com"), release.HsmImages{Provider: images.Provider}); err == nil {
+	if _, err := hsm.Render(usb("yubi-1", "n1.example.com"), release.HsmImages{Provider: images.Provider}, ""); err == nil {
 		t.Error("rendered a profile whose vendor has no sidecar image")
 	}
-	if _, err := hsm.Render(usb("yubi-1", "n1.example.com"), release.HsmImages{Sidecars: images.Sidecars}); err == nil {
+	if _, err := hsm.Render(usb("yubi-1", "n1.example.com"), release.HsmImages{Sidecars: images.Sidecars}, ""); err == nil {
 		t.Error("rendered a profile without a provider image")
 	}
 	other := v1alpha1.HsmProfile{Name: "x", Kind: v1alpha1.HsmKindNetwork, Vendor: "other"}
-	if _, err := hsm.Render(other, release.HsmImages{Provider: images.Provider, Sidecars: map[string]string{"other": "registry.example/x:1"}}); err == nil {
+	if _, err := hsm.Render(other, release.HsmImages{Provider: images.Provider, Sidecars: map[string]string{"other": "registry.example/x:1"}}, ""); err == nil {
 		t.Error("rendered a profile of an unknown vendor")
 	}
 }
@@ -262,7 +262,7 @@ func TestYubiHSMProfileNeedsItsNode(t *testing.T) {
 		"no node":      usb("yubi-1", ""),
 		"network kind": {Name: "yubi-1", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorYubiHSM},
 	} {
-		if _, err := hsm.Render(p, images); err == nil {
+		if _, err := hsm.Render(p, images, ""); err == nil {
 			t.Errorf("%s: rendered a yubihsm profile that is not placed on a node", name)
 		}
 	}

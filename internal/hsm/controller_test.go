@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/managedfields"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -614,5 +615,38 @@ func TestAFailedObservationKeepsTheOthers(t *testing.T) {
 	}
 	if got := h.status("soft"); !equality.Semantic.DeepEqual(got, before) {
 		t.Errorf("status of soft %+v, want the previous %+v", got, before)
+	}
+}
+
+// TestASoftHSMProfileFollowsItsPINSecret renders a new Connector for a SoftHSM profile whose PIN Secret was created
+// anew, as when the profile is removed and added again under its name: the old pod would keep its token and PIN.
+func TestASoftHSMProfileFollowsItsPINSecret(t *testing.T) {
+	soft := network("soft-1", "")
+	soft.SecretRef = "hsm-soft-1-pin"
+	h := newHarness(t, usb("yubi-1", "n1.example.com"), soft)
+	secretUID := func() string {
+		t.Helper()
+		c := &otilm.Connector{}
+		if err := h.c.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-soft-1"}, c); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range c.Spec.Sidecars[0].Env {
+			if e.Name == "SOFTHSM_PIN_SECRET_UID" {
+				return e.Value
+			}
+		}
+		t.Fatal("the sidecar names no PIN Secret")
+		return ""
+	}
+	for _, uid := range []types.UID{"secret-1", "secret-2"} {
+		_ = h.c.Delete(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: soft.SecretRef}})
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: soft.SecretRef, UID: uid}}
+		if err := h.c.Create(context.Background(), secret); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile()
+		if got := secretUID(); got != string(uid) {
+			t.Errorf("sidecar names PIN Secret %q, want %q", got, uid)
+		}
 	}
 }

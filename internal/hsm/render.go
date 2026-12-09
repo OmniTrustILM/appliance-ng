@@ -42,7 +42,10 @@ const (
 
 // Render returns the Connector of the profile p: the PKCS#11 provider of images with the broker sidecar of the
 // profile's vendor, one replica replaced only after it stops, placed on the profile's node or tag.
-func Render(p v1alpha1.HsmProfile, images release.HsmImages) (otilm.Connector, error) {
+//
+// pinSecret is the UID of a SoftHSM profile's PIN Secret. It is part of the sidecar's environment, so a profile removed
+// and added again under its name, with a new Secret, gets a new pod and a new token instead of the old one.
+func Render(p v1alpha1.HsmProfile, images release.HsmImages, pinSecret string) (otilm.Connector, error) {
 	image := images.Sidecars[p.Vendor]
 	if images.Provider == "" || image == "" {
 		return otilm.Connector{}, fmt.Errorf("hsm profile %s: the release has no images for vendor %s", p.Name, p.Vendor)
@@ -74,7 +77,7 @@ func Render(p v1alpha1.HsmProfile, images release.HsmImages) (otilm.Connector, e
 		// The security officer PIN stays the image's default: SoftHSM is a test token.
 		sidecar.Env = append(sidecar.Env, corev1.EnvVar{Name: "SOFTHSM_USER_PIN", ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: p.SecretRef}, Key: PINKey},
-		}})
+		}}, corev1.EnvVar{Name: "SOFTHSM_PIN_SECRET_UID", Value: pinSecret})
 	default:
 		return otilm.Connector{}, fmt.Errorf("hsm profile %s: unknown vendor %s", p.Name, p.Vendor)
 	}
