@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
@@ -176,5 +177,35 @@ func TestPutClusterNodeTags(t *testing.T) {
 	wantCode(t, h.request(http.MethodPut, nodeTagsPath("ilm9.example.com"), NodeTags{Tags: []string{"hsm"}}, s), http.StatusNotFound, "unknown_node")
 	if got := getAppliance(t).Spec.NodeNamed("ilm3.example.com").Tags; len(got) != 0 {
 		t.Errorf("tags %v after refusals, want none", got)
+	}
+}
+
+// TestNodeTagsConfirmSoftHSMKeyLoss refuses to remove the node tag of a softhsm profile, naming it, until the request
+// confirms that the token's keys are lost; other tag changes need no confirmation.
+func TestNodeTagsConfirmSoftHSMKeyLoss(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	taggedCluster(t)
+	path := nodeTagsPath("ilm2.example.com")
+	wantStatus(t, h.request(http.MethodPut, path, NodeTags{Tags: []string{"hsm", "usb"}}, s), http.StatusAccepted)
+	a := getAppliance(t)
+	a.Spec.Hsm = []v1alpha1.HsmProfile{{Name: "soft-1", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorSoftHSM, NodeTag: "hsm"}}
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+
+	wantStatus(t, h.request(http.MethodPut, path, NodeTags{Tags: []string{"hsm"}}, s), http.StatusAccepted)
+	rec := h.request(http.MethodPut, path, NodeTags{Tags: []string{}}, s)
+	wantStatus(t, rec, http.StatusBadRequest)
+	wantField(t, rec.Body.Bytes(), "confirmHsmKeyLoss", "")
+	if !strings.Contains(rec.Body.String(), "soft-1") {
+		t.Errorf("answer %s does not name soft-1", rec.Body.String())
+	}
+	if got := getAppliance(t).Spec.NodeNamed("ilm2.example.com").Tags; !slices.Equal(got, []string{"hsm"}) {
+		t.Errorf("tags %v after the refusal, want hsm kept", got)
+	}
+	wantStatus(t, h.request(http.MethodPut, path, NodeTags{Tags: []string{}, ConfirmHsmKeyLoss: ptr(true)}, s), http.StatusAccepted)
+	if got := getAppliance(t).Spec.NodeNamed("ilm2.example.com").Tags; len(got) != 0 {
+		t.Errorf("tags %v after the confirmation, want none", got)
 	}
 }

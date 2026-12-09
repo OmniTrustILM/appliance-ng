@@ -41,6 +41,8 @@
 //	            [--nodes <count>] [--to <fqdn>] [--out <file>] [--kit <file> --passphrase-file <file>]
 //	            [--kube-addr <host:port>] [--kube-server-name <name>] [--name <fqdn>] [--via <host:port>]...
 //	drive kubeconfig --kit <file> --passphrase-file <file> --out <file>
+//	drive hsm --url <console> --user <user> --password <password> --seed-file <file> --host-name <fqdn>
+//	            --vendor softhsm|yubihsm --pin-file <file> [--name <node fqdn>] [--present] [--replug]
 //	drive probe start|stop|report --dir <dir> [--url <console> --host-name <fqdn> --credential <p12>
 //	            --credential-password-file <file> --ui-url <url> --ui-addr <host:port>] [--event <unix seconds>]
 //	            [--baseline-from <unix seconds>] [--nodes-log <file>]
@@ -127,6 +129,12 @@
 // node's done or the update's start to its own done, and the console over the whole update.
 // kubeconfig writes the kubeconfig of the kit in --kit to --out, mode 0600, for kubectl to gather the state of a
 // failed step; it does not sign in.
+// hsm signs in and replaces the HSM profiles with the profile boot-<vendor> and the PIN in --pin-file: a softhsm
+// network profile, or a yubihsm usb profile on the node --name. With --present it saves nothing and uses the profile
+// that is there. It waits until the profile is available with its token UP and runs its self test, which generates
+// a key pair on the token and signs with it. With --replug it then asks the person at the host to unplug the YubiHSM
+// and plug it in again, waits until the manager recreated the connector's pod by itself and the profile is available
+// again, and runs the self test again. No answer of the HSM API, the audit log or the status may hold the PIN.
 //
 // Every connection is verified. part1 trusts the self-signed certificate of the first-boot service given with
 // --ca-file for --server-name, the node address it is issued for. part2 and restore trust that certificate too while
@@ -237,7 +245,7 @@ func main() {
 	fs.StringVar(&o.image, "image", "", "curl image by digest, which only the appliance's registry serves after the load (bundle-load)")
 	fs.BoolVar(&o.create, "create", false, "create the marker group (ilm-marker)")
 	fs.BoolVar(&o.check, "check", false, "check the marker group and Keycloak after a restore (ilm-marker)")
-	fs.BoolVar(&o.present, "present", false, "wait until the marker group is there (ilm-marker)")
+	fs.BoolVar(&o.present, "present", false, "wait until the marker group is there (ilm-marker); use the saved profile (hsm)")
 	fs.BoolVar(&o.inPlace, "in-place", false, "restore the appliance's local copy of --backup onto itself (restore)")
 	fs.BoolVar(&o.direct, "direct", false, "reach ILM Core through a port-forward with the kit's kubeconfig (ilm-marker)")
 	fs.StringVar(&o.ilmVersion, "ilm-version", "", "ILM version the platform runs once rolled back (rollback)")
@@ -252,9 +260,12 @@ func main() {
 	fs.Func("join-host", "host name of the --node at the same position (cluster add)", appendTo(&o.joinHosts))
 	fs.IntVar(&o.nodeCount, "nodes", 0, "number of nodes the cluster has (cluster wait)")
 	fs.StringVar(&o.to, "to", "", "host name of the node the database primary switches to (cluster primary)")
-	fs.StringVar(&o.name, "name", "", "host name of the node to act on or reach (cluster replace, remove, reboot, proxy)")
+	fs.StringVar(&o.name, "name", "", "host name of the node to act on or reach (cluster replace, remove, reboot, proxy; hsm --vendor yubihsm)")
 	fs.StringVar(&o.encryption, "encryption", "", "tpm, node-key or none, how the node --name protects its volumes (cluster encryption)")
 	fs.Func("via", "address of a node's API server, repeated (cluster proxy)", appendTo(&o.vias))
+	fs.StringVar(&o.vendor, "vendor", "", "softhsm or yubihsm, the vendor of the HSM profile (hsm)")
+	fs.StringVar(&o.pinFile, "pin-file", "", "file holding the PIN of the HSM profile (hsm)")
+	fs.BoolVar(&o.replug, "replug", false, "check the recovery after the YubiHSM is unplugged and plugged in again (hsm)")
 	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
 	fs.Int64Var(&o.baselineFrom, "baseline-from", 0, "unix second the baseline starts at; earlier requests are planned work (probe report)")
 	fs.StringVar(&o.nodesLog, "nodes-log", "", "output of drive update --kind system whose node steps are judged per node (probe report)")
@@ -278,7 +289,7 @@ func main() {
 		cmdBackup: backupNow, "serve-targets": serveTargets, cmdRestore: restoreBackup, "ilm-marker": ilmMarker,
 		cmdCBOM: cbomCommand, cmdBundleLoad: bundleLoad, cmdCredential: credentialCommand, cmdUpdate: platformUpdate,
 		cmdRollback: rollbackUpdate, cmdReboot: rebootNode, cmdCluster: clusterCommand, cmdProbe: probeCommand,
-		cmdKubeconfig: kubeconfigCommand,
+		cmdKubeconfig: kubeconfigCommand, cmdHSM: hsmCommand,
 	}[cmd]
 	if !ok {
 		usage()
@@ -303,6 +314,8 @@ func main() {
 		timeout = certificateTimeout + joinTimeout + clusterWaitTimeout
 	case cmdProbe:
 		timeout = 24 * time.Hour
+	case cmdHSM:
+		timeout = certificateTimeout + 2*registerTimeout + 2*replugTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -321,6 +334,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       drive api METHOD PATH --url <console> [--body <json>] [flags]")
 	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary|replace|remove|proxy|encryption --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive kubeconfig --kit <file> --passphrase-file <file> --out <file>")
+	fmt.Fprintln(os.Stderr, "       drive hsm --vendor softhsm|yubihsm --pin-file <file> --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive probe start|stop|report --dir <dir> [flags]")
 	os.Exit(2)
 }
@@ -341,10 +355,11 @@ type options struct {
 	nodesLog                                                string
 	action, virtual, console, to, name                      string
 	encryption                                              string
+	vendor, pinFile                                         string
 	nodes, codeFiles, joinHosts, vias                       []string
 	nodeCount                                               int
 	event, baselineFrom                                     int64
-	create, check, present, direct, inPlace                 bool
+	create, check, present, direct, inPlace, replug         bool
 }
 
 // appendTo is a flag function that appends each value to list.
@@ -431,6 +446,8 @@ func (o options) validateOperation(cmd string) error {
 		return errors.New("--kit, --passphrase-file and --ilm-version are required")
 	case cmd == cmdCBOM && o.create == o.check:
 		return errors.New("one of --create and --check is required")
+	case cmd == cmdHSM:
+		return o.validateHSM()
 	}
 	return nil
 }
@@ -1064,12 +1081,13 @@ func waitFor(ctx context.Context, f func() error) error {
 	return waitUntil(ctx, waitTimeout, f)
 }
 
-// waitUntil calls f every pollInterval until it succeeds or timeout passes, and returns its last error.
+// waitUntil calls f every pollInterval until it succeeds, fails with errPINDisclosed or timeout passes, and returns
+// its last error.
 func waitUntil(ctx context.Context, timeout time.Duration, f func() error) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		err := f()
-		if err == nil || time.Now().After(deadline) {
+		if err == nil || errors.Is(err, errPINDisclosed) || time.Now().After(deadline) {
 			return err
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
@@ -1117,10 +1135,12 @@ func newClient(base string, roots *x509.CertPool, serverName string) *client {
 type apiError struct {
 	method, path string
 	status       int
-	Code         string `json:"code"`
-	Field        string `json:"field"`
-	ServerTime   string `json:"serverTime"`
-	RetryAfter   int    `json:"retryAfter"`
+	// body is the answer as sent, which Error never prints: a check for a secret it should not hold reads it.
+	body       []byte
+	Code       string `json:"code"`
+	Field      string `json:"field"`
+	ServerTime string `json:"serverTime"`
+	RetryAfter int    `json:"retryAfter"`
 }
 
 func (e *apiError) Error() string {
@@ -1179,7 +1199,7 @@ func (c *client) do(req *http.Request, path string, out any) error {
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		e := &apiError{method: method, path: path, status: res.StatusCode}
+		e := &apiError{method: method, path: path, status: res.StatusCode, body: data}
 		_ = json.Unmarshal(data, e) // the fields stay empty for a body that is not an API error
 		return e
 	}

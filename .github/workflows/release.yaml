@@ -107,6 +107,9 @@ jobs:
       publish: true
       bundles: true
       release-signing: true
+    secrets:
+      CONTAINER_REGISTRY_USERNAME: ${{ secrets.CONTAINER_REGISTRY_USERNAME }}
+      CONTAINER_REGISTRY_PASSWORD: ${{ secrets.CONTAINER_REGISTRY_PASSWORD }}
 
   # On a tag, the bundles are pushed only after the long tests pass; a dry run skips the images and the long tests.
   bundles:
@@ -167,6 +170,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The platform bundle holds the HSM connector images from the private ilm-private repository.
+      - name: Log in to the ILM registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: hub.omnitrustregistry.com
+          username: ${{ secrets.CONTAINER_REGISTRY_USERNAME }}
+          password: ${{ secrets.CONTAINER_REGISTRY_PASSWORD }}
 
       # The system bundle carries the installer and the manager the images job pushed, by the digests it recorded:
       # other builds push the same tags.

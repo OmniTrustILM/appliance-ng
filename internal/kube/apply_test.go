@@ -3,6 +3,7 @@ package kube_test
 import (
 	"context"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -408,14 +409,18 @@ func TestLoadStepsFromEmbeddedAddons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(steps) != 10 {
-		t.Fatalf("got %d steps, want 10", len(steps))
+	var names []string
+	for _, s := range steps {
+		names = append(names, s.Name)
 	}
-	// zot comes last, so that a registry that does not start holds back no other add-on.
-	if last := steps[len(steps)-1]; last.Name != "registry" {
-		t.Errorf("last step = %q, want registry", last.Name)
+	// The device plugin follows the cluster DNS; zot comes last, so that a registry that does not start holds back no
+	// other add-on.
+	want := []string{"cilium", "coredns", "device-plugin", "storage", "cert-manager", "cnpg", "rabbitmq", "keycloak",
+		"traefik", "ilm-operator", "registry"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("steps %v, want %v", names, want)
 	}
-	if got := steps[2].NamespaceLabels["local-path-storage"]["pod-security.kubernetes.io/enforce"]; got != "privileged" {
+	if got := steps[3].NamespaceLabels["local-path-storage"]["pod-security.kubernetes.io/enforce"]; got != "privileged" {
 		t.Errorf("storage namespace label = %q", got)
 	}
 }

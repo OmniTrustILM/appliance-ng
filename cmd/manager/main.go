@@ -47,6 +47,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/console"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/manager"
@@ -201,6 +202,9 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if err := setupNodeControllers(mgr, users, talosAccess, nodesAccess, reconciler, upstreams); err != nil {
 		return err
 	}
+	if err := setupHsmController(mgr, cfg, rel); err != nil {
+		return err
+	}
 	// The leader records the state of every node, read past the cache.
 	if err := mgr.Add(manager.OnLeader((&manager.ClusterObserver{Client: direct, Nodes: nodesAccess}).Run)); err != nil {
 		return fmt.Errorf("add the cluster status: %w", err)
@@ -267,6 +271,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		Address:    ops.addresses,
 		Joins:      ops.joins,
 		Actions:    ops.actions,
+		Hsm:        hsm.Tester{Reader: mgr.GetAPIReader(), Forward: hsmForward(cfg)},
 	})
 	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, peers); err != nil {
 		return err
@@ -766,6 +771,30 @@ func setupNodeControllers(mgr crmanager.Manager, users auth.UserStore, talosAcce
 		return fmt.Errorf("set up the node controller: %w", err)
 	}
 	return nil
+}
+
+// setupHsmController sets up with mgr the controller of the HSM connectors of rel's images, which reads their token
+// status through port-forwards over cfg.
+func setupHsmController(mgr crmanager.Manager, cfg *rest.Config, rel *release.Manifest) error {
+	images, err := rel.PinnedHsmImages(goruntime.GOARCH)
+	if err != nil {
+		return fmt.Errorf("pin the HSM images: %w", err)
+	}
+	r := &hsm.Reconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Images: images, Now: time.Now,
+		Tokens: hsm.HealthTokens{Forward: hsmForward(cfg)},
+	}
+	if err := r.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the HSM controller: %w", err)
+	}
+	return nil
+}
+
+// hsmForward opens port-forwards over cfg to the pods of the HSM connectors.
+func hsmForward(cfg *rest.Config) func(ctx context.Context, namespace, pod string, port int) (string, func(), error) {
+	return func(ctx context.Context, namespace, pod string, port int) (string, func(), error) {
+		return kube.PortForward(ctx, cfg, namespace, pod, port)
+	}
 }
 
 // addBackupSchedule runs the backup schedule of backups with mgr; the reconciler keeps it in step with the targets.

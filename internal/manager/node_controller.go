@@ -36,6 +36,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/addons"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
@@ -105,7 +106,7 @@ type NodeReconciler struct {
 	Cluster   kube.Cluster
 	Steps     []kube.Step
 	Upstreams []string
-	// Pods reads the platform pods, which the cache does not hold, to move those a tag placed.
+	// Pods reads the platform and HSM connector pods, which the cache does not hold, to move those a tag placed.
 	Pods client.Reader
 
 	// applied holds, by Kubernetes node name, the canonical encoding of each document by ID as last applied to that
@@ -392,12 +393,16 @@ func (r *NodeReconciler) setTagLabels(ctx context.Context, a *v1alpha1.Appliance
 	return r.evictMisplaced(ctx, nodes)
 }
 
-// evictMisplaced evicts the platform pods that run on a node among nodes without a tag label their node selector
-// asks for, so that their Deployment starts them again on a node with the tag.
+// evictMisplaced evicts the platform and HSM connector pods that run on a node among nodes without a tag label their
+// node selector asks for, so that their Deployment starts them again on a node with the tag.
 func (r *NodeReconciler) evictMisplaced(ctx context.Context, nodes []corev1.Node) error {
 	pods := &corev1.PodList{}
-	if err := r.Pods.List(ctx, pods, client.InNamespace(platform.Namespace)); err != nil {
-		return fmt.Errorf("list the platform pods: %w", err)
+	for _, namespace := range []string{platform.Namespace, hsm.Namespace} {
+		list := &corev1.PodList{}
+		if err := r.Pods.List(ctx, list, client.InNamespace(namespace)); err != nil {
+			return fmt.Errorf("list the pods of %s: %w", namespace, err)
+		}
+		pods.Items = append(pods.Items, list.Items...)
 	}
 	var errs []error
 	for i := range pods.Items {

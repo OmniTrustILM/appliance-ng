@@ -11,9 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"filippo.io/age"
 	"github.com/Masterminds/semver/v3"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
@@ -402,18 +405,55 @@ func updateBundles(infos []v1alpha1.BundleInfo) []UpdateBundle {
 // audit entry of a started update; a refused one is recorded here.
 func (s *Server) PostUpdatesPlatform(ctx context.Context, req PostUpdatesPlatformRequestObject) (PostUpdatesPlatformResponseObject, error) {
 	if req.Body == nil {
-		return s.startUpdate(ctx, nil, false, answerUpdateUnconfirmed, nil, updateRefusal)
+		return s.startUpdate(ctx, nil, false, answerUpdateUnconfirmed, nil, nil, updateRefusal)
 	}
-	return s.startUpdate(ctx, &req.Body.Version, req.Body.Confirm, answerUpdateUnconfirmed, s.platformStarter, updateRefusal)
+	return s.startUpdate(ctx, &req.Body.Version, req.Body.Confirm, answerUpdateUnconfirmed, nil, s.platformStarter, updateRefusal)
 }
 
 // PostUpdatesSystem starts the update to a system bundle in the background, once confirmed, with the audit of a
 // platform update.
 func (s *Server) PostUpdatesSystem(ctx context.Context, req PostUpdatesSystemRequestObject) (PostUpdatesSystemResponseObject, error) {
 	if req.Body == nil {
-		return s.startUpdate(ctx, nil, false, answerSystemUnconfirmed, nil, systemRefusal)
+		return s.startUpdate(ctx, nil, false, answerSystemUnconfirmed, nil, nil, systemRefusal)
 	}
-	return s.startUpdate(ctx, &req.Body.Version, req.Body.Confirm, answerSystemUnconfirmed, s.systemStarter, systemRefusal)
+	var admit func(context.Context) (*restoreAnswer, error)
+	if req.Body.ConfirmHsm == nil || !*req.Body.ConfirmHsm {
+		admit = s.unconfirmedHsm
+		// No HSM profile save lands between the check and the start of the update, which then refuses new USB
+		// placements.
+		s.hsmMu.Lock()
+		defer s.hsmMu.Unlock()
+	}
+	return s.startUpdate(ctx, &req.Body.Version, req.Body.Confirm, answerSystemUnconfirmed, admit, s.systemStarter, systemRefusal)
+}
+
+// unconfirmedHsm is the refusal of a system update that drains and reboots the node of a usb HSM profile without the
+// request confirming it, naming each such profile and its node; nil when no usb profile names a node of the cluster.
+// A system update reboots every node of the cluster, one at a time on a cluster of several. The profiles are read past
+// the cache, so that one saved just before counts.
+func (s *Server) unconfirmedHsm(ctx context.Context) (*restoreAnswer, error) {
+	a := &v1alpha1.Appliance{}
+	err := s.deps.Reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a)
+	if apierrors.IsNotFound(err) {
+		// Without an Appliance there is no profile; the update's own refusal answers.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Appliance: %w", err)
+	}
+	var named []string
+	for _, p := range a.Spec.Hsm {
+		if p.Kind == v1alpha1.HsmKindUSB && a.Spec.NodeNamed(p.Node) != nil {
+			named = append(named, p.Name+" on "+p.Node)
+		}
+	}
+	if len(named) == 0 {
+		return nil, nil
+	}
+	answer := refusedField(codeInvalid, "confirmHsm", fmt.Sprintf(
+		"Confirm the update for the USB HSMs: each node is drained and rebooted, and these HSMs are unavailable while their node is: %s.",
+		strings.Join(named, ", ")))
+	return &answer, nil
 }
 
 func (s *Server) platformStarter(ctx context.Context, version string) error {
@@ -424,9 +464,10 @@ func (s *Server) systemStarter(ctx context.Context, version string) error {
 	return s.deps.Platform.StartSystem(ctx, version, requestFrom(ctx).user)
 }
 
-// startUpdate refuses an update that is not confirmed or names no version X.Y.Z with unconfirmed, and starts the
-// others with start, answering its refusals with refusal; a nil version is a request without a body.
-func (s *Server) startUpdate(ctx context.Context, version *string, confirm bool, unconfirmed restoreAnswer, start func(context.Context, string) error, refusal func(error) (restoreAnswer, bool)) (restoreAnswer, error) {
+// startUpdate refuses an update that is not confirmed or names no version X.Y.Z with unconfirmed, and one that admit,
+// when set, answers; it starts the others with start, answering its refusals with refusal. A nil version is a request
+// without a body.
+func (s *Server) startUpdate(ctx context.Context, version *string, confirm bool, unconfirmed restoreAnswer, admit func(context.Context) (*restoreAnswer, error), start func(context.Context, string) error, refusal func(error) (restoreAnswer, bool)) (restoreAnswer, error) {
 	if !s.updatesAvailable() || s.deps.Platform == nil {
 		return answerUpdatesUnavailable, nil
 	}
@@ -439,6 +480,15 @@ func (s *Server) startUpdate(ctx context.Context, version *string, confirm bool,
 		return answered(ctx, details, unconfirmed), nil
 	case !validVersion(*version):
 		return answered(ctx, details, answerBadVersion), nil
+	}
+	if admit != nil {
+		answer, err := admit(ctx)
+		if err != nil {
+			return restoreAnswer{}, err
+		}
+		if answer != nil {
+			return answered(ctx, details, *answer), nil
+		}
 	}
 	err := start(ctx, *version)
 	if err == nil {

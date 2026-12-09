@@ -315,6 +315,59 @@ spec:
                     maxItems: 8
                     type: array
                 type: object
+              hsm:
+                description: Hsm lists the hardware security modules the PKCS#11 provider
+                  reaches.
+                items:
+                  description: |-
+                    HsmProfile is one hardware security module. A USB profile names the node the device is plugged into; a network
+                    profile may name a tag to place its connector on. The PIN is never part of the spec: SecretRef names the Secret
+                    that holds it.
+                  properties:
+                    kind:
+                      enum:
+                      - usb
+                      - network
+                      type: string
+                    name:
+                      description: Name names the profile; its connector is hsm-<name>.
+                      maxLength: 40
+                      pattern: ^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$
+                      type: string
+                      x-kubernetes-validations:
+                      - message: liveness and readiness are reserved by the provider
+                        rule: '!(self in [''liveness'', ''readiness''])'
+                    node:
+                      description: Node is the host name of the node a USB device
+                        is plugged into.
+                      maxLength: 253
+                      type: string
+                    nodeTag:
+                      description: NodeTag is a tag of a node the connector of a network
+                        profile runs on.
+                      maxLength: 31
+                      type: string
+                    secretRef:
+                      description: SecretRef is the name of the Secret that holds
+                        the PIN.
+                      maxLength: 63
+                      pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$
+                      type: string
+                    vendor:
+                      enum:
+                      - yubihsm
+                      - softhsm
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  - vendor
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               mail:
                 description: MailSpec is the outbound SMTP configuration.
                 properties:
@@ -1354,6 +1407,44 @@ spec:
                 - freeBytes
                 - sizeBytes
                 type: object
+              hsm:
+                description: Hsm is the state of every HSM profile.
+                items:
+                  description: HsmProfileStatus is the observed state of one HSM profile
+                    and its connector.
+                  properties:
+                    available:
+                      description: Available is set while the profile's node is in
+                        the cluster, its device is present and its connector is ready.
+                      type: boolean
+                    devicePresent:
+                      description: DevicePresent tells whether the profile's node
+                        advertises a USB device; unset for a network profile.
+                      type: boolean
+                    lastRecovery:
+                      description: LastRecovery is when the manager last recreated
+                        the connector's pod.
+                      format: date-time
+                      type: string
+                    name:
+                      description: Name is the name of the HSM profile.
+                      type: string
+                    reason:
+                      description: Reason tells why the profile is not available;
+                        empty while it is.
+                      type: string
+                    token:
+                      description: Token is the provider's status of the profile's
+                        token, such as UP or DOWN; empty while it is unknown.
+                      type: string
+                  required:
+                  - available
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               lastRestoreTest:
                 description: LastRestoreTest is when a restore test last succeeded.
                 format: date-time

@@ -127,6 +127,35 @@ func TestNodeEntryFirstLabelsUnique(t *testing.T) {
 	}
 }
 
+func TestHsmProfileSchema(t *testing.T) {
+	usb := v1alpha1.HsmProfile{Name: "yubi-1", Kind: "usb", Vendor: "yubihsm", Node: "node1.example.com"}
+	for _, tc := range []struct {
+		name    string
+		profile v1alpha1.HsmProfile
+		ok      bool
+	}{
+		{"usb profile", usb, true},
+		{"name not a DNS label", v1alpha1.HsmProfile{Name: "Yubi_1", Kind: "usb", Vendor: "yubihsm"}, false},
+		{"unknown kind", v1alpha1.HsmProfile{Name: "a", Kind: "serial", Vendor: "yubihsm"}, false},
+		{"unknown vendor", v1alpha1.HsmProfile{Name: "a", Kind: "usb", Vendor: "other"}, false},
+		{"secretRef that is no name", v1alpha1.HsmProfile{Name: "a", Kind: "network", Vendor: "softhsm", SecretRef: "12 34"}, false},
+		{"name the provider reserves", v1alpha1.HsmProfile{Name: "readiness", Kind: "network", Vendor: "softhsm"}, false},
+	} {
+		a := newAppliance(v1alpha1.ApplianceName)
+		a.Spec.Hsm = []v1alpha1.HsmProfile{tc.profile}
+		err := create(t, a)
+		if tc.ok && err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if !tc.ok {
+			wantInvalid(t, err)
+		}
+	}
+	a := newAppliance(v1alpha1.ApplianceName)
+	a.Spec.Hsm = []v1alpha1.HsmProfile{usb, usb}
+	wantInvalid(t, create(t, a))
+}
+
 func TestClusterAddressOneOf(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

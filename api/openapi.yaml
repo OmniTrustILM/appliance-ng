@@ -47,6 +47,8 @@ tags:
     description: The container registries the platform and the node pull images from with credentials.
   - name: mail
     description: The mail server the platform sends notifications through.
+  - name: hsm
+    description: The hardware security modules the PKCS#11 cryptography provider reaches, and their PINs.
   - name: access
     description: Kubeconfigs and talosconfigs for administrators of the cluster and the node.
   - name: recovery
@@ -1100,7 +1102,9 @@ paths:
         `appliance.otilm.com/tag-<tag>` for each tag and moves the connectors whose node tag the node no longer has to
         a node that has it. Refused with 400 for more than 8 tags or a tag that is not 1 to 31 lowercase letters,
         digits and dashes, starting and ending with a letter or digit; with 404 `unknown_node` for a node the cluster
-        does not have; with 409 `not_set_up` before the appliance is set up.
+        does not have; with 409 `not_set_up` before the appliance is set up. A change that removes the node tag of a
+        softhsm HSM profile is refused with 400 and the field `confirmHsmKeyLoss`, naming the profiles, until the
+        request confirms it: the profile's test token moves off the node if it runs there, and its keys are lost.
       security:
         - session: []
       parameters:
@@ -1612,6 +1616,114 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MailTestFailure'
+  /hsm:
+    get:
+      tags: [hsm]
+      operationId: getHsm
+      summary: The HSM profiles
+      description: |
+        The HSM profiles with the state the manager observes. The PIN is never returned: `pinSet` tells whether the
+        profile's PIN Secret holds one. `version` identifies the profiles; a change sends it back.
+      security:
+        - session: []
+      parameters:
+        - name: X-Background-Refresh
+          in: header
+          required: false
+          description: 1 marks a read the console makes on its own, which does not keep the session from going idle.
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: The HSM profiles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HsmList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    put:
+      tags: [hsm]
+      operationId: putHsm
+      summary: Replace the HSM profiles
+      description: |
+        Replaces the HSM profiles. The PIN of a profile goes to the Secret `hsm-<name>-pin` in the namespace
+        `ilm-hsm`; a new profile needs `pin`, and an edit without it keeps the stored one. The PIN Secrets of removed
+        profiles are deleted. A usb profile takes the vendor `yubihsm` and names the node its device is plugged into;
+        a network profile takes the vendor `softhsm` and names a tag some node carries, or none. A profile that breaks
+        a rule is answered with 400 and the field, such as `items[0].node`. The PIN of a stored softhsm profile
+        cannot change, since its running token keeps the PIN it was created with: the profile is removed and added
+        again, which creates a new token without the keys of the old one. `items` replaces all profiles, so it must
+        be present; an empty list removes them all. A `version` that no longer matches the stored profiles is
+        answered with 409 and the code `hsm_changed`. While a system update runs, a save that places a usb profile on
+        a node it was not on is answered with 409 and the code `update_running`.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HsmUpdate'
+      responses:
+        '202':
+          description: The profiles are saved; their connectors follow shortly.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /hsm/{name}/test:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [hsm]
+      operationId: postHsmTest
+      summary: Test an HSM profile
+      description: |
+        Reads the status of the profile's token from its connector. With `selfTest` set, it then generates a
+        throwaway ECDSA key pair on the token with the stored PIN, signs a test message with it and destroys the key
+        pair; the provider is called directly, without ILM Core. A failure is reported with a fixed reason, never the
+        provider's error text.
+      security:
+        - session: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HsmTestRequest'
+      responses:
+        '200':
+          description: The result of the test.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HsmTestResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          description: The manager runs without access to the HSM connectors.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /access:
     get:
       tags: [access]
@@ -2549,6 +2661,8 @@ paths:
         manager restarts and the node reboots once, so the API and the console are gone for about 10 minutes. On a
         cluster the nodes are updated one at a time, workers first, the leader's node last.
         `update` in GET /updates shows its progress. Needs `confirm` set to true; otherwise it is answered with 400.
+        While a usb HSM profile names a node of the cluster it also needs `confirmHsm` set to true; otherwise it is
+        answered with 400, field `confirmHsm`, and a message that names each such profile and its node.
         Refused with 409: `update_running`, `backup_running`, `restore_running`, `bundle_loading`, `busy` while another
         operation is being admitted, `address_changing`, `joining` or `node_action` while that job runs on the cluster,
         `upgrade_in_progress` while the ILM operator upgrades the platform,
@@ -2870,6 +2984,11 @@ components:
         confirm:
           type: boolean
           description: Must be true; the manager restarts and the node reboots, which takes the appliance down for about 10 minutes.
+        confirmHsm:
+          type: boolean
+          description: >-
+            Must be true when a usb HSM profile names a node of the cluster: every node is drained and rebooted, and
+            the profile's HSM is unavailable while its node is.
     UpdateProgress:
       type: object
       description: The latest update, while it runs and once it ended.
@@ -3835,7 +3954,7 @@ components:
             restore-resume, restore-abandon, restore, update-check, update-upload, update-fetch, bundle-loaded,
             platform-update-start, platform-update, platform-rollback-start, system-update-start,
             system-update, cluster-address, cluster-node-fingerprint, cluster-node-probe, cluster-node-add,
-            node-join, cluster-node-action, cluster-node-tags, cluster-shutdown, node-action]
+            node-join, cluster-node-action, cluster-node-tags, cluster-shutdown, node-action, hsm-set, hsm-test]
         result:
           type: string
           enum: [success, failure, denied]
@@ -3852,7 +3971,8 @@ components:
           description: >-
             What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the
             `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and
-            `solver`; never a token, certificate, key or passphrase.
+            `solver`, and the HSM `profiles` a change added, changed or removed; never a token, certificate, key,
+            passphrase or PIN.
           additionalProperties:
             type: string
     CertificateInfo:
@@ -4292,6 +4412,11 @@ components:
           maxItems: 8
           items:
             type: string
+        confirmHsmKeyLoss:
+          type: boolean
+          description: >-
+            Confirms that the SoftHSM test tokens placed by a tag the node loses may move to another node, which
+            deletes every key on them.
     TagWarning:
       type: string
       enum: [tagMatchesNoNode, tagMatchesOneNode]
@@ -4958,6 +5083,125 @@ components:
           type: string
           format: date-time
           description: When a restore test last succeeded; absent when none did.
+    HsmProfile:
+      type: object
+      required: [name, kind, vendor, pinSet]
+      properties:
+        name:
+          type: string
+          description: Lowercase letters, digits and dashes, at most 40; the connector is `hsm-<name>`.
+        kind:
+          $ref: '#/components/schemas/HsmKind'
+        vendor:
+          $ref: '#/components/schemas/HsmVendor'
+        node:
+          type: string
+          description: The host name of the node a usb device is plugged into.
+        nodeTag:
+          type: string
+          description: The tag of the nodes the connector of a network profile runs on.
+        pinSet:
+          type: boolean
+          description: The profile's PIN Secret holds a PIN.
+        status:
+          $ref: '#/components/schemas/HsmProfileStatus'
+    HsmKind:
+      type: string
+      enum: [usb, network]
+    HsmVendor:
+      type: string
+      enum: [yubihsm, softhsm]
+    HsmProfileStatus:
+      type: object
+      description: The state the manager observes; absent until it first checks the profile.
+      required: [available]
+      properties:
+        available:
+          type: boolean
+          description: The profile's node is in the cluster, its device is present and its connector is ready.
+        devicePresent:
+          type: boolean
+          description: The node advertises the usb device; absent for a network profile.
+        token:
+          type: string
+          description: The provider's status of the token, such as UP or DOWN; absent while unknown.
+        lastRecovery:
+          type: string
+          format: date-time
+          description: When the manager last recreated the connector's pod.
+        reason:
+          type: string
+          description: >-
+            Why the profile is not available: NotRendered, NodeNotInSpec, NodeNotInCluster, DeviceAbsent,
+            ConnectorNotReady or TokenNotPresent.
+    HsmList:
+      type: object
+      required: [items, version]
+      properties:
+        version:
+          type: string
+          description: Identifies the stored profiles; it changes whenever they do.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/HsmProfile'
+    HsmProfileUpdate:
+      type: object
+      required: [name, kind, vendor]
+      properties:
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/HsmKind'
+        vendor:
+          $ref: '#/components/schemas/HsmVendor'
+        node:
+          type: string
+        nodeTag:
+          type: string
+        pin:
+          type: string
+          writeOnly: true
+          description: The PIN; needed for a new profile, kept when absent on an edit. Never returned.
+    HsmUpdate:
+      type: object
+      required: [items, version]
+      properties:
+        version:
+          type: string
+          description: The `version` of the profiles this change was made from.
+        items:
+          type: array
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/HsmProfileUpdate'
+    HsmTestRequest:
+      type: object
+      properties:
+        selfTest:
+          type: boolean
+          description: Also generate a throwaway key pair, sign with it and destroy it.
+    HsmTestResult:
+      type: object
+      required: [ok, token]
+      properties:
+        ok:
+          type: boolean
+          description: The token is UP and, when asked, the self test passed.
+        token:
+          type: string
+          description: The provider's status of the token, such as UP or DOWN; empty when it could not be read.
+        reason:
+          type: string
+          enum: [not_running, rolling_out, unreachable, token_down, no_pin, no_token, generate, sign, destroy]
+          description: >-
+            Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet
+            the one of the profile's current placement and revision, `unreachable` when its token status
+            could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN,
+            `no_token` when the profile's broker does not publish exactly one token, and `generate`, `sign` or
+            `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still
+            destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the
+            key pair, a key pair labelled `appliance-self-test-` can be left on the token.
     BackupTargetTest:
       type: object
       required: [ok]

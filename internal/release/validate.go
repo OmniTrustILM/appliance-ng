@@ -74,6 +74,11 @@ func validateContent(m *Manifest, addons fs.FS) ([]error, map[string][]string) {
 	}
 
 	errs := validateConnectors(m.Connectors, listed)
+	for _, ref := range m.Hsm.refs() {
+		if _, ok := listed[normalize(ref)]; !ok {
+			errs = append(errs, fmt.Errorf("hsm: image %s is not listed in the manifest", ref))
+		}
+	}
 	manager := ""
 	if m.ManagerImage != "" {
 		manager = normalize(m.ManagerImage)

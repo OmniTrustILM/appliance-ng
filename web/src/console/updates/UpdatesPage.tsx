@@ -4,6 +4,7 @@ import type { components } from '../../api/schema';
 import { Alert } from '../../components/Alert';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { PageHeading } from '../../components/PageHeading';
 import { PageWidth } from '../../components/PageWidth';
 import { Loading } from '../../components/Spinner';
@@ -69,6 +70,7 @@ export function UpdatesPage() {
   // Reads left to find a load that was accepted but does not show as running yet.
   const [awaited, setAwaited] = useState(0);
   const [installing, setInstalling] = useState<Bundle>();
+  const [hsmRefusal, setHsmRefusal] = useState<{ bundle: Bundle; message: string }>();
   const running = data?.load?.state === 'running' || updating(data?.update);
   // The manager is replaced and the node reboots during a system update: the appliance not answering is expected then.
   const restarting = !!error && updating(data?.update) && data?.update?.kind === 'system';
@@ -115,14 +117,16 @@ export function UpdatesPage() {
     started();
   }
 
-  async function install(bundle: Bundle) {
+  async function install(bundle: Bundle, confirmHsm = false) {
     setInstalling(undefined);
+    setHsmRefusal(undefined);
     setFailure(undefined);
-    const body = { version: bundle.version, confirm: true };
+    const body = { version: bundle.version, confirm: true, ...(confirmHsm && { confirmHsm }) };
     const result = await attempt(() => (bundle.kind === 'system'
       ? api.POST('/updates/system', { body, signal: timeoutSignal() })
       : api.POST('/updates/platform', { body, signal: timeoutSignal() })));
     if (!result) return setFailure(unreachable);
+    if (result.error?.field === 'confirmHsm') return setHsmRefusal({ bundle, message: result.error.message });
     if (!result.response.ok) return setFailure(updateRefusalText(result.error?.code, bundle.kind));
     started();
   }
@@ -182,6 +186,12 @@ export function UpdatesPage() {
           </Section>
           <div className="mt-6"><UploadCard disabled={busy} onUploaded={started} /></div>
           {installing?.kind === 'system' && <SystemConfirm bundle={installing} votingNodes={data.votingNodes} onConfirm={() => void install(installing)} onCancel={() => setInstalling(undefined)} />}
+          {hsmRefusal && (
+            <ConfirmDialog title="Update with USB HSMs?" confirmLabel="Install and restart"
+              onConfirm={() => void install(hsmRefusal.bundle, true)} onCancel={() => setHsmRefusal(undefined)}>
+              {hsmRefusal.message}
+            </ConfirmDialog>
+          )}
           {installing?.kind === 'platform' && <InstallConfirm bundle={installing} operator={data.operator} externalDatabase={data.externalDatabase} onConfirm={() => void install(installing)} onCancel={() => setInstalling(undefined)} />}
         </>
       )}

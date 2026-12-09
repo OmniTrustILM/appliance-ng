@@ -122,6 +122,7 @@
         "ghcr.io/project-zot/zot-minimal",
         "ghcr.io/rabbitmq/cluster-operator",
         "ghcr.io/rabbitmq/messaging-topology-operator",
+        "ghcr.io/squat/generic-device-plugin",
         "hub.omnitrustregistry.com/ilm/operator",
         "quay.io/cilium/cilium",
         "quay.io/cilium/cilium-envoy",

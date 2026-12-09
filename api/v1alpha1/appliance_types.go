@@ -103,6 +103,12 @@ type ApplianceSpec struct {
 	Platform *PlatformSpec `json:"platform,omitempty"`
 	// +optional
 	Backup *BackupSpec `json:"backup,omitempty"`
+	// Hsm lists the hardware security modules the PKCS#11 provider reaches.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	Hsm []HsmProfile `json:"hsm,omitempty"`
 }
 
 // FirstNode returns the first node of the cluster, the appliance that was set up first, or nil when there is none.
@@ -226,6 +232,48 @@ type ClusterNode struct {
 // Voting reports whether the node is a voting node; a node without a role is the first node, set up before roles.
 func (n ClusterNode) Voting() bool {
 	return n.Role != NodeRoleWorker
+}
+
+// HSM kinds of HsmProfile.Kind.
+const (
+	// HsmKindUSB is a device plugged into a node.
+	HsmKindUSB = "usb"
+	// HsmKindNetwork is a module reached over the network, placed by tag or on any node.
+	HsmKindNetwork = "network"
+)
+
+// HSM vendors of HsmProfile.Vendor.
+const (
+	HsmVendorYubiHSM = "yubihsm"
+	HsmVendorSoftHSM = "softhsm"
+)
+
+// HsmProfile is one hardware security module. A USB profile names the node the device is plugged into; a network
+// profile may name a tag to place its connector on. The PIN is never part of the spec: SecretRef names the Secret
+// that holds it.
+type HsmProfile struct {
+	// Name names the profile; its connector is hsm-<name>.
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="!(self in ['liveness', 'readiness'])",message="liveness and readiness are reserved by the provider"
+	Name string `json:"name"`
+	// +kubebuilder:validation:Enum=usb;network
+	Kind string `json:"kind"`
+	// +kubebuilder:validation:Enum=yubihsm;softhsm
+	Vendor string `json:"vendor"`
+	// Node is the host name of the node a USB device is plugged into.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Node string `json:"node,omitempty"`
+	// NodeTag is a tag of a node the connector of a network profile runs on.
+	// +optional
+	// +kubebuilder:validation:MaxLength=31
+	NodeTag string `json:"nodeTag,omitempty"`
+	// SecretRef is the name of the Secret that holds the PIN.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$`
+	SecretRef string `json:"secretRef,omitempty"`
 }
 
 // DNSSpec lists the DNS servers.
@@ -692,6 +740,31 @@ type ApplianceStatus struct {
 	// Cluster is the observed state of the nodes; unset until the manager first reads it.
 	// +optional
 	Cluster *ClusterStatus `json:"cluster,omitempty"`
+	// Hsm is the state of every HSM profile.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Hsm []HsmProfileStatus `json:"hsm,omitempty"`
+}
+
+// HsmProfileStatus is the observed state of one HSM profile and its connector.
+type HsmProfileStatus struct {
+	// Name is the name of the HSM profile.
+	Name string `json:"name"`
+	// Available is set while the profile's node is in the cluster, its device is present and its connector is ready.
+	Available bool `json:"available"`
+	// DevicePresent tells whether the profile's node advertises a USB device; unset for a network profile.
+	// +optional
+	DevicePresent *bool `json:"devicePresent,omitempty"`
+	// Token is the provider's status of the profile's token, such as UP or DOWN; empty while it is unknown.
+	// +optional
+	Token string `json:"token,omitempty"`
+	// LastRecovery is when the manager last recreated the connector's pod.
+	// +optional
+	LastRecovery *metav1.Time `json:"lastRecovery,omitempty"`
+	// Reason tells why the profile is not available; empty while it is.
+	// +optional
+	Reason string `json:"reason,omitempty"`
 }
 
 // ClusterStatus is the observed state of the cluster's nodes and of the nodes that hold its shared roles, each by host

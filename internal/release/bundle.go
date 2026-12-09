@@ -119,6 +119,9 @@ func requiredBundles(m *Manifest, usage map[string][]string) (map[string]require
 	for _, c := range m.Connectors {
 		required[tagRef(c.Image)] = requirement{BundlePlatform, "a connector image"}
 	}
+	for _, ref := range m.Hsm.refs() {
+		required[tagRef(ref)] = requirement{BundleSystem, "an HSM connector image of the manager"}
+	}
 	bomRefs, err := BOMImageRefs(m.Platform.ILMVersion)
 	if err != nil {
 		errs = append(errs, err)

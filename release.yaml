@@ -25,9 +25,10 @@ addons:
   - { name: traefik, file: traefik.yaml, version: "42.3.2", source: "helm:https://traefik.github.io/charts/traefik@42.3.2", sha256: "784c74b6a0cf8bfd505b75077d9b25ed66dca0e65a7710ff34d2e3dd4f26f7c3" }
   - { name: ilm-operator, file: ilm-operator.yaml, version: "v1.1.1-0.20261130221255-4935fc852147", source: "https://github.com/OmniTrustILM/operator/tree/4935fc8521473d740fe35a25bbba83be2296cbb0", sha256: "9ed4d8e09bb37bcd7ba0841e93c59fc56a32c7dc451b7dd620751c760fc32459" }
   - { name: coredns, file: coredns.yaml, version: "local", source: "local", sha256: "1d131fd314a66965d4ad21c369d76de301716152830888990e3d5bbddb4afbca" }
+  - { name: generic-device-plugin, file: generic-device-plugin.yaml, version: "local", source: "local", sha256: "af04b4c28819ec992311f9f9596c0b0806a7a85470a2f70b8b702677cb9f6545" }
   - { name: zot, file: zot.yaml, version: "local", source: "local", sha256: "cfb5cffcad0e0a04f9e2f21977aac31e0afb4abe543f6fc428247384575e947d" }
   - { name: ilm-edge, file: ilm-edge.yaml, version: "local", source: "local", sha256: "285f95e4430587e27891a5fe49d7d480f220cde49151e563466dfbde37efd4e6" }
-  - { name: appliance-manager, file: manager.yaml, version: "local", source: "local", sha256: "31af5fad9f826bf56130fffb131be78b00a7c4e05afca46e0a1f41a2c3544060" }
+  - { name: appliance-manager, file: manager.yaml, version: "local", source: "local", sha256: "11a5edd016c8124a93ab863c4490f86bef3bab700d01e6dcb4aba36f35f294cf" }
   - { name: platform, file: platform.yaml, version: "2.21.0", source: "local", sha256: "b016ce1091a9417cf97f4a9ab777019081a2928a8ae719cad20e7c94d597eef8" }
 # Helm charts the manager renders itself; the file is relative to addons/.
 charts:
@@ -89,7 +90,24 @@ images:
   - { ref: "docker.io/versity/versitygw:v1.11.0", digest: "sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5", bundle: system }
   - { ref: "docker.io/traefik:v3.7.17", digest: "sha256:f4bb143d1135a579b630ed491e17ec50f6f7c9c6a30585ff3d385471d2a86f5a", bundle: system }
   - { ref: "rancher/local-path-provisioner:v0.0.33", digest: "sha256:1c269eb2c304572eb315348fcdd488ad588541f7784352c54267d22b50f6efd1", bundle: system }
+  - { ref: "ghcr.io/squat/generic-device-plugin:f7c3291@sha256:8dc84958301f054bf72d9753a7a2c9af3d6642a9844b34d1171b3f2cdb4a15f6", digest: "sha256:8dc84958301f054bf72d9753a7a2c9af3d6642a9844b34d1171b3f2cdb4a15f6", bundle: system,
+      archDigests: { amd64: "sha256:5f6c12bcd803ac7c60a0a63b8948bd78c6f42da20ad302573518c8b71d4a02f3", arm64: "sha256:6d5be01b59e16d30ab4c3f06c08febf1a524dda353fc7ab2ed25c71a8522d594" } }
+  # The HSM connector images the manager renders, in the system bundle with the manager and cached although under
+  # ilm-private. Licences: the provider Apache-2.0; the sidecars carry Yubico's YubiHSM 2 software (Apache-2.0) and
+  # SoftHSM (BSD-2-Clause) beside a PKCS#11 broker that has no licence file.
+  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-cryptography-provider:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:313c2b810d645b0db86bc7c0c9eb9c73403bf5e46b730e5aff3d740e1e86136c", digest: "sha256:313c2b810d645b0db86bc7c0c9eb9c73403bf5e46b730e5aff3d740e1e86136c", bundle: system,
+      archDigests: { amd64: "sha256:6f7c2a0fc8bf028e6ecdea3a0db914cbe1a02084342af14cd5e83f02373ece17", arm64: "sha256:642ff35dfd2b25c746c999e2f23bca1c52edac9ab316b8f11ab8f4d0dc0dfa13" } }
+  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-yubihsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:997e48cd69e48da55f6a4dd6ee164549154e21cead894af6c2d40bd006c4c742", digest: "sha256:997e48cd69e48da55f6a4dd6ee164549154e21cead894af6c2d40bd006c4c742", bundle: system,
+      archDigests: { amd64: "sha256:922ca1ce3c26dae2103b0d07b7e9a9c502c0ae45ee0bbf62b3b445f8c2231551", arm64: "sha256:582ecca085f8f95dd83d87383b05bdf5ec52c15f3767c96192a5c29244b072b4" } }
+  - { ref: "hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-softhsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:d161d5a1f9a8ba5ecf926e6574b06a3c3a2f6c4370caf7aa502ac04fabcdc92c", digest: "sha256:d161d5a1f9a8ba5ecf926e6574b06a3c3a2f6c4370caf7aa502ac04fabcdc92c", bundle: system,
+      archDigests: { amd64: "sha256:0207572df415471df34cff0dd1c4ba733d904bec9f908e928e2638cf56d01bd6", arm64: "sha256:6a38e742131df120b4eeb0ce1659a63ba0ee419b783a37988db44d4b4b74c77e" } }
   - { ref: "docker.io/library/busybox:latest", digest: "sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4", bundle: system }
+# Images of the HSM connectors the manager renders: the PKCS#11 provider and, by HSM vendor, its broker sidecar.
+hsm:
+  provider: hub.omnitrustregistry.com/ilm-private/pkcs11-cryptography-provider:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:313c2b810d645b0db86bc7c0c9eb9c73403bf5e46b730e5aff3d740e1e86136c
+  sidecars:
+    yubihsm: hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-yubihsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:997e48cd69e48da55f6a4dd6ee164549154e21cead894af6c2d40bd006c4c742
+    softhsm: hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-softhsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:d161d5a1f9a8ba5ecf926e6574b06a3c3a2f6c4370caf7aa502ac04fabcdc92c
 # Connectors the console offers as ILM components, with the images of the ILM umbrella chart of
 # platform.ilmVersion. Each image is also listed above; private ones need registry credentials and
 # are left out of the image cache. database: jdbc or env selects how the connector reads the

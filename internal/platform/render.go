@@ -568,7 +568,7 @@ func defaultPlatform(version, hostName string) *otilm.Platform {
 
 func renderConnector(c release.Connector, db database, proxy *v1alpha1.ProxySpec, mail *v1alpha1.MailSpec, secrets SecretNames) (otilm.Connector, error) {
 	image := otilm.ImageSpec{}
-	image.Repository, image.Tag = splitTag(c.Image)
+	image.Repository, image.Tag = SplitTag(c.Image)
 	if c.Private {
 		if secrets.PullSecret == "" {
 			return otilm.Connector{}, fmt.Errorf("component %s is private and needs registry credentials", c.Name)
@@ -620,7 +620,7 @@ func renderConnector(c release.Connector, db database, proxy *v1alpha1.ProxySpec
 		Spec: otilm.ConnectorSpec{
 			Image:      image,
 			Service:    otilm.ServiceSpec{Port: c.Port},
-			Probes:     probes(c.HealthPath),
+			Probes:     Probes(c.HealthPath),
 			Env:        env,
 			SecretRefs: refs,
 			// The operator mounts the root file system read-only; Java connectors need a writable /tmp to start.
@@ -686,8 +686,8 @@ func mailEnv(m *v1alpha1.MailSpec, auth bool) []otilm.EnvVar {
 // sslEnableEnv sets the JavaMail property mail.smtp.ssl.enable through Spring Boot's spring.mail.properties.
 const sslEnableEnv = "SPRING_MAIL_PROPERTIES_MAIL_SMTP_SSL_ENABLE"
 
-// probes uses the operator's default timings with the connector's health paths.
-func probes(liveness string) *otilm.ProbeSpec {
+// Probes uses the operator's default timings with the connector's health paths.
+func Probes(liveness string) *otilm.ProbeSpec {
 	readiness := liveness
 	if base, ok := strings.CutSuffix(liveness, "/liveness"); ok {
 		readiness = base + "/readiness"
@@ -729,8 +729,8 @@ func appendSet(env []otilm.EnvVar, name, value string) []otilm.EnvVar {
 	return append(env, otilm.EnvVar{Name: name, Value: value})
 }
 
-// splitTag splits an image reference into its repository and tag.
-func splitTag(ref string) (repository, tag string) {
+// SplitTag splits an image reference into its repository and tag.
+func SplitTag(ref string) (repository, tag string) {
 	i := strings.LastIndex(ref, ":")
 	if i < 0 || i < strings.LastIndex(ref, "/") {
 		return ref, ""
