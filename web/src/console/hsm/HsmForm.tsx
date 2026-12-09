@@ -24,6 +24,11 @@ function refusedField(field?: string) {
   return match && fields.has(match[2]) ? { index: Number(match[1]), name: match[2] as FieldName } : undefined;
 }
 
+/** A SoftHSM token lives in its pod: moving or changing the profile recreates the pod and loses the token's keys. */
+function losesTokenKeys(editing: HsmProfile | undefined, kind: Kind, nodeTag: string) {
+  return editing?.vendor === 'softhsm' && (kind !== editing.kind || nodeTag !== (editing.nodeTag ?? ''));
+}
+
 const yubiHelp = 'The PIN of a YubiHSM is the four-hex-digit authentication key ID followed by its password, such as 0001password.';
 
 type HsmFormProps = Readonly<{
@@ -59,8 +64,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const needsPin = !keepsPin;
   // A SoftHSM test token keeps the PIN it was created with.
   const fixedPin = keepsPin && !usb;
-  // A SoftHSM token lives in its pod: moving or changing the profile recreates the pod and loses the token's keys.
-  const losesKeys = editing?.vendor === 'softhsm' && (kind !== editing.kind || nodeTag !== (editing.nodeTag ?? ''));
+  const losesKeys = losesTokenKeys(editing, kind, nodeTag);
   const pinHint = (usb || keepsPin) && (
     <>
       {usb && <span className="block">{yubiHelp}</span>}
