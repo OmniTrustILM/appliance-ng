@@ -209,3 +209,27 @@ func TestNodeTagsConfirmSoftHSMKeyLoss(t *testing.T) {
 		t.Errorf("tags %v after the confirmation, want none", got)
 	}
 }
+
+// TestNodeTagsConfirmNShieldKeyData refuses to remove the node tag of an nShield profile from the node its key data is
+// bound to until the request confirms it; the tag may leave the other nodes.
+func TestNodeTagsConfirmNShieldKeyData(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	taggedCluster(t)
+	a := getAppliance(t)
+	a.Spec.Hsm = []v1alpha1.HsmProfile{{Name: "shield", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorNShield, NodeTag: "hsm"}}
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	boundKeyData(t, "shield", "ilm2")
+
+	wantStatus(t, h.request(http.MethodPut, nodeTagsPath("ilm1.example.com"), NodeTags{Tags: []string{"usb"}}, s), http.StatusAccepted)
+	path := nodeTagsPath("ilm2.example.com")
+	rec := h.request(http.MethodPut, path, NodeTags{Tags: []string{}}, s)
+	wantStatus(t, rec, http.StatusBadRequest)
+	wantField(t, rec.Body.Bytes(), "confirmHsmKeyLoss", "shield")
+	if got := getAppliance(t).Spec.NodeNamed("ilm2.example.com").Tags; !slices.Equal(got, []string{"hsm"}) {
+		t.Errorf("tags %v after the refusal, want hsm kept", got)
+	}
+	wantStatus(t, h.request(http.MethodPut, path, NodeTags{Tags: []string{}, ConfirmHsmKeyLoss: ptr(true)}, s), http.StatusAccepted)
+}

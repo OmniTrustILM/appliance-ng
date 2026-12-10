@@ -148,6 +148,39 @@ func TestCollectSecretsHoldsTheHsmPINs(t *testing.T) {
 	}
 }
 
+// TestVendorFilesInBackupNotInBundle collects the vendor files Secret of a network HSM profile, so that a restore
+// needs no new upload. The support bundle side is the leak test's vendor file canary.
+func TestVendorFilesInBackupNotInBundle(t *testing.T) {
+	secret(t, "ilm-hsm", "hsm-cs-files", map[string][]byte{"cs_pkcs11_R3.cfg": []byte("v")})
+	a := &v1alpha1.Appliance{}
+	a.Spec.Hsm = []v1alpha1.HsmProfile{
+		{Name: "cs", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorUtimaco, FilesRef: "hsm-cs-files"},
+	}
+	got, err := CollectSecrets(context.Background(), testClient, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ilm-hsm/hsm-cs-files"}; !slices.Equal(names(got), want) {
+		t.Errorf("collected %v, want %v", names(got), want)
+	}
+	if !Restorable(a, "ilm-hsm", "hsm-cs-files") {
+		t.Error("want the vendor files Secret restorable")
+	}
+}
+
+// TestBackupFailsWithoutTheVendorFiles: a profile cannot run without its vendor files, so a backup that would restore
+// it without them fails.
+func TestBackupFailsWithoutTheVendorFiles(t *testing.T) {
+	a := &v1alpha1.Appliance{}
+	a.Spec.Hsm = []v1alpha1.HsmProfile{
+		{Name: "gone", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorUtimaco, FilesRef: "hsm-gone-files"},
+	}
+	_, err := CollectSecrets(context.Background(), testClient, a, nil)
+	if err == nil || !strings.Contains(err.Error(), "ilm-hsm/hsm-gone-files") {
+		t.Fatalf("error = %v, want the missing vendor files Secret named", err)
+	}
+}
+
 func TestCollectSecretsKeepsTheKeysOfARemovedConnector(t *testing.T) {
 	secret(t, "ilm", "removed-provider-keys", map[string][]byte{"ENCRYPTION_KEY": []byte("v")})
 	got, err := CollectSecrets(context.Background(), testClient, &v1alpha1.Appliance{}, []string{"removed-provider", "never-enabled"})

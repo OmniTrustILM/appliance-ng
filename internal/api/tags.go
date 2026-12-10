@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 )
 
 const (
@@ -113,19 +114,34 @@ func setComponentTags(platform *v1alpha1.PlatformSpec, tags *map[string]string) 
 	}
 }
 
-// softHsmPlacedBy names the softhsm profiles placed by a tag in before that after lacks.
-func softHsmPlacedBy(profiles []v1alpha1.HsmProfile, before, after []string) []string {
+// hsmKeysPlacedBy names the profiles whose keys a node with the host name host loses with a tag in before that after
+// lacks: the softhsm profiles placed by it, whose token goes with their pod, and the nshield profiles placed by it whose
+// key data is bound to the node, without which their broker cannot start.
+func (s *Server) hsmKeysPlacedBy(ctx context.Context, profiles []v1alpha1.HsmProfile, host string, before, after []string) ([]string, error) {
 	var named []string
 	for _, p := range profiles {
-		if p.Vendor == v1alpha1.HsmVendorSoftHSM && p.NodeTag != "" && slices.Contains(before, p.NodeTag) && !slices.Contains(after, p.NodeTag) {
+		if p.NodeTag == "" || !slices.Contains(before, p.NodeTag) || slices.Contains(after, p.NodeTag) {
+			continue
+		}
+		switch p.Vendor {
+		case v1alpha1.HsmVendorSoftHSM:
 			named = append(named, p.Name)
+		case v1alpha1.HsmVendorNShield:
+			node, err := s.keyDataNode(ctx, p.Name)
+			if err != nil {
+				return nil, err
+			}
+			if node == hsm.NodeName(host) {
+				named = append(named, p.Name)
+			}
 		}
 	}
-	return named
+	return named, nil
 }
 
 // PutClusterNodeTags replaces the tags of a node; the node controller labels the nodes with them. A change that
-// removes the node tag of a softhsm profile needs its key loss confirmed.
+// removes the node tag of a softhsm profile, or of an nshield profile whose key data is on the node, needs its key loss
+// confirmed.
 func (s *Server) PutClusterNodeTags(ctx context.Context, req PutClusterNodeTagsRequestObject) (PutClusterNodeTagsResponseObject, error) {
 	if req.Body == nil || req.Body.Tags == nil || invalidTags(req.Body.Tags) {
 		return PutClusterNodeTags400JSONResponse{BadRequestJSONResponse: badRequestField("tags", msgInvalidTags)}, nil
@@ -146,8 +162,8 @@ func (s *Server) PutClusterNodeTags(ctx context.Context, req PutClusterNodeTagsR
 		if found = node != nil; !found {
 			return nil
 		}
-		if keyLoss = softHsmPlacedBy(a.Spec.Hsm, node.Tags, tags); len(keyLoss) > 0 && !confirmed {
-			return nil
+		if keyLoss, err = s.hsmKeysPlacedBy(ctx, a.Spec.Hsm, name, node.Tags, tags); err != nil || len(keyLoss) > 0 && !confirmed {
+			return err
 		}
 		node.Tags = tags
 		return s.deps.Client.Update(ctx, a, client.FieldOwner(FieldManager))
@@ -161,7 +177,7 @@ func (s *Server) PutClusterNodeTags(ctx context.Context, req PutClusterNodeTagsR
 		return PutClusterNodeTags404JSONResponse{NotFoundJSONResponse: NotFoundJSONResponse{Code: "unknown_node", Message: "The cluster has no such node."}}, nil
 	case len(keyLoss) > 0 && !confirmed:
 		return PutClusterNodeTags400JSONResponse{BadRequestJSONResponse: badRequestField("confirmHsmKeyLoss", fmt.Sprintf(
-			"Confirm that these SoftHSM test tokens move off the node if they run on it, which deletes every key on them: %s.",
+			"Confirm that these HSM profiles move off the node: a SoftHSM test token is created anew without its keys, and an nShield profile cannot start on another node, since its key data stays on this one: %s.",
 			strings.Join(keyLoss, ", ")))}, nil
 	}
 	s.deps.Log.Info("node tags saved", "node", name, "tags", tags)

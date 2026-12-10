@@ -122,3 +122,71 @@ func TestProviderReservedNamesRefused(t *testing.T) {
 		t.Errorf("a name starting with a reserved one was refused: %v", err)
 	}
 }
+
+const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func vendorProfile(vendor string) v1alpha1.HsmProfile {
+	p := v1alpha1.HsmProfile{Name: "a", Kind: v1alpha1.HsmKindNetwork, Vendor: vendor, FilesRef: "hsm-a-files",
+		Image: "hub.example.com:5000/ilm-hsm/pkcs11-sidecar-" + vendor + ":1.0" + digest}
+	if vendor == v1alpha1.HsmVendorNShield {
+		p.Settings = map[string]string{"host": "nshield.example.internal", "esn": "1234-ABCD-5678",
+			"knetiHash": "0123456789abcdef0123456789abcdef01234567"}
+	}
+	return p
+}
+
+func TestNetworkVendorProfiles(t *testing.T) {
+	for _, vendor := range []string{v1alpha1.HsmVendorUtimaco, v1alpha1.HsmVendorNShield} {
+		if err := hsm.Validate(spec(vendorProfile(vendor))); err != nil {
+			t.Errorf("%s: valid profile refused: %v", vendor, err)
+		}
+		untagged := vendorProfile(vendor)
+		untagged.Image = "registry.example.com/sidecar" + digest
+		if err := hsm.Validate(spec(untagged)); err != nil {
+			t.Errorf("%s: image without a tag refused: %v", vendor, err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		vendor string
+		change func(p *v1alpha1.HsmProfile)
+		field  string
+	}{
+		{"usb kind", "utimaco", func(p *v1alpha1.HsmProfile) { p.Kind = v1alpha1.HsmKindUSB; p.Node = "n1.example.com" }, "vendor"},
+		{"no image", "utimaco", func(p *v1alpha1.HsmProfile) { p.Image = "" }, "image"},
+		{"image by tag", "nshield", func(p *v1alpha1.HsmProfile) { p.Image = "registry.example.com/sidecar:1.0" }, "image"},
+		{"short digest", "nshield", func(p *v1alpha1.HsmProfile) { p.Image = "registry.example.com/sidecar@sha256:0123" }, "image"},
+		{"bad repository", "utimaco", func(p *v1alpha1.HsmProfile) { p.Image = "Registry Example/x" + digest }, "image"},
+		{"unknown setting", "utimaco", func(p *v1alpha1.HsmProfile) { p.Settings = map[string]string{"host": "x"} }, "settings"},
+		{"bad setting value", "nshield", func(p *v1alpha1.HsmProfile) { p.Settings["port"] = "port" }, "settings"},
+		{"missing setting", "nshield", func(p *v1alpha1.HsmProfile) { delete(p.Settings, "esn") }, "settings"},
+		{"bad filesRef", "nshield", func(p *v1alpha1.HsmProfile) { p.FilesRef = "Files Secret" }, "filesRef"},
+		// The sidecar names the mounted Secret "secret-" + filesRef, which must stay a valid name.
+		{"long filesRef", "nshield", func(p *v1alpha1.HsmProfile) { p.FilesRef = strings.Repeat("f", 57) }, "filesRef"},
+		{"with node", "nshield", func(p *v1alpha1.HsmProfile) { p.Node = "n1.example.com" }, "node"},
+	} {
+		p := vendorProfile(tc.vendor)
+		tc.change(&p)
+		var invalid *hsm.InvalidProfile
+		if err := hsm.Validate(spec(p)); !errors.As(err, &invalid) || invalid.Field != tc.field {
+			t.Errorf("%s: error %v, want the field %s refused", tc.name, err, tc.field)
+		}
+	}
+}
+
+func TestReleasePinnedVendorsTakeNoVendorFields(t *testing.T) {
+	for _, base := range []v1alpha1.HsmProfile{usb("a", "n1.example.com"), network("a", "")} {
+		for field, change := range map[string]func(p *v1alpha1.HsmProfile){
+			"image":    func(p *v1alpha1.HsmProfile) { p.Image = "registry.example.com/sidecar" + digest },
+			"settings": func(p *v1alpha1.HsmProfile) { p.Settings = map[string]string{"host": "x"} },
+			"filesRef": func(p *v1alpha1.HsmProfile) { p.FilesRef = "hsm-a-files" },
+		} {
+			p := base
+			change(&p)
+			var invalid *hsm.InvalidProfile
+			if err := hsm.Validate(spec(p)); !errors.As(err, &invalid) || invalid.Field != field {
+				t.Errorf("%s with %s: error %v, want the field refused", base.Vendor, field, err)
+			}
+		}
+	}
+}

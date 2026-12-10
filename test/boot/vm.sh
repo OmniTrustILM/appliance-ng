@@ -39,6 +39,8 @@
 # USB_HOST=vendorid=0x<vvvv>,productid=0x<pppp> passes the host's USB device of that vendor and product to the VM
 # through an xHCI controller at a fixed PCI address, as EXTRA_DISK's; QEMU attaches it again when it is plugged in
 # again. QEMU must be allowed to open the device: on Linux the user needs write access to its node in /dev/bus/usb.
+# EGRESS=1 lifts restrict=on from the VM's user network: the guest then reaches the Internet through QEMU's NAT and
+# the host's 127.0.0.1 ports at the gateway 10.0.2.2. A segment's VMs never have it.
 #
 # Several VMs share one segment, like appliances on one LAN: test/boot/segdhcp is the switch at 127.0.0.1 UDP port
 # 17700+PORT_OFFSET, with a DHCP server that leases <net>.1n to VM n (SEGMENT_NET, default 10.0.1), and a gateway
@@ -265,7 +267,9 @@ start() {
       local sftp=$((2222 + o)) s3=$((9000 + o))
       fwd+=",guestfwd=tcp:$HOST_ALIAS:$sftp-cmd:nc 127.0.0.1 $sftp,guestfwd=tcp:$HOST_ALIAS:$s3-cmd:nc 127.0.0.1 $s3"
     fi
-    nic=(-netdev "user,id=n0,restrict=on,$fwd" -device "virtio-net-pci,netdev=n0")
+    local restrict=restrict=on,
+    if [[ "${EGRESS:-0}" == 1 ]]; then restrict=""; fi
+    nic=(-netdev "user,id=n0,$restrict$fwd" -device "virtio-net-pci,netdev=n0")
   fi
   local smbios=() usb=()
   if [[ -n "${SMBIOS_OEM:-}" ]]; then smbios=(-smbios "type=11,value=$SMBIOS_OEM"); fi

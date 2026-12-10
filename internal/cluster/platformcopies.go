@@ -48,8 +48,8 @@ const (
 	// recreatingAnnotation, on the Platform, holds the UID of the broker deleted to be made again until its data is
 	// dropped.
 	recreatingAnnotation = "appliance.otilm.com/messaging-recreating"
-	// selectedNodeAnnotation is the node the scheduler bound a volume claim to.
-	selectedNodeAnnotation = "volume.kubernetes.io/selected-node"
+	// SelectedNodeAnnotation is the node the scheduler bound a volume claim to.
+	SelectedNodeAnnotation = "volume.kubernetes.io/selected-node"
 )
 
 var brokerGVK = schema.GroupVersionKind{Group: "rabbitmq.com", Version: "v1beta1", Kind: "RabbitmqCluster"}
@@ -248,8 +248,8 @@ func PinnedNode(p *corev1.Pod, claims []corev1.PersistentVolumeClaim) string {
 			continue
 		}
 		for i := range claims {
-			if claims[i].Name == v.PersistentVolumeClaim.ClaimName && claims[i].Annotations[selectedNodeAnnotation] != "" {
-				return claims[i].Annotations[selectedNodeAnnotation]
+			if claims[i].Name == v.PersistentVolumeClaim.ClaimName && claims[i].Annotations[SelectedNodeAnnotation] != "" {
+				return claims[i].Annotations[SelectedNodeAnnotation]
 			}
 		}
 	}
@@ -279,7 +279,7 @@ func dataOn(pods []corev1.Pod, claims []corev1.PersistentVolumeClaim, names []st
 		addClaims(claimed, p)
 	}
 	for _, pvc := range claims {
-		on := claimed[pvc.Name] || slices.Contains(names, pvc.Annotations[selectedNodeAnnotation])
+		on := claimed[pvc.Name] || slices.Contains(names, pvc.Annotations[SelectedNodeAnnotation])
 		if pod := claimPod(&pvc); on && pod != "" {
 			data.pods = append(data.pods, pod)
 			data.claims = append(data.claims, pvc)

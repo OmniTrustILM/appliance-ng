@@ -1897,6 +1897,21 @@ func TestFreshRestoreWritesTheHsmPINs(t *testing.T) {
 	}
 }
 
+// TestFreshRestoreWritesTheHsmVendorFiles brings back the vendor files of the backup's network HSM profiles, so that
+// they need no new upload.
+func TestFreshRestoreWritesTheHsmVendorFiles(t *testing.T) {
+	f := newRestoreFixture(t, false)
+	spec := backupSpec()
+	spec.Hsm = []v1alpha1.HsmProfile{{Name: "cs", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorUtimaco, SecretRef: "hsm-cs-pin",
+		FilesRef: "hsm-cs-files", Image: "registry.example.com/pkcs11-sidecar-utimaco@sha256:" + strings.Repeat("0", 64)}}
+	f.file = buildBackup(t, f.key, spec, portableSecret("ilm-hsm", "hsm-cs-files", "", nil, map[string]string{"cs_pkcs11_R3.cfg": "backup-cfg"}))
+	f.start(t, f.engine(testClient), Options{})
+	f.wantDone(t)
+	if got := string(getSecret(t, "ilm-hsm", "hsm-cs-files").Data["cs_pkcs11_R3.cfg"]); got != "backup-cfg" {
+		t.Errorf("vendor file %q, want the backup's", got)
+	}
+}
+
 func TestFreshRestoreWithExternalIdentity(t *testing.T) {
 	f := newRestoreFixture(t, false)
 	spec := backupSpec()

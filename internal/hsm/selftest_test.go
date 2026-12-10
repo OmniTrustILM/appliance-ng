@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -36,6 +38,8 @@ type fakeProvider struct {
 	destroyed   []string
 	pins        []string
 	labels      []string
+	// tokens are the tokens keys were created on.
+	tokens []string
 }
 
 func definition(uuid, name, contentType string, values ...any) map[string]any {
@@ -108,6 +112,13 @@ func (f *fakeProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		f.created = append(f.created, req.KeyCreationID)
+		for _, a := range req.TokenAttributes {
+			if a.Name == "token" && len(a.Content) == 1 {
+				var route string
+				_ = json.Unmarshal(a.Content[0].Data, &route)
+				f.tokens = append(f.tokens, route)
+			}
+		}
 		answer(map[string]any{
 			"privateKeyData": map[string]any{"keyMeta": []map[string]string{{"id": "private"}}},
 			"publicKeyData":  map[string]any{"keyMeta": []map[string]string{{"id": "public"}}},
@@ -282,11 +293,64 @@ func TestTesterRefusesASoftHSMPodOfAnOldPINSecret(t *testing.T) {
 	}
 }
 
+// TestTesterRefusesAVendorPodOfThePreviousProfile refuses the pod of a utimaco or nshield profile until it runs the
+// profile's image, settings and files Secret: an edit keeps the old pod running until the connector rolls out, and a
+// self test must not reach the previous HSM, nor give it the PIN.
+func TestTesterRefusesAVendorPodOfThePreviousProfile(t *testing.T) {
+	for _, vendor := range []string{v1alpha1.HsmVendorUtimaco, v1alpha1.HsmVendorNShield} {
+		running := vendorProfile(vendor)
+		running.Name = "yubi-1"
+		for name, edit := range map[string]func(*v1alpha1.HsmProfile){
+			"unchanged":    func(*v1alpha1.HsmProfile) {},
+			"image":        func(p *v1alpha1.HsmProfile) { p.Image = strings.Replace(p.Image, ":1.0@", ":1.1@", 1) },
+			"files Secret": func(p *v1alpha1.HsmProfile) { p.FilesRef = "hsm-yubi-1-files-2" },
+			"host settings": func(p *v1alpha1.HsmProfile) {
+				p.Settings = map[string]string{"host": "other.example.internal", "esn": "1234-ABCD-5678", "knetiHash": "0123456789abcdef0123456789abcdef01234567"}
+			},
+		} {
+			if vendor == v1alpha1.HsmVendorUtimaco && name == "host settings" {
+				continue
+			}
+			tester := newTesterOf(t, &fakeProvider{}, true, corev1.PodSpec{})
+			version := ""
+			for _, ref := range []string{running.FilesRef, "hsm-yubi-1-files-2"} {
+				secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: ref, UID: "uid-" + types.UID(ref)}}
+				if err := tester.Reader.(client.Client).Create(context.Background(), secret); err != nil {
+					t.Fatal(err)
+				}
+				if ref == running.FilesRef {
+					version = string(secret.UID) + "/" + secret.ResourceVersion
+				}
+			}
+			c, err := hsm.Render(running, images, version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := &corev1.Pod{}
+			if err := tester.Reader.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-yubi-1-abc"}, pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.Spec.NodeSelector = c.Spec.NodeSelector
+			pod.Spec.Containers = append([]corev1.Container{{Name: "connector"}}, c.Spec.Sidecars...)
+			if err := tester.Reader.(client.Client).Update(context.Background(), pod); err != nil {
+				t.Fatal(err)
+			}
+			p := running
+			p.Settings = maps.Clone(running.Settings)
+			edit(&p)
+			_, err = tester.Pod(context.Background(), p)
+			if name == "unchanged" && err != nil || name != "unchanged" && !errors.Is(err, hsm.ErrRollingOut) {
+				t.Errorf("%s, %s changed: %v, want rolling out unless unchanged", vendor, name, err)
+			}
+		}
+	}
+}
+
 func TestSelfTestGeneratesSignsAndDestroysAThrowawayKey(t *testing.T) {
 	provider := &fakeProvider{routes: []string{"route-1"}}
 	tester := newTester(t, provider, true)
-	if err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN); err != nil {
-		t.Fatalf("self test: %v", err)
+	if token, err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN); err != nil || token != "route-1" {
+		t.Fatalf("self test: %q, %v; want route-1 tested", token, err)
 	}
 	if len(provider.created) != 1 || !strings.HasPrefix(provider.created[0], "appliance-self-test-") {
 		t.Errorf("created %v, want one throwaway key", provider.created)
@@ -306,7 +370,7 @@ func TestSelfTestGeneratesSignsAndDestroysAThrowawayKey(t *testing.T) {
 func TestSelfTestReportsTheStepThatFailed(t *testing.T) {
 	failing := &fakeProvider{routes: []string{"route-1"}, failSign: true}
 	tester := newTester(t, failing, true)
-	err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
+	_, err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
 	var failed *hsm.SelfTestError
 	if !errors.As(err, &failed) || failed.Step != hsm.StepSign {
 		t.Fatalf("self test with a failing sign: %v, want the sign step", err)
@@ -321,16 +385,28 @@ func TestSelfTestReportsTheStepThatFailed(t *testing.T) {
 
 	stuck := &fakeProvider{routes: []string{"route-1"}, failSign: true, failDestroy: true}
 	tester = newTester(t, stuck, true)
-	err = tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
+	_, err = tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
 	if !errors.As(err, &failed) || failed.Step != hsm.StepDestroy || !strings.Contains(err.Error(), "before it") {
 		t.Errorf("self test with a failing sign and destroy: %v, want the destroy step with the sign's failure", err)
 	}
 
-	for _, routes := range [][]string{nil, {"route-1", "route-2"}} {
-		tester := newTester(t, &fakeProvider{routes: routes}, true)
-		err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
-		if !errors.As(err, &failed) || failed.Step != hsm.StepToken {
-			t.Errorf("self test with routes %v: %v, want the token step", routes, err)
-		}
+	tester = newTester(t, &fakeProvider{}, true)
+	_, err = tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
+	if !errors.As(err, &failed) || failed.Step != hsm.StepToken {
+		t.Errorf("self test without a token: %v, want the token step", err)
+	}
+}
+
+// TestSelfTestTakesTheFirstOfSeveralTokens: a profile may publish a token per Utimaco cluster or nShield softcard; the
+// self test tests the first by name and says which.
+func TestSelfTestTakesTheFirstOfSeveralTokens(t *testing.T) {
+	provider := &fakeProvider{routes: []string{"route-b", "route-a", "route-c"}}
+	tester := newTester(t, provider, true)
+	token, err := tester.SelfTest(context.Background(), testPod(t, tester), "yubi-1", testPIN)
+	if err != nil || token != "route-a" {
+		t.Fatalf("self test: %q, %v; want route-a tested", token, err)
+	}
+	if !slices.Equal(provider.tokens, []string{"route-a"}) {
+		t.Errorf("keys created on tokens %v, want route-a only", provider.tokens)
 	}
 }

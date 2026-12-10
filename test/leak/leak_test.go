@@ -16,10 +16,12 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +119,10 @@ type secrets struct {
 	diskKey string
 	// kit is the passphrase that encrypts the recovery kit.
 	kit string
+	// vendorFile is the content of an HSM vendor file, held in a Secret of the appliance.
+	vendorFile string
+	// vendorConfig is the whole Utimaco configuration that holds vendorFile: a Secret that is dumped encodes it whole.
+	vendorConfig string
 }
 
 func randomText(t *testing.T, n int) string {
@@ -134,11 +140,15 @@ func newSecrets(t *testing.T) secrets {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return secrets{recovery: p, pin: "pin-" + randomText(t, 8), diskKey: "diskkey-" + randomText(t, 16), kit: "kit-" + randomText(t, 12)}
+	s := secrets{recovery: p, pin: "pin-" + randomText(t, 8), diskKey: "diskkey-" + randomText(t, 16), kit: "kit-" + randomText(t, 12),
+		vendorFile: "vendorfile-" + randomText(t, 12)}
+	s.vendorConfig = "# " + s.vendorFile + "\n[HSMCluster]\nDevices = " + hsmDevice(t) + "\n"
+	return s
 }
 
 func (s secrets) named() map[string]string {
-	return map[string]string{"recovery passphrase": s.recovery.Reveal(), "HSM PIN": s.pin, "disk key": s.diskKey, "kit passphrase": s.kit}
+	return map[string]string{"recovery passphrase": s.recovery.Reveal(), "HSM PIN": s.pin, "disk key": s.diskKey, "kit passphrase": s.kit,
+		"HSM vendor file": s.vendorFile, "whole HSM vendor file": s.vendorConfig}
 }
 
 // forms returns the text as it is and as base64 and hex, whichever way a dump could have encoded it.
@@ -410,19 +420,26 @@ func TestNoSecretInSupportBundleAuditOrAPI(t *testing.T) {
 	// The kit is encrypted with its passphrase: no secret is in it as it is sent.
 	s.check(t, "the recovery kit answer", dump(kit))
 
-	// The HSM PIN goes to the profile's Secret through the API, and is never returned.
+	// The HSM PIN and the vendor files go to the profiles' Secrets through the API, and are never returned.
 	var current api.HsmList
 	if err := json.Unmarshal(a.do(t, session, http.MethodGet, "/hsm", nil).Body.Bytes(), &current); err != nil {
 		t.Fatalf("reading the HSM profiles: %v", err)
 	}
+	utimaco := api.HsmProfileUpdate{Name: "cs", Kind: api.Network, Vendor: api.Utimaco, Pin: &s.pin,
+		Image: new("registry.example.com/pkcs11-sidecar-utimaco@sha256:" + strings.Repeat("0", 64)),
+		Files: &map[string][]byte{"cs_pkcs11_R3.cfg": []byte(s.vendorConfig)}}
 	profiles := api.HsmUpdate{
-		Items:   []api.HsmProfileUpdate{{Name: "yubi-1", Kind: api.Usb, Vendor: api.Yubihsm, Node: new(nodeHostName), Pin: &s.pin}},
+		Items:   []api.HsmProfileUpdate{{Name: "yubi-1", Kind: api.Usb, Vendor: api.Yubihsm, Node: new(nodeHostName), Pin: &s.pin}, utimaco},
 		Version: current.Version,
 	}
 	for _, req := range []struct {
 		method, path string
 		body         any
-	}{{http.MethodPut, "/hsm", profiles}, {http.MethodPost, "/hsm/yubi-1/test", api.HsmTestRequest{SelfTest: new(true)}}} {
+	}{
+		{http.MethodPost, "/hsm/preflight", utimaco},
+		{http.MethodPut, "/hsm", profiles},
+		{http.MethodPost, "/hsm/yubi-1/test", api.HsmTestRequest{SelfTest: new(true)}},
+	} {
 		rec := a.do(t, session, req.method, req.path, req.body)
 		if rec.Code >= http.StatusInternalServerError && rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s %s: status %d", req.method, req.path, rec.Code)
@@ -432,6 +449,14 @@ func TestNoSecretInSupportBundleAuditOrAPI(t *testing.T) {
 	stored := &corev1.Secret{}
 	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-yubi-1-pin"}, stored); err != nil || string(stored.Data[hsm.PINKey]) != s.pin {
 		t.Errorf("the PIN Secret of the profile: %v; want the PIN stored", err)
+	}
+	appliance := &v1alpha1.Appliance{}
+	if err := testClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ApplianceName}, appliance); err != nil || len(appliance.Spec.Hsm) != 2 {
+		t.Fatalf("the HSM profiles: %v", err)
+	}
+	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: appliance.Spec.Hsm[1].FilesRef}, stored); err != nil ||
+		string(stored.Data["cs_pkcs11_R3.cfg"]) != s.vendorConfig {
+		t.Errorf("the files Secret of the profile: %v; want the vendor file stored", err)
 	}
 
 	for _, path := range []string{"/cluster", "/recovery-kit", "/appliance", "/status", "/node", "/access", "/hsm", "/audit?limit=100"} {
@@ -458,4 +483,24 @@ func TestNoSecretInSupportBundleAuditOrAPI(t *testing.T) {
 		s.check(t, "the audit file "+f.Name(), data)
 	}
 	s.check(t, "the log", a.logs.Bytes())
+}
+
+// hsmDevice listens on the loopback address for the HSM pre-flight's TCP check and returns it as a Utimaco device.
+func hsmDevice(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port) + "@127.0.0.1"
 }

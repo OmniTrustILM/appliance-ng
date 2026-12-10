@@ -13,7 +13,7 @@ import { useLoaded } from '../shared/useLoaded';
 import { useRemoval } from '../shared/useRemoval';
 import { HsmForm, toUpdate } from './HsmForm';
 import { HsmTest } from './HsmTest';
-import { placementText, stateBadge, unavailableText, type HsmProfile } from './hsmText';
+import { placementText, stateBadge, vendorName, unavailableText, type HsmProfile } from './hsmText';
 
 const saved = 'The change is saved. The connectors follow within a minute.';
 
@@ -30,6 +30,15 @@ const removeProfile = ({ profile, list }: Removal) => api.PUT('/hsm', {
 });
 
 /** Lists the HSM profiles with their state, adds, changes, tests and removes them; a PIN is never shown. */
+/** What removing a profile does to its keys: a SoftHSM token loses them, nShield key data stays on its node. */
+function removalText(profile: HsmProfile) {
+  if (profile.vendor === 'softhsm') return 'The SoftHSM test token is deleted with its connector, and every key on it is lost.';
+  if (profile.vendor === 'nshield') {
+    return `The nShield key data stays on the claim hsm-${profile.name}-kmdata on its node, not on the HSM. Backups do not include it, and removing or replacing that node loses it for good.`;
+  }
+  return `Keys on the ${vendorName(profile.vendor)} stay on it, but ILM can no longer use them.`;
+}
+
 export function HsmPage() {
   const background = useRef(false);
   const pending = useRef(false);
@@ -49,6 +58,7 @@ export function HsmPage() {
   const cluster = useLoaded(loadCluster);
   const [editing, setEditing] = useState<HsmProfile>();
   const [notice, setNotice] = useState(false);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [saves, setSaves] = useState(0);
   // The list shown when this page changed the profiles: the form opens anew on the list read after the change.
   const changedFrom = useRef<HsmList | undefined>(undefined);
@@ -77,8 +87,9 @@ export function HsmPage() {
     setSaves((count) => count + 1);
   }, [data]);
 
-  function changed() {
+  function changed(checkWarnings: string[] = []) {
     setNotice(true);
+    setWarnings(checkWarnings);
     changedFrom.current = data;
     reload();
   }
@@ -88,9 +99,9 @@ export function HsmPage() {
     changed();
   }
 
-  function formSaved() {
+  function formSaved(checkWarnings: string[]) {
     setEditing(undefined);
-    changed();
+    changed(checkWarnings);
   }
 
   return (
@@ -98,6 +109,7 @@ export function HsmPage() {
       <Card>
         <PageHeading eyebrow="Platform" title="HSM" lead="The hardware security modules and test tokens ILM keeps keys on." />
         {notice && <Alert tone="success">{saved}</Alert>}
+        {warnings.map((warning) => <Alert key={warning} tone="warning">{warning}</Alert>)}
         {error && <Alert tone="error">{error}</Alert>}
         {removal.error && <Alert tone="error">{removal.error}</Alert>}
         {!items && !error && <Loading />}
@@ -144,8 +156,8 @@ export function HsmPage() {
             <h2 className="mb-1.5 text-lg font-semibold">{editing ? `Edit ${editing.name}` : 'Add an HSM profile'}</h2>
             <p className="mb-5 text-content-muted">
               {editing
-                ? 'Change where the profile runs or set a new PIN. The PIN cannot be shown.'
-                : 'A USB device is plugged into one node of the cluster. A network profile runs a SoftHSM test token on any node, or on the nodes with a tag.'}
+                ? 'Change where the profile runs, its vendor settings or its files, or set a new PIN. The PIN and the files cannot be shown.'
+                : 'A USB device is plugged into one node of the cluster. A network profile runs a SoftHSM test token, or your Utimaco or nShield client image, on any node or on the nodes with a tag.'}
             </p>
             {cluster.error && <Alert tone="error">{cluster.error}</Alert>}
             <HsmForm
@@ -164,9 +176,7 @@ export function HsmPage() {
       {removal.asking && (
         <ConfirmDialog title="Remove this HSM profile?" confirmLabel="Remove" onConfirm={removal.confirm} onCancel={removal.cancel}>
           The profile {removal.asking.profile.name}, its connector and its stored PIN are deleted.{' '}
-          {removal.asking.profile.vendor === 'softhsm'
-            ? 'The SoftHSM test token is deleted with its connector, and every key on it is lost.'
-            : 'Keys on the YubiHSM stay on it, but ILM can no longer use them.'}
+          {removalText(removal.asking.profile)}
         </ConfirmDialog>
       )}
     </PageWidth>

@@ -38,13 +38,25 @@ func operatorPod(c otilm.Connector) *corev1.Pod {
 	}
 	var volumes []corev1.Volume
 	for _, v := range c.Spec.Volumes {
-		volumes = append(volumes, corev1.Volume{Name: v.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		source := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+		if v.PersistentVolumeClaim != nil {
+			source = corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: v.PersistentVolumeClaim.ClaimName}}
+		}
+		volumes = append(volumes, corev1.Volume{Name: v.Name, VolumeSource: source})
 		main.VolumeMounts = append(main.VolumeMounts, corev1.VolumeMount{Name: v.Name, MountPath: v.MountPath})
+	}
+	for _, r := range c.Spec.SecretRefs {
+		volumes = append(volumes, corev1.Volume{Name: "secret-" + r.Name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: r.Name}}})
+		main.VolumeMounts = append(main.VolumeMounts, corev1.VolumeMount{Name: "secret-" + r.Name, MountPath: *r.MountPath, ReadOnly: true})
+	}
+	podSecurity := &corev1.PodSecurityContext{RunAsNonRoot: &yes, SeccompProfile: runtimeDefault}
+	if c.Spec.SecurityContext != nil {
+		podSecurity.FSGroup = c.Spec.SecurityContext.FSGroup
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace},
 		Spec: corev1.PodSpec{
-			SecurityContext:               &corev1.PodSecurityContext{RunAsNonRoot: &yes, SeccompProfile: runtimeDefault},
+			SecurityContext:               podSecurity,
 			Containers:                    append([]corev1.Container{main}, c.Spec.Sidecars...),
 			Volumes:                       volumes,
 			NodeSelector:                  c.Spec.NodeSelector,
@@ -83,9 +95,16 @@ func TestRenderedPodAdmittedByRestricted(t *testing.T) {
 
 	softhsm := network("soft-1", "hsm")
 	softhsm.SecretRef = "hsm-soft-1-pin"
-	for _, p := range []v1alpha1.HsmProfile{usb("yubi-1", "n1.example.com"), softhsm} {
+	for _, p := range []v1alpha1.HsmProfile{usb("yubi-1", "n1.example.com"), softhsm, vendorProfile(v1alpha1.HsmVendorUtimaco), nshieldProfile()} {
 		if err := c.Create(ctx, operatorPod(render(t, p))); err != nil {
 			t.Errorf("%s: %v", p.Name, err)
 		}
 	}
+}
+
+// nshieldProfile is an nShield profile named apart from the utimaco one, so that both pods are created.
+func nshieldProfile() v1alpha1.HsmProfile {
+	p := vendorProfile(v1alpha1.HsmVendorNShield)
+	p.Name = "b"
+	return p
 }

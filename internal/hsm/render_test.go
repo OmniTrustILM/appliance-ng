@@ -136,7 +136,8 @@ func TestUSBBrokerSidecar(t *testing.T) {
 func TestSidecarsNonRootWithoutCapabilities(t *testing.T) {
 	softhsm := network("soft-1", "hsm")
 	softhsm.SecretRef = "hsm-soft-1-pin"
-	for _, p := range []v1alpha1.HsmProfile{usb("yubi-1", "n1.example.com"), softhsm} {
+	profiles := []v1alpha1.HsmProfile{usb("yubi-1", "n1.example.com"), softhsm, vendorProfile(v1alpha1.HsmVendorUtimaco), vendorProfile(v1alpha1.HsmVendorNShield)}
+	for _, p := range profiles {
 		for _, s := range render(t, p).Spec.Sidecars {
 			sc := s.SecurityContext
 			if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot ||

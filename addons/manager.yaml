@@ -322,8 +322,21 @@ spec:
                   description: |-
                     HsmProfile is one hardware security module. A USB profile names the node the device is plugged into; a network
                     profile may name a tag to place its connector on. The PIN is never part of the spec: SecretRef names the Secret
-                    that holds it.
+                    that holds it. A network profile of a commercial vendor names the vendor's sidecar image by digest, its connection
+                    settings, and the Secret holding the vendor files the administrator uploaded.
                   properties:
+                    filesRef:
+                      description: FilesRef is the name of the Secret that holds the
+                        uploaded vendor files.
+                      maxLength: 56
+                      pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$
+                      type: string
+                    image:
+                      description: 'Image is the vendor''s sidecar image, pinned by
+                        digest: <repository>[:tag]@sha256:<digest>.'
+                      maxLength: 512
+                      pattern: ^([^@\s]+@sha256:[a-f0-9]{64})?$
+                      type: string
                     kind:
                       enum:
                       - usb
@@ -353,10 +366,19 @@ spec:
                       maxLength: 63
                       pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$
                       type: string
+                    settings:
+                      additionalProperties:
+                        type: string
+                      description: Settings are the vendor's connection settings;
+                        they hold no secret.
+                      maxProperties: 8
+                      type: object
                     vendor:
                       enum:
                       - yubihsm
                       - softhsm
+                      - utimaco
+                      - nshield
                       type: string
                   required:
                   - kind
@@ -2499,8 +2521,8 @@ subjects:
     namespace: appliance-system
 ---
 # The HSM connectors: their NetworkPolicy, their pods, which the manager lists, asks for the token status through a
-# port-forward, recreates after a re-plug and evicts from a node that lost their tag, and the PIN Secrets the API
-# writes.
+# port-forward, recreates after a re-plug and evicts from a node that lost their tag, the PIN and vendor file Secrets
+# the API writes, and the claims that keep the nShield key data.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -2513,6 +2535,9 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, create, update, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, create, patch]
   - apiGroups: [""]
     resources: [pods]
     verbs: [list, delete]

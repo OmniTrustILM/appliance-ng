@@ -544,6 +544,8 @@ var actionRefusals = map[string]struct {
 		"The node holds the only database instance, which cannot move off it; remove the other node instead, or, if the node is lost, restore a backup onto a fresh appliance."},
 	cluster.ReasonCBOMStoreOnNode: {http.StatusConflict, "cbom_store_on_node",
 		"The node holds the volume of the appliance's CBOM store, which would be lost with it and which the appliance cannot move; take a backup and switch the CBOM repository to external storage first."},
+	cluster.ReasonHsmKeyDataOnNode: {http.StatusConflict, "hsm_key_data_on_node",
+		"The node holds the key data of an nShield HSM profile, which backups do not include and which would be lost with it; to go on, remove the nShield profile first, giving up its key data."},
 	cluster.ReasonNodeUp: {http.StatusConflict, "node_up", "The node is running; remove it instead of replacing it."},
 	cluster.ReasonReplacing: {http.StatusConflict, "replacement_pending",
 		"The voting node was replaced and its replacement has not joined; add the replacement before any other action on the nodes."},

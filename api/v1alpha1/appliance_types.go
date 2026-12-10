@@ -246,11 +246,14 @@ const (
 const (
 	HsmVendorYubiHSM = "yubihsm"
 	HsmVendorSoftHSM = "softhsm"
+	HsmVendorUtimaco = "utimaco"
+	HsmVendorNShield = "nshield"
 )
 
 // HsmProfile is one hardware security module. A USB profile names the node the device is plugged into; a network
 // profile may name a tag to place its connector on. The PIN is never part of the spec: SecretRef names the Secret
-// that holds it.
+// that holds it. A network profile of a commercial vendor names the vendor's sidecar image by digest, its connection
+// settings, and the Secret holding the vendor files the administrator uploaded.
 type HsmProfile struct {
 	// Name names the profile; its connector is hsm-<name>.
 	// +kubebuilder:validation:MaxLength=40
@@ -259,7 +262,7 @@ type HsmProfile struct {
 	Name string `json:"name"`
 	// +kubebuilder:validation:Enum=usb;network
 	Kind string `json:"kind"`
-	// +kubebuilder:validation:Enum=yubihsm;softhsm
+	// +kubebuilder:validation:Enum=yubihsm;softhsm;utimaco;nshield
 	Vendor string `json:"vendor"`
 	// Node is the host name of the node a USB device is plugged into.
 	// +optional
@@ -274,6 +277,20 @@ type HsmProfile struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$`
 	SecretRef string `json:"secretRef,omitempty"`
+	// Image is the vendor's sidecar image, pinned by digest: <repository>[:tag]@sha256:<digest>.
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:Pattern=`^([^@\s]+@sha256:[a-f0-9]{64})?$`
+	Image string `json:"image,omitempty"`
+	// Settings are the vendor's connection settings; they hold no secret.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=8
+	Settings map[string]string `json:"settings,omitempty"`
+	// FilesRef is the name of the Secret that holds the uploaded vendor files.
+	// +optional
+	// +kubebuilder:validation:MaxLength=56
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$`
+	FilesRef string `json:"filesRef,omitempty"`
 }
 
 // DNSSpec lists the DNS servers.

@@ -210,17 +210,23 @@ func (r *Reconciler) applyConnectors(ctx context.Context, a *v1alpha1.Appliance)
 		images = *r.Images
 	}
 	for _, p := range a.Spec.Hsm {
-		pinSecret, err := pinSecretVersion(ctx, r.APIReader, p)
+		secret, err := secretVersion(ctx, r.APIReader, p)
 		if err != nil {
 			return nil, err
 		}
-		c, err := Render(p, images, pinSecret)
+		c, err := Render(p, images, secret)
 		if err != nil {
 			log.FromContext(ctx).Error(err, "render the connector of an hsm profile", "profile", p.Name)
 			failed[p.Name] = true
 			continue
 		}
 		wanted[c.Name] = true
+		// The key data claim has no owner: it outlives its profile.
+		if claim := RenderKeyData(p); claim != nil {
+			if err := r.apply(ctx, nil, claim); err != nil {
+				return nil, err
+			}
+		}
 		if err := r.apply(ctx, a, &c); err != nil {
 			return nil, err
 		}
@@ -228,19 +234,27 @@ func (r *Reconciler) applyConnectors(ctx context.Context, a *v1alpha1.Appliance)
 	return failed, r.deleteRemoved(ctx, a, wanted)
 }
 
-// pinSecretVersion returns the UID and resource version of a SoftHSM profile's PIN Secret, or "" for another profile
-// or a missing Secret. An update that changes nothing keeps the resource version.
-func pinSecretVersion(ctx context.Context, reader client.Reader, p v1alpha1.HsmProfile) (string, error) {
-	if p.Vendor != v1alpha1.HsmVendorSoftHSM || p.SecretRef == "" {
+// secretVersion returns the UID and resource version of a SoftHSM profile's PIN Secret or of a utimaco or nshield
+// profile's files Secret, or "" for another profile or a missing Secret. An update that changes nothing keeps the
+// resource version.
+func secretVersion(ctx context.Context, reader client.Reader, p v1alpha1.HsmProfile) (string, error) {
+	name := ""
+	switch {
+	case p.Vendor == v1alpha1.HsmVendorSoftHSM:
+		name = p.SecretRef
+	case isVendorImage(p.Vendor):
+		name = p.FilesRef
+	}
+	if name == "" {
 		return "", nil
 	}
 	s := &corev1.Secret{}
-	err := reader.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: p.SecretRef}, s)
+	err := reader.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, s)
 	if apierrors.IsNotFound(err) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the PIN Secret of hsm profile %s: %w", p.Name, err)
+		return "", fmt.Errorf("read Secret %s of hsm profile %s: %w", name, p.Name, err)
 	}
 	return string(s.UID) + "/" + s.ResourceVersion, nil
 }
@@ -362,7 +376,7 @@ func (r *Reconciler) observeNode(ctx context.Context, a *v1alpha1.Appliance, p v
 	if a.Spec.NodeNamed(p.Node) == nil {
 		return ReasonNodeNotInSpec, nil
 	}
-	name := nodeName(p.Node)
+	name := NodeName(p.Node)
 	kn := &corev1.Node{}
 	err := r.Client.Get(ctx, client.ObjectKey{Name: name}, kn)
 	if apierrors.IsNotFound(err) {
@@ -432,8 +446,8 @@ func deploymentPod(ctx context.Context, reader client.Reader, deploy *appsv1.Dep
 	return nil, nil
 }
 
-// nodeName is the Kubernetes name of the node with the host name host: its first label.
-func nodeName(host string) string {
+// NodeName is the Kubernetes name of the node with the host name host: its first label.
+func NodeName(host string) string {
 	name, _, _ := strings.Cut(host, ".")
 	return name
 }
@@ -502,7 +516,7 @@ func unchanged(spec, observed []v1alpha1.HsmProfile, statuses []v1alpha1.HsmProf
 	for _, s := range statuses {
 		named := func(p v1alpha1.HsmProfile) bool { return p.Name == s.Name }
 		i, j := slices.IndexFunc(spec, named), slices.IndexFunc(observed, named)
-		if i >= 0 && j >= 0 && spec[i] == observed[j] {
+		if i >= 0 && j >= 0 && equality.Semantic.DeepEqual(spec[i], observed[j]) {
 			kept = append(kept, s)
 		}
 	}

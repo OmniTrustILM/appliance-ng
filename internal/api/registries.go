@@ -41,8 +41,9 @@ var (
 	errRegistryNotFound = errors.New("registry not configured")
 )
 
-// registryInUseError refuses removing a registry that a chosen private component pulls from.
-type registryInUseError struct{ component string }
+// registryInUseError refuses removing a registry that a chosen private component or an HSM profile pulls from; from
+// is where the user removes it.
+type registryInUseError struct{ component, from string }
 
 func (e *registryInUseError) Error() string { return e.component + " pulls from the registry" }
 
@@ -147,7 +148,7 @@ func (s *Server) saveRegistry(ctx context.Context, a *v1alpha1.Appliance, host s
 func (s *Server) referenceCredentials(ctx context.Context, host, name string) (bool, error) {
 	entry := v1alpha1.RegistrySpec{Host: host, CredentialsRef: name}
 	var replaced []string
-	changed, err := s.editRegistries(ctx, func(list []v1alpha1.RegistrySpec, _ *v1alpha1.PlatformSpec) ([]v1alpha1.RegistrySpec, error) {
+	changed, err := s.editRegistries(ctx, func(list []v1alpha1.RegistrySpec, _ *v1alpha1.ApplianceSpec) ([]v1alpha1.RegistrySpec, error) {
 		replaced = nil
 		if i := registryIndex(list, host); i >= 0 {
 			replaced = append(replaced, list[i].CredentialsRef)
@@ -163,17 +164,20 @@ func (s *Server) referenceCredentials(ctx context.Context, host, name string) (b
 }
 
 // DeleteRegistry removes a registry from the Appliance and deletes its credentials Secret, unless a chosen private
-// component pulls from it.
+// component or the vendor image of an HSM profile pulls from it.
 func (s *Server) DeleteRegistry(ctx context.Context, req DeleteRegistryRequestObject) (DeleteRegistryResponseObject, error) {
 	host, ok := parseRegistryHost(req.Host)
 	var removed []string
 	// The Appliance stops referencing the credentials before they go.
-	_, err := s.editRegistries(ctx, func(list []v1alpha1.RegistrySpec, p *v1alpha1.PlatformSpec) ([]v1alpha1.RegistrySpec, error) {
+	_, err := s.editRegistries(ctx, func(list []v1alpha1.RegistrySpec, spec *v1alpha1.ApplianceSpec) ([]v1alpha1.RegistrySpec, error) {
 		if !ok || registryIndex(list, host) < 0 {
 			return nil, errRegistryNotFound
 		}
-		if component := s.chosenComponent(p, func(c release.Connector) bool { return c.Private && c.RegistryHost() == host }); component != "" {
-			return nil, &registryInUseError{component}
+		if component := s.chosenComponent(spec.Platform, func(c release.Connector) bool { return c.Private && c.RegistryHost() == host }); component != "" {
+			return nil, &registryInUseError{component, "the components"}
+		}
+		if i := slices.IndexFunc(spec.Hsm, func(p v1alpha1.HsmProfile) bool { return pullsFrom(imageRegistryHost(p.Image), host) }); i >= 0 {
+			return nil, &registryInUseError{"HSM profile " + spec.Hsm[i].Name, "the HSM profiles"}
 		}
 		removed = []string{registrySecretName(host)}
 		return slices.DeleteFunc(list, func(r v1alpha1.RegistrySpec) bool {
@@ -192,7 +196,7 @@ func (s *Server) DeleteRegistry(ctx context.Context, req DeleteRegistryRequestOb
 		return DeleteRegistry404JSONResponse{NotFoundJSONResponse: registryNotFound}, nil
 	case errors.As(err, &inUse):
 		return DeleteRegistry409JSONResponse{ConflictJSONResponse: ConflictJSONResponse{
-			Code: "registry_in_use", Message: "The " + inUse.component + " pulls from this registry; remove it from the components first.",
+			Code: "registry_in_use", Message: "The " + inUse.component + " pulls from this registry; remove it from " + inUse.from + " first.",
 		}}, nil
 	case err != nil:
 		return nil, err
@@ -205,16 +209,16 @@ func (s *Server) DeleteRegistry(ctx context.Context, req DeleteRegistryRequestOb
 	return DeleteRegistry202Response{}, nil
 }
 
-// editRegistries replaces the registries of the Appliance by edit's result, given a copy of them and the platform,
-// and reports whether they changed. An error of edit leaves the Appliance as it is and is returned.
-func (s *Server) editRegistries(ctx context.Context, edit func([]v1alpha1.RegistrySpec, *v1alpha1.PlatformSpec) ([]v1alpha1.RegistrySpec, error)) (bool, error) {
+// editRegistries replaces the registries of the Appliance by edit's result, given a copy of them and the spec, and
+// reports whether they changed. An error of edit leaves the Appliance as it is and is returned.
+func (s *Server) editRegistries(ctx context.Context, edit func([]v1alpha1.RegistrySpec, *v1alpha1.ApplianceSpec) ([]v1alpha1.RegistrySpec, error)) (bool, error) {
 	changed := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		a, err := s.appliance(ctx)
 		if err != nil {
 			return err
 		}
-		next, err := edit(slices.Clone(a.Spec.Registries), a.Spec.Platform)
+		next, err := edit(slices.Clone(a.Spec.Registries), &a.Spec)
 		if err != nil {
 			return err
 		}

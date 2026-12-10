@@ -208,6 +208,7 @@ describe('node actions', () => {
     ['database_on_node', 'x', /only database instance.*restore a backup/i],
     ['replacement_pending', 'x', /replacement has not joined.*add it first/i],
     ['cbom_store_on_node', 'x', /CBOM store.*cannot move it.*take a backup and switch the CBOM repository to external storage/i],
+    ['hsm_key_data_on_node', 'x', /key data of an nShield HSM profile.*remove the nShield profile first/i],
     ['talos_unavailable', 'x', /talos did not answer/i],
     ['unknown_node', 'x', /no longer in the cluster/i],
     ['not_bootstrapped', 'x', /not a cluster yet/i],

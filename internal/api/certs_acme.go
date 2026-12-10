@@ -313,7 +313,7 @@ func invalid(field, message string) *refusal {
 	return &refusal{code: codeInvalid, message: message, field: field}
 }
 
-func derefMap(m *map[string]string) map[string]string {
+func derefMap[V any](m *map[string]V) map[string]V {
 	if m == nil {
 		return nil
 	}

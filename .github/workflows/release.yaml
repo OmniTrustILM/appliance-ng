@@ -71,6 +71,7 @@ jobs:
               echo "::error::release-notes/$version.md is missing."
               exit 1
             fi
+            go run ./cmd/release licences
             registry=ghcr.io/omnitrustilm/appliance-ng
             tag="$version"
           fi

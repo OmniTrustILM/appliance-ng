@@ -35,6 +35,8 @@ const (
 	// The broker listens on a port and answers its probes on the next one.
 	yubiHSMPort = 8059
 	softHSMPort = 8051
+	// networkPort is the broker port of the other network vendors; a pod runs one broker only.
+	networkPort = 8051
 	tokenVolume = "softhsm-tokens"
 	// softHSMTokens is where SoftHSM keeps its token; a volume over its parent would hide it.
 	softHSMTokens = "/var/lib/pkcs11-vendor/tokens"
@@ -43,20 +45,37 @@ const (
 // pinSecretEnv names the version of a SoftHSM profile's PIN Secret in its broker's environment.
 const pinSecretEnv = "SOFTHSM_PIN_SECRET_VERSION"
 
+// secretEnv names the version of the Secret the broker of vendor follows in its environment; "" for none.
+func secretEnv(vendor string) string {
+	switch {
+	case vendor == v1alpha1.HsmVendorSoftHSM:
+		return pinSecretEnv
+	case isVendorImage(vendor):
+		return filesSecretEnv
+	}
+	return ""
+}
+
 // Render returns the Connector of the profile p: the PKCS#11 provider of images with the broker sidecar of the
-// profile's vendor, one replica replaced only after it stops, placed on the profile's node or tag.
+// profile's vendor, one replica replaced only after it stops, placed on the profile's node or tag. The broker of a
+// utimaco or nshield profile runs the profile's own image.
 //
-// pinSecret is the version of a SoftHSM profile's PIN Secret, its UID and resource version. It is part of the sidecar's
-// environment, so a profile removed and added again under its name, or a PIN a restore writes into the Secret, gets a
-// new pod and a new token with that PIN instead of the old one.
-func Render(p v1alpha1.HsmProfile, images release.HsmImages, pinSecret string) (otilm.Connector, error) {
+// secret is the version, UID and resource version, of a SoftHSM profile's PIN Secret or of another network profile's
+// files Secret. It is part of the sidecar's environment, so a profile removed and added again under its name, or a
+// PIN a restore writes into the Secret, gets a new pod and a new token with that PIN instead of the old one, and new
+// vendor files restart the broker.
+func Render(p v1alpha1.HsmProfile, images release.HsmImages, secret string) (otilm.Connector, error) {
 	image := images.Sidecars[p.Vendor]
+	if isVendorImage(p.Vendor) {
+		image = p.Image
+	}
 	if images.Provider == "" || image == "" {
 		return otilm.Connector{}, fmt.Errorf("hsm profile %s: the release has no images for vendor %s", p.Name, p.Vendor)
 	}
 	var sidecar corev1.Container
 	var port int
 	var volumes []otilm.VolumeSpec
+	var err error
 	switch p.Vendor {
 	case v1alpha1.HsmVendorYubiHSM:
 		// The API validates this, but an Appliance applied directly is not: without its node the pod could take a
@@ -81,7 +100,12 @@ func Render(p v1alpha1.HsmProfile, images release.HsmImages, pinSecret string) (
 		// The security officer PIN stays the image's default: SoftHSM is a test token.
 		sidecar.Env = append(sidecar.Env, corev1.EnvVar{Name: "SOFTHSM_USER_PIN", ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: p.SecretRef}, Key: PINKey},
-		}}, corev1.EnvVar{Name: pinSecretEnv, Value: pinSecret})
+		}}, corev1.EnvVar{Name: pinSecretEnv, Value: secret})
+	case v1alpha1.HsmVendorUtimaco, v1alpha1.HsmVendorNShield:
+		port = networkPort
+		if sidecar, err = vendorBroker(p, port, secret); err != nil {
+			return otilm.Connector{}, err
+		}
 	default:
 		return otilm.Connector{}, fmt.Errorf("hsm profile %s: unknown vendor %s", p.Name, p.Vendor)
 	}
@@ -92,7 +116,7 @@ func Render(p v1alpha1.HsmProfile, images release.HsmImages, pinSecret string) (
 
 	provider, digest, _ := strings.Cut(images.Provider, "@")
 	repository, tag := platform.SplitTag(provider)
-	return otilm.Connector{
+	c := otilm.Connector{
 		TypeMeta:   metav1.TypeMeta{APIVersion: otilm.GroupVersion.String(), Kind: "Connector"},
 		ObjectMeta: metav1.ObjectMeta{Name: "hsm-" + p.Name, Namespace: Namespace},
 		Spec: otilm.ConnectorSpec{
@@ -116,7 +140,16 @@ func Render(p v1alpha1.HsmProfile, images release.HsmImages, pinSecret string) (
 				AuthType:    otilm.AuthTypeNone,
 			},
 		},
-	}, nil
+	}
+	if isVendorImage(p.Vendor) {
+		withVendorPod(&c.Spec, p)
+	}
+	return c, nil
+}
+
+// isVendorImage tells whether the broker of vendor runs an image the customer supplies rather than one of the release.
+func isVendorImage(vendor string) bool {
+	return vendor == v1alpha1.HsmVendorUtimaco || vendor == v1alpha1.HsmVendorNShield
 }
 
 // configProfile is an entry of the provider's PKCS11_PROFILES: a profile served by the broker at endpoint.
