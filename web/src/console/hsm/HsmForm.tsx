@@ -98,6 +98,12 @@ type HsmFormProps = Readonly<{
   onCancel: () => void;
 }>;
 
+/** Whether an edit keeps the stored PIN, and whether that PIN cannot change: a SoftHSM test token keeps the PIN it was created with. */
+function pinRules(editing: HsmProfile | undefined, kind: Kind, vendor: HsmProfile['vendor']) {
+  const keepsPin = Boolean(editing?.pinSet) && kind === editing?.kind && vendor === editing?.vendor;
+  return { keepsPin, fixedPin: keepsPin && vendor === 'softhsm' };
+}
+
 /** Adds an HSM profile or, when `editing`, changes one; the PIN is never shown, and an empty one keeps the stored PIN. */
 export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes, onSaved, onCancel }: HsmFormProps) {
   // The list the form was opened on: a save over a list changed since is refused, not merged.
@@ -123,10 +129,8 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const missingNode = node && !nodeNames.includes(node);
   const tags = tagChoices(nodes, nodeTag);
   const vendor: HsmProfile['vendor'] = usb ? 'yubihsm' : networkVendor;
-  const keepsPin = Boolean(editing?.pinSet) && kind === editing?.kind && vendor === editing?.vendor;
+  const { keepsPin, fixedPin } = pinRules(editing, kind, vendor);
   const needsPin = !keepsPin;
-  // A SoftHSM test token keeps the PIN it was created with.
-  const fixedPin = keepsPin && vendor === 'softhsm';
   const losesKeys = losesTokenKeys(editing, kind, vendor, nodeTag);
   const vendorProfile = isVendorProfile(vendor);
   const definition = vendorProfile ? vendorDefinitions[vendor] : undefined;
