@@ -271,7 +271,7 @@ describe('HsmPage', () => {
       [`GET ${HSM}`]: list([yubi]),
       'GET /appliance/api/v1/cluster': [200, cluster],
       [`POST ${HSM}/yubi-1/test`]: (body) => ((body as { selfTest?: boolean } | undefined)?.selfTest
-        ? [200, { ok: false, token: 'UP', reason: 'sign' }]
+        ? [200, { ok: false, token: 'UP', reason: 'sign', testedToken: 'cluster-0' }]
         : [200, { ok: true, token: 'UP' }]),
     });
     render(<HsmPage />);
@@ -279,7 +279,7 @@ describe('HsmPage', () => {
     expect(await screen.findByText(/the token is up/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('checkbox', { name: /also generate a key, sign and destroy it/i }));
     await userEvent.click(screen.getByRole('button', { name: 'Test yubi-1' }));
-    expect(await screen.findByText(/signing with the generated key failed/i)).toBeInTheDocument();
+    expect(await screen.findByText(/signing with the generated key failed\. the token is up\. the self test used the token cluster-0\./i)).toBeInTheDocument();
     expect(sent[`POST ${HSM}/yubi-1/test`]).toEqual([{ selfTest: false }, { selfTest: true }]);
   });
 
@@ -504,5 +504,173 @@ describe('HsmPage', () => {
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
     await vi.waitFor(() => expect(screen.queryByText('yubi-1')).not.toBeInTheDocument());
     expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'soft-1', kind: 'network', vendor: 'softhsm', nodeTag: 'hsm' }], version: 'v1' }]);
+  });
+});
+
+describe('HsmPage network vendors', () => {
+  const PREFLIGHT = `${HSM}/preflight`;
+  const digest = `registry.example.com/hsm/client@sha256:${'a'.repeat(64)}`;
+  const utimaco = {
+    name: 'ut-1', kind: 'network', vendor: 'utimaco', nodeTag: 'hsm', pinSet: true, image: digest,
+    files: [{ name: 'cs_pkcs11_R3.cfg', size: 2048 }],
+  };
+  const nshield = {
+    name: 'ns-1', kind: 'network', vendor: 'nshield', pinSet: true, image: digest,
+    settings: { host: 'hsm.example.com', esn: '1234-5678-9ABC', knetiHash: 'b'.repeat(40) },
+    files: [{ name: 'world', size: 10 }, { name: 'module_1234-5678-9ABC', size: 20 }],
+  };
+  const canary = 'CANARY-SECRET-CONTENT';
+  const config = () => new File([canary], 'my.cfg');
+  const routes = (preflight: unknown, items: object[] = []) => ({
+    [`GET ${HSM}`]: list(items),
+    'GET /appliance/api/v1/cluster': [200, cluster],
+    [`PUT ${HSM}`]: [202],
+    [`POST ${PREFLIGHT}`]: [200, preflight],
+  } as Parameters<typeof stubApi>[0]);
+
+  async function startUtimaco() {
+    await screen.findByText(/no hsm profiles/i);
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+    await userEvent.selectOptions(screen.getByLabelText('Vendor'), 'utimaco');
+    await userEvent.type(screen.getByLabelText('Name'), 'ut-1');
+    await userEvent.type(screen.getByLabelText('PIN'), '1234');
+    await userEvent.type(screen.getByLabelText('Vendor image'), digest);
+    await userEvent.upload(screen.getByLabelText('cs_pkcs11_R3.cfg'), config());
+  }
+
+  it('lists the required files of each vendor with a description', async () => {
+    stubApi(routes({ ok: true, warnings: [] }));
+    render(<HsmPage />);
+    await screen.findByText(/no hsm profiles/i);
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+    await userEvent.selectOptions(screen.getByLabelText('Vendor'), 'utimaco');
+    expect(screen.getByLabelText('cs_pkcs11_R3.cfg')).toBeInTheDocument();
+    expect(screen.getByText(/one \[HSMCluster\] block per slot/)).toBeInTheDocument();
+    expect(screen.getByText(/finalized image/i)).toHaveTextContent(/Registries page/);
+    await userEvent.selectOptions(screen.getByLabelText('Vendor'), 'nshield');
+    expect(screen.getByLabelText('world')).toBeInTheDocument();
+    expect(screen.getByLabelText('module_<ESN>')).toBeInTheDocument();
+    expect(screen.getByLabelText('softcard_<hash> (optional)')).toBeInTheDocument();
+    expect(screen.getByLabelText('cardlist (optional)')).toBeInTheDocument();
+    for (const label of ['Appliance host', 'Appliance port', 'ESN', 'KNETI hash']) expect(screen.getByLabelText(label)).toBeInTheDocument();
+  });
+
+  it('says that the key data of an nShield profile is not in backups', async () => {
+    stubApi(routes({ ok: true, warnings: [] }));
+    render(<HsmPage />);
+    await screen.findByText(/no hsm profiles/i);
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+    await userEvent.selectOptions(screen.getByLabelText('Vendor'), 'utimaco');
+    expect(screen.queryByText(/not in backups/i)).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Vendor'), 'nshield');
+    expect(screen.getByText(/key data of an nShield profile stays on the node and is not in backups/i)).toBeInTheDocument();
+  });
+
+  it('blocks the save and shows the reason when the pre-flight check fails', async () => {
+    const { sent } = stubApi(routes({ ok: false, field: 'files', name: 'cs_pkcs11_R3.cfg', reason: 'cs_pkcs11_R3.cfg: has no [HSMCluster] block', warnings: [] }));
+    render(<HsmPage />);
+    await startUtimaco();
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('has no [HSMCluster] block');
+    expect(alert.textContent).not.toContain('(file cs_pkcs11_R3.cfg)');
+    expect(sent[`PUT ${HSM}`]).toBeUndefined();
+    expect(screen.getByRole('button', { name: 'Add the profile' })).toBeEnabled();
+  });
+
+  it('shows a warning of the check and goes on with the save, sending the files as base64', async () => {
+    const warning = 'The registry registry.example.com is not on the Registries page, so the nodes pull the image without credentials.';
+    const { sent } = stubApi(routes({ ok: true, warnings: [warning] }));
+    render(<HsmPage />);
+    await startUtimaco();
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+    const body = { name: 'ut-1', kind: 'network', vendor: 'utimaco', image: digest, settings: {}, pin: '1234', files: { 'cs_pkcs11_R3.cfg': btoa(canary) } };
+    expect(sent[`POST ${PREFLIGHT}`]).toEqual([{ ...body, pin: undefined }]);
+    expect(JSON.stringify(sent[`POST ${PREFLIGHT}`])).not.toContain('pin');
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [body], version: 'v1' }]);
+  });
+
+  it('names the subject of a failed check when the reason does not', async () => {
+    stubApi(routes({ ok: false, field: 'settings', name: 'host', reason: 'Enter an address', warnings: [] }));
+    render(<HsmPage />);
+    await startUtimaco();
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter an address (setting host)');
+  });
+
+  it('stops with a plain error when a chosen file can no longer be read', async () => {
+    const { sent } = stubApi(routes({ ok: true, warnings: [] }));
+    render(<HsmPage />);
+    await startUtimaco();
+    vi.spyOn(File.prototype, 'arrayBuffer').mockRejectedValueOnce(new Error('gone'));
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be read');
+    expect(sent[`PUT ${HSM}`]).toBeUndefined();
+    expect(screen.getByRole('button', { name: 'Add the profile' })).toBeEnabled();
+  });
+
+  it('never renders the content of a file', async () => {
+    stubApi(routes({ ok: true, warnings: [] }));
+    render(<HsmPage />);
+    await startUtimaco();
+    expect(screen.getByText('my.cfg')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Add the profile' }));
+    await screen.findByText(/the change is saved/i);
+    expect(document.body.innerHTML).not.toContain(canary);
+    expect(document.body.innerHTML).not.toContain(btoa(canary));
+  });
+
+  it('keeps the image and settings of the vendor profiles when another profile is saved', async () => {
+    const { sent } = stubApi(routes({ ok: true, warnings: [] }, [yubi, utimaco, nshield]));
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm2.example.com');
+    await userEvent.click(screen.getByRole('button', { name: 'Save the profile' }));
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{
+      items: [
+        { name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm2.example.com' },
+        { name: 'ut-1', kind: 'network', vendor: 'utimaco', nodeTag: 'hsm', image: digest },
+        { name: 'ns-1', kind: 'network', vendor: 'nshield', image: digest, settings: nshield.settings },
+      ],
+      version: 'v1',
+    }]);
+    expect(sent[`POST ${PREFLIGHT}`]).toBeUndefined();
+  });
+
+  it('shows the stored files, keeps them on an edit without files and checks a changed image', async () => {
+    const { sent } = stubApi(routes({ ok: true, warnings: [] }, [utimaco]));
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit ut-1' }));
+    expect(screen.getByText(/cs_pkcs11_R3.cfg \(2 KiB\)/)).toBeInTheDocument();
+    const image = `registry.example.com/hsm/client@sha256:${'c'.repeat(64)}`;
+    await userEvent.clear(screen.getByLabelText('Vendor image'));
+    await userEvent.type(screen.getByLabelText('Vendor image'), image);
+    await userEvent.click(screen.getByRole('button', { name: 'Save the profile' }));
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    const item = { name: 'ut-1', kind: 'network', vendor: 'utimaco', nodeTag: 'hsm', image, settings: {} };
+    expect(sent[`POST ${PREFLIGHT}`]).toEqual([item]);
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [item], version: 'v1' }]);
+  });
+
+  it('needs the nShield settings and every required file before it saves', async () => {
+    stubApi(routes({ ok: true, warnings: [] }));
+    render(<HsmPage />);
+    await screen.findByText(/no hsm profiles/i);
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'network');
+    await userEvent.selectOptions(screen.getByLabelText('Vendor'), 'nshield');
+    await userEvent.type(screen.getByLabelText('Name'), 'ns-2');
+    await userEvent.type(screen.getByLabelText('PIN'), '1234');
+    await userEvent.type(screen.getByLabelText('Vendor image'), digest);
+    const save = screen.getByRole('button', { name: 'Add the profile' });
+    expect(save).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Appliance host'), 'hsm.example.com');
+    await userEvent.type(screen.getByLabelText('ESN'), '1234-5678-9ABC');
+    await userEvent.type(screen.getByLabelText('KNETI hash'), 'b'.repeat(40));
+    await userEvent.upload(screen.getByLabelText('world'), new File(['w'], 'world'));
+    expect(save).toBeDisabled();
+    await userEvent.upload(screen.getByLabelText('module_<ESN>'), new File(['m'], 'module_1234-5678-9ABC'));
+    expect(save).toBeEnabled();
   });
 });

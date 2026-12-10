@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot test: boots the appliance offline, drives the onboarding wizard through its API and waits until it is ready.
 #
-#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] [TPM=1 [TPM_LOSS=1]] [HSM=softhsm|yubihsm [HSM_REPLUG=1] [HSM_REBOOT=1]] run.sh <iso|qcow2> <arch>
+#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] [TPM=1 [TPM_LOSS=1]] [HSM=softhsm|yubihsm|utimaco [HSM_REPLUG=1] [HSM_REBOOT=1]] run.sh <iso|qcow2> <arch>
 #
 # The VM gets a random setup code preset through SMBIOS. While the node waits in maintenance mode, no resource Talos
 # serves without credentials may show the preset. test/boot/drive then answers both wizard parts, checks the
@@ -101,6 +101,17 @@
 # the appliance is ready again the profile must be available and pass the self test with nothing saved again. HSM
 # runs apart from CLUSTER=1, RESTORE=1, TPM_LOSS=1, PLATFORM_UPDATE=1 and SYSTEM_UPDATE=1, and prints
 # "PASS <seconds> hsm <seconds>".
+# HSM=utimaco runs the Utimaco CryptoServer simulator image UTIMACO_SIM_IMAGE in a container on the host, its token
+# initialised with the user PIN in UTIMACO_PIN, and publishes its port 3001 at 127.0.0.1:3001+PORT_OFFSET. The VM gets
+# EGRESS=1 (see vm.sh): it reaches that port at the gateway 10.0.2.2 and pulls the vendor sidecar image
+# UTIMACO_SIDECAR_IMAGE, named by digest, from its registry with the credentials in CONTAINER_REGISTRY_USERNAME and
+# CONTAINER_REGISTRY_PASSWORD. The run writes a cs_pkcs11_R3.cfg whose Devices is the simulator as the VM sees it;
+# drive adds that registry with those credentials, runs the pre-flight, which must pass, saves the network profile
+# boot-utimaco with the image and the file, waits until it is available and runs its self test as for HSM=softhsm. No
+# answer may hold the PIN or the file's content, and the leak check covers the PIN, a marker line of the file and the
+# registry password. The simulator is licensed and only runs on amd64 (its server is a 32-bit x86 program that hangs
+# under emulation), so HSM=utimaco runs on an amd64 Linux host with KVM only and has no CI job: like HSM=yubihsm it is
+# run by hand. The PIN and the password are never printed.
 # Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with TPM_LOSS=1 "PASS <seconds>
 # locked out <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
 # <seconds> updated <seconds> rolled back <seconds>", with SYSTEM_UPDATE=1 "PASS <seconds> system updated <seconds>
@@ -200,6 +211,8 @@ THAW_SECONDS="${THAW_SECONDS:-90}"
 if [[ "$CLUSTER" == 1 ]]; then HOST_ALIAS=$SEGMENT_NET.2; fi
 # Seconds of probing before the loss.
 BASELINE_SECONDS=30
+# HSM=utimaco: seconds the simulator has to initialise its token.
+UTIMACO_TIMEOUT=300
 
 usage() { sed -n '4p' "$0" >&2; exit 2; }
 [[ $# -eq 2 ]] || usage
@@ -216,6 +229,8 @@ updated="" rolled_back=""
 system_bundle="${SYSTEM_BUNDLE_FILE:-$REPO/out/$arch/system-update.tar}"
 system_updated="" rebooted="" power_cycled=""
 hsm_tested="" hsm_pin=""
+# HSM=utimaco: the simulator's container, its host port, the marker line of the cfg and the registry password.
+utimaco_container="" utimaco_port=$((3001 + PORT_OFFSET)) utimaco_marker="" registry_password=""
 
 export CPUS=4 MEM=12G DISK=50G
 first_dir="$REPO/out/boot/$arch-$media"
@@ -241,8 +256,11 @@ setup_cert="$dir/setup-cert.pem"
 # The ILM administrator's credential, kept for RESTORE=1, and the password it is encrypted with.
 p12_file="$dir/admin.p12"
 p12_password_file="$dir/admin.p12.password"
-# The HSM profile's PIN, drawn for HSM=softhsm, YUBIHSM_PIN for HSM=yubihsm.
+# The HSM profile's PIN, drawn for HSM=softhsm, YUBIHSM_PIN for HSM=yubihsm, UTIMACO_PIN for HSM=utimaco.
 hsm_pin_file="$dir/hsm.pin"
+# HSM=utimaco: the vendor file of the profile and the password of the sidecar image's registry.
+utimaco_cfg="$dir/cs_pkcs11_R3.cfg"
+registry_password_file="$dir/registry.password"
 restored_kit_file="$restore_dir/recovery-kit.tar.age"
 client_secret_file="$restore_dir/oidc-client.secret"
 backup_file=""
@@ -272,15 +290,17 @@ sha256() { # sha256 <text>: prints the hex SHA-256 of text
 }
 
 # leaked prints whether a serial log holds key material, dump content, a disk passphrase or a secret of the wizard, the
-# kit, the targets, the ILM administrator's credential, the ILM client or the HSM PIN. The patterns go to grep in a
-# file only the user reads, never on its command line; without that file every log counts as leaked.
+# kit, the targets, the ILM administrator's credential, the ILM client, the HSM PIN, the marker line of the Utimaco
+# cfg or the registry password. The patterns go to grep in a file only the user reads, never on its command line;
+# without that file every log counts as leaked.
 leaked() {
   local patterns secret client="$client_secret" found=1
   # A check that failed after drive kept the ILM client's secret still has its serial logs scanned for it.
   if [[ -z "$client" && -s "$client_secret_file" ]]; then client="$(cat "$client_secret_file")"; fi
   patterns="$(umask 077 && mktemp)" || return 0
   for secret in "${LEAK_PATTERNS[@]}" "${earlier[@]}" "${node_codes[@]}" "$code" "$code_hash" "$password" "$seed" \
-    "$kit_passphrase" "$sftp_password" "$s3_secret" "$p12_password" "$client" "$hsm_pin"; do
+    "$kit_passphrase" "$sftp_password" "$s3_secret" "$p12_password" "$client" "$hsm_pin" "$utimaco_marker" \
+    "$registry_password"; do
     if [[ -n "$secret" ]]; then printf '%s\n' "$secret" >>"$patterns" || { rm -f "$patterns"; return 0; }; fi
   done
   if grep -qF -f "$patterns" "${serials[@]}" 2>/dev/null || grep -qaE "$DISK_PASSPHRASE" "${serials[@]}" 2>/dev/null; then
@@ -656,17 +676,62 @@ system_update_test() {
   drive_marker --present
 }
 
-# drive_hsm [<flag>...]: runs drive hsm for the HSM profile of the vendor HSM with the PIN in hsm_pin_file
+# drive_hsm [<flag>...]: runs drive hsm for the HSM profile of the vendor HSM with the PIN in hsm_pin_file, for
+# HSM=utimaco with the sidecar image, its registry's credentials and the cfg
 drive_hsm() {
+  local vendor=()
+  if [[ "$HSM" == utimaco ]]; then
+    vendor=(--image "$UTIMACO_SIDECAR_IMAGE" --vendor-file "$utimaco_cfg"
+      --registry-user "$CONTAINER_REGISTRY_USERNAME" --registry-password-file "$registry_password_file")
+  fi
   "$drive" hsm --url "$CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file" \
-    --host-name "$host" --vendor "$HSM" --pin-file "$hsm_pin_file" --name "$host" "$@" >&2 ||
-    fail "drive hsm $* failed"
+    --host-name "$host" --vendor "$HSM" --pin-file "$hsm_pin_file" --name "$host" ${vendor[@]+"${vendor[@]}"} "$@" \
+    >&2 || fail "drive hsm $* failed"
+}
+
+# write_utimaco_cfg writes the cs_pkcs11_R3.cfg of the profile, its one device the simulator at the gateway, where the
+# VM reaches the host, and a marker line drawn for the run that the leak check looks for.
+write_utimaco_cfg() {
+  utimaco_marker="boot test $(random "$SECRET_ALPHABET" 24)" || fail "could not draw the cfg's marker"
+  cat >"$utimaco_cfg" <<CFG || fail "could not write $utimaco_cfg"
+# $utimaco_marker
+[Global]
+Logging = 0
+SlotCount = 10
+ConnectionTimeout = 5000
+CommandTimeout = 300000
+KeysExternal = false
+KeepAlive = true
+
+[HSMCluster]
+ClusterID = 0000
+Devices = $utimaco_port@$GATEWAY
+CFG
+}
+
+# start_utimaco runs the Utimaco simulator with the PIN of the profile as its token's user PIN and waits until its
+# token is initialised.
+start_utimaco() {
+  local deadline=$((SECONDS + UTIMACO_TIMEOUT))
+  utimaco_container="ilm-boot-utimaco-$PORT_OFFSET"
+  docker rm -f "$utimaco_container" >/dev/null 2>&1 || true
+  # The PIN reaches the container through the environment, never a command line.
+  UTIMACO_USER_PIN="$hsm_pin" docker run -d --name "$utimaco_container" --platform linux/amd64 -e UTIMACO_USER_PIN \
+    -p "127.0.0.1:$utimaco_port:3001" "$UTIMACO_SIM_IMAGE" >/dev/null || fail "could not start $UTIMACO_SIM_IMAGE"
+  until docker exec "$utimaco_container" test -f /export/.ready 2>/dev/null; do
+    [[ "$(docker inspect -f '{{.State.Running}}' "$utimaco_container" 2>/dev/null)" == true ]] ||
+      fail "the Utimaco simulator exited before its token was initialised"
+    ((SECONDS < deadline)) || fail "the Utimaco simulator did not initialise its token within ${UTIMACO_TIMEOUT}s"
+    sleep 2
+  done
+  log "Utimaco simulator ready at 127.0.0.1:$utimaco_port"
 }
 
 # hsm_test saves the HSM profile and runs its self test, with HSM_REPLUG=1 after a re-plug of the YubiHSM too, and
 # with HSM_REBOOT=1 once more after the VM was powered off and on.
 hsm_test() {
   local start=$SECONDS replug=()
+  if [[ "$HSM" == utimaco ]]; then start_utimaco; fi
   if [[ "$HSM_REPLUG" == 1 ]]; then replug=(--replug); fi
   drive_hsm ${replug[@]+"${replug[@]}"}
   if [[ "$HSM_REBOOT" == 1 ]]; then
@@ -1211,7 +1276,22 @@ case "$HSM" in
     [[ -n "${YUBIHSM_PIN:-}" ]] || fail "HSM=yubihsm needs the YubiHSM's PIN in YUBIHSM_PIN"
     # The PIN stays out of the environment of the processes the run starts, the VMs among them.
     hsm_pin="$YUBIHSM_PIN" && unset YUBIHSM_PIN ;;
-  *) fail "HSM is softhsm or yubihsm" ;;
+  utimaco) [[ "$(uname -s)/$(uname -m)/$arch" == Linux/x86_64/amd64 ]] ||
+      fail "HSM=utimaco runs on an amd64 Linux host for arch amd64 only: the Utimaco simulator hangs under emulation"
+    [[ "$HSM_REPLUG" == 0 ]] || fail "HSM_REPLUG=1 needs HSM=yubihsm"
+    command -v docker >/dev/null || fail "HSM=utimaco needs docker to run the Utimaco simulator"
+    [[ -n "${UTIMACO_SIM_IMAGE:-}" ]] || fail "HSM=utimaco needs the Utimaco simulator image in UTIMACO_SIM_IMAGE"
+    [[ "${UTIMACO_SIDECAR_IMAGE:-}" =~ ^([^/@[:space:]]*[.:][^/@[:space:]]*|localhost)/[^@[:space:]]+@sha256:[a-f0-9]{64}$ ]] ||
+      fail "HSM=utimaco needs the vendor sidecar image by registry host and digest in UTIMACO_SIDECAR_IMAGE"
+    [[ -n "${CONTAINER_REGISTRY_USERNAME:-}" && -n "${CONTAINER_REGISTRY_PASSWORD:-}" ]] ||
+      fail "HSM=utimaco needs CONTAINER_REGISTRY_USERNAME and CONTAINER_REGISTRY_PASSWORD for the sidecar image"
+    [[ -n "${UTIMACO_PIN:-}" ]] || fail "HSM=utimaco needs the token's user PIN in UTIMACO_PIN"
+    # The PIN and the password stay out of the environment of the processes the run starts, the VMs among them.
+    hsm_pin="$UTIMACO_PIN" registry_password="$CONTAINER_REGISTRY_PASSWORD"
+    unset UTIMACO_PIN CONTAINER_REGISTRY_PASSWORD
+    # vm.sh: the VM reaches the simulator on the host and the sidecar image's registry.
+    export EGRESS=1 ;;
+  *) fail "HSM is softhsm, yubihsm or utimaco" ;;
 esac
 if [[ "$HSM" != 0 && ( "$CLUSTER$RESTORE$PLATFORM_UPDATE$SYSTEM_UPDATE" != 0000 || "$SECUREBOOT" == wrongkey ) ]]; then
   fail "HSM runs apart from CLUSTER=1, RESTORE=1, TPM_LOSS=1, PLATFORM_UPDATE=1, SYSTEM_UPDATE=1 and SECUREBOOT=wrongkey"
@@ -1262,7 +1342,8 @@ if [[ "$BUNDLE" == 1 ]]; then
   bundle_image="$ZOT/${curl_refs%:*}@$curl_digest"
 fi
 trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret_file" "$p12_file" \
-    "$p12_password_file" "$restored_kit_file" "$client_secret_file" "$hsm_pin_file"
+    "$p12_password_file" "$restored_kit_file" "$client_secret_file" "$hsm_pin_file" "$registry_password_file"
+  if [[ -n "$utimaco_container" ]]; then docker rm -f "$utimaco_container" >/dev/null 2>&1 || true; fi
   if [[ -n "$targets_pid" ]]; then kill "$targets_pid" 2>/dev/null || true; fi
   if [[ -n "$unfreeze_pid" ]]; then kill "$unfreeze_pid" 2>/dev/null || true; fi
   if [[ ${#thaw_pids[@]} -gt 0 ]]; then kill "${thaw_pids[@]}" 2>/dev/null || true; fi
@@ -1275,8 +1356,9 @@ trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret
 if [[ "$SECUREBOOT" == wrongkey ]]; then wrongkey_test; fi
 (umask 077 && printf '%s' "$kit_passphrase" >"$kit_passphrase_file" &&
   printf '%s' "$sftp_password" >"$sftp_password_file" && printf '%s' "$s3_secret" >"$s3_secret_file" &&
-  printf '%s' "$p12_password" >"$p12_password_file" && printf '%s' "$hsm_pin" >"$hsm_pin_file") ||
-  fail "could not write the secret files"
+  printf '%s' "$p12_password" >"$p12_password_file" && printf '%s' "$hsm_pin" >"$hsm_pin_file" &&
+  printf '%s' "$registry_password" >"$registry_password_file") || fail "could not write the secret files"
+if [[ "$HSM" == utimaco ]]; then write_utimaco_cfg; fi
 start_vm
 until_ready "$READY_TIMEOUT" set_up wizard_part2
 ui_answers

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -82,8 +83,8 @@ func TestHsmAPINeverReturnsPIN(t *testing.T) {
 		}
 	}
 	spec := getAppliance(t).Spec.Hsm
-	if len(spec) != 2 || spec[0] != (v1alpha1.HsmProfile{Name: "yubi-1", Kind: "usb", Vendor: "yubihsm", Node: testHsmNode, SecretRef: "hsm-yubi-1-pin"}) ||
-		spec[1] != (v1alpha1.HsmProfile{Name: "soft", Kind: "network", Vendor: "softhsm", SecretRef: "hsm-soft-pin"}) {
+	if len(spec) != 2 || !reflect.DeepEqual(spec[0], v1alpha1.HsmProfile{Name: "yubi-1", Kind: "usb", Vendor: "yubihsm", Node: testHsmNode, SecretRef: "hsm-yubi-1-pin"}) ||
+		!reflect.DeepEqual(spec[1], v1alpha1.HsmProfile{Name: "soft", Kind: "network", Vendor: "softhsm", SecretRef: "hsm-soft-pin"}) {
 		t.Fatalf("spec.hsm %+v", spec)
 	}
 	if e := h.entry(string(AuditEntryActionHsmSet)); e.Details["profiles"] != "soft,yubi-1" || len(e.Paths) != 1 || e.Paths[0] != "spec.hsm" {
@@ -256,6 +257,8 @@ type fakeHsm struct {
 	pods                      int
 	used                      []string
 	selfTests                 []string
+	// tested is the token the self test reports it tested.
+	tested string
 }
 
 func (f *fakeHsm) Pod(_ context.Context, p v1alpha1.HsmProfile) (*corev1.Pod, error) {
@@ -271,10 +274,10 @@ func (f *fakeHsm) Token(_ context.Context, pod *corev1.Pod, _ string) (string, e
 	return f.token, f.tokenErr
 }
 
-func (f *fakeHsm) SelfTest(_ context.Context, pod *corev1.Pod, profile, pin string) error {
+func (f *fakeHsm) SelfTest(_ context.Context, pod *corev1.Pod, profile, pin string) (string, error) {
 	f.used = append(f.used, pod.Name)
 	f.selfTests = append(f.selfTests, profile+" with "+pin)
-	return f.testErr
+	return f.tested, f.testErr
 }
 
 func TestHsmTest(t *testing.T) {
@@ -310,8 +313,9 @@ func TestHsmTest(t *testing.T) {
 		t.Errorf("token test %+v, self tests %v", r, f.selfTests)
 	}
 	f.used = nil
-	if r := result(HsmTestRequest{SelfTest: ptr(true)}); !r.Ok || len(f.selfTests) != 1 || f.selfTests[0] != "yubi-1 with "+hsmPIN {
-		t.Errorf("self test %+v, self tests %d", r, len(f.selfTests))
+	f.tested = "slot-0"
+	if r := result(HsmTestRequest{SelfTest: ptr(true)}); !r.Ok || len(f.selfTests) != 1 || f.selfTests[0] != "yubi-1 with "+hsmPIN || deref(r.TestedToken) != "slot-0" {
+		t.Errorf("self test %+v, self tests %d, want the tested token named", r, len(f.selfTests))
 	}
 	if len(f.used) != 2 || f.used[0] != f.used[1] {
 		t.Errorf("token and self test ran against pods %v, want both against one", f.used)

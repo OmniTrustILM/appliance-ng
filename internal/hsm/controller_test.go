@@ -667,3 +667,47 @@ func TestASoftHSMProfileFollowsItsPINSecret(t *testing.T) {
 		t.Errorf("after the Secret was created anew the sidecar names %q, want a version of secret-2", got)
 	}
 }
+
+// TestAnNShieldProfileKeepsItsKeyData creates the key data claim of an nShield profile, which no owner deletes, and
+// keeps it once the profile is removed: it holds the profile's key blobs. The broker follows its files Secret.
+func TestAnNShieldProfileKeepsItsKeyData(t *testing.T) {
+	ctx := context.Background()
+	shield := vendorProfile(v1alpha1.HsmVendorNShield)
+	h := newHarness(t, usb("yubi-1", "n1.example.com"), shield)
+	files := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: shield.FilesRef, UID: "files-1"}}
+	if err := h.c.Create(ctx, files); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+
+	claim := &corev1.PersistentVolumeClaim{}
+	if err := h.c.Get(ctx, client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-a-kmdata"}, claim); err != nil {
+		t.Fatalf("the key data claim: %v", err)
+	}
+	if len(claim.OwnerReferences) != 0 {
+		t.Errorf("claim owners %v, want none: removing the profile must not delete its key blobs", claim.OwnerReferences)
+	}
+	c := &otilm.Connector{}
+	if err := h.c.Get(ctx, client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-a"}, c); err != nil {
+		t.Fatal(err)
+	}
+	if env := envOf(c.Spec.Sidecars[0]); !strings.HasPrefix(env["PKCS11_VENDOR_FILES_VERSION"].Value, "files-1/") {
+		t.Errorf("broker env %v, want the version of the files Secret", c.Spec.Sidecars[0].Env)
+	}
+
+	a := &v1alpha1.Appliance{}
+	if err := h.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		t.Fatal(err)
+	}
+	a.Spec.Hsm = a.Spec.Hsm[:1]
+	if err := h.c.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if err := h.c.Get(ctx, client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-a"}, c); !apierrors.IsNotFound(err) {
+		t.Errorf("connector of the removed profile: %v, want it deleted", err)
+	}
+	if err := h.c.Get(ctx, client.ObjectKeyFromObject(claim), claim); err != nil {
+		t.Errorf("key data claim of the removed profile: %v, want it kept", err)
+	}
+}

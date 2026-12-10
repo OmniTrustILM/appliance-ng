@@ -847,7 +847,7 @@ func cbomAppliance(storage string) *v1alpha1.Appliance {
 // storeClaim is the CBOM store's claim on ilm4, in phase.
 func storeClaim(phase corev1.PersistentVolumeClaimPhase) *corev1.PersistentVolumeClaim {
 	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Namespace: cbom.Namespace, Name: cbom.StoreClaim, Annotations: map[string]string{selectedNodeAnnotation: "ilm4"}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: cbom.Namespace, Name: cbom.StoreClaim, Annotations: map[string]string{SelectedNodeAnnotation: "ilm4"}},
 		Status:     corev1.PersistentVolumeClaimStatus{Phase: phase},
 	}
 }
@@ -1054,7 +1054,7 @@ func TestActionRefusals(t *testing.T) {
 	}
 	w.create(pending)
 	w.create(&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
-		Namespace: platform.Namespace, Name: "ilm-db-2", Annotations: map[string]string{selectedNodeAnnotation: "ilm2"},
+		Namespace: platform.Namespace, Name: "ilm-db-2", Annotations: map[string]string{SelectedNodeAnnotation: "ilm2"},
 	}})
 	wantReason(t, w.jobs.Start(ctx, v1alpha1.NodeActionReplace, "ilm2.example.com", "admin"), ReasonDatabaseOnNode)
 	if err := w.c.Delete(ctx, pending); err != nil {

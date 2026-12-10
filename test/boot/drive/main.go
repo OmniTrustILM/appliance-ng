@@ -42,7 +42,8 @@
 //	            [--kube-addr <host:port>] [--kube-server-name <name>] [--name <fqdn>] [--via <host:port>]...
 //	drive kubeconfig --kit <file> --passphrase-file <file> --out <file>
 //	drive hsm --url <console> --user <user> --password <password> --seed-file <file> --host-name <fqdn>
-//	            --vendor softhsm|yubihsm --pin-file <file> [--name <node fqdn>] [--present] [--replug]
+//	            --vendor softhsm|yubihsm|utimaco --pin-file <file> [--name <node fqdn>] [--present] [--replug]
+//	            [--image <ref> --vendor-file <file>... [--registry-user <user> --registry-password-file <file>]]
 //	drive probe start|stop|report --dir <dir> [--url <console> --host-name <fqdn> --credential <p12>
 //	            --credential-password-file <file> --ui-url <url> --ui-addr <host:port>] [--event <unix seconds>]
 //	            [--baseline-from <unix seconds>] [--nodes-log <file>]
@@ -130,11 +131,14 @@
 // kubeconfig writes the kubeconfig of the kit in --kit to --out, mode 0600, for kubectl to gather the state of a
 // failed step; it does not sign in.
 // hsm signs in and replaces the HSM profiles with the profile boot-<vendor> and the PIN in --pin-file: a softhsm
-// network profile, or a yubihsm usb profile on the node --name. With --present it saves nothing and uses the profile
-// that is there. It waits until the profile is available with its token UP and runs its self test, which generates
-// a key pair on the token and signs with it. With --replug it then asks the person at the host to unplug the YubiHSM
-// and plug it in again, waits until the manager recreated the connector's pod by itself and the profile is available
-// again, and runs the self test again. No answer of the HSM API, the audit log or the status may hold the PIN.
+// network profile, a yubihsm usb profile on the node --name, or a utimaco network profile on the vendor sidecar
+// image --image with the vendor files --vendor-file. For utimaco it first adds the registry of --image with the user
+// --registry-user and the password in --registry-password-file, and runs the pre-flight of the profile, which must
+// pass. With --present it saves nothing and uses the profile that is there. It waits until the profile is available
+// with its token UP and runs its self test, which generates a key pair on the token and signs with it. With --replug
+// it then asks the person at the host to unplug the YubiHSM and plug it in again, waits until the manager recreated
+// the connector's pod by itself and the profile is available again, and runs the self test again. No answer of the
+// HSM API, the audit log or the status may hold the PIN or the content of a vendor file.
 //
 // Every connection is verified. part1 trusts the self-signed certificate of the first-boot service given with
 // --ca-file for --server-name, the node address it is issued for. part2 and restore trust that certificate too while
@@ -242,7 +246,7 @@ func main() {
 	fs.StringVar(&o.credentialPasswordFile, "credential-password-file", "", "file holding the password of --credential (check, ilm-marker)")
 	fs.StringVar(&o.clientSecretOut, "client-secret-out", "", "file the ILM client's secret is written to (ilm-marker --check)")
 	fs.StringVar(&o.bundleFile, "file", "", "platform bundle file to load (bundle-load)")
-	fs.StringVar(&o.image, "image", "", "curl image by digest, which only the appliance's registry serves after the load (bundle-load)")
+	fs.StringVar(&o.image, "image", "", "curl image by digest, which only the appliance's registry serves after the load (bundle-load); vendor sidecar image by digest (hsm)")
 	fs.BoolVar(&o.create, "create", false, "create the marker group (ilm-marker)")
 	fs.BoolVar(&o.check, "check", false, "check the marker group and Keycloak after a restore (ilm-marker)")
 	fs.BoolVar(&o.present, "present", false, "wait until the marker group is there (ilm-marker); use the saved profile (hsm)")
@@ -263,7 +267,10 @@ func main() {
 	fs.StringVar(&o.name, "name", "", "host name of the node to act on or reach (cluster replace, remove, reboot, proxy; hsm --vendor yubihsm)")
 	fs.StringVar(&o.encryption, "encryption", "", "tpm, node-key or none, how the node --name protects its volumes (cluster encryption)")
 	fs.Func("via", "address of a node's API server, repeated (cluster proxy)", appendTo(&o.vias))
-	fs.StringVar(&o.vendor, "vendor", "", "softhsm or yubihsm, the vendor of the HSM profile (hsm)")
+	fs.StringVar(&o.vendor, "vendor", "", "softhsm, yubihsm or utimaco, the vendor of the HSM profile (hsm)")
+	fs.Func("vendor-file", "vendor file of the HSM profile, under its base name, repeated (hsm)", appendTo(&o.vendorFiles))
+	fs.StringVar(&o.registryUser, "registry-user", "", "user name of the registry of --image (hsm)")
+	fs.StringVar(&o.registryPasswordFile, "registry-password-file", "", "file holding the password of --registry-user (hsm)")
 	fs.StringVar(&o.pinFile, "pin-file", "", "file holding the PIN of the HSM profile (hsm)")
 	fs.BoolVar(&o.replug, "replug", false, "check the recovery after the YubiHSM is unplugged and plugged in again (hsm)")
 	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
@@ -334,7 +341,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       drive api METHOD PATH --url <console> [--body <json>] [flags]")
 	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary|replace|remove|proxy|encryption --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive kubeconfig --kit <file> --passphrase-file <file> --out <file>")
-	fmt.Fprintln(os.Stderr, "       drive hsm --vendor softhsm|yubihsm --pin-file <file> --url <console> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive hsm --vendor softhsm|yubihsm|utimaco --pin-file <file> --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive probe start|stop|report --dir <dir> [flags]")
 	os.Exit(2)
 }
@@ -355,8 +362,8 @@ type options struct {
 	nodesLog                                                string
 	action, virtual, console, to, name                      string
 	encryption                                              string
-	vendor, pinFile                                         string
-	nodes, codeFiles, joinHosts, vias                       []string
+	vendor, pinFile, registryUser, registryPasswordFile     string
+	nodes, codeFiles, joinHosts, vias, vendorFiles          []string
 	nodeCount                                               int
 	event, baselineFrom                                     int64
 	create, check, present, direct, inPlace, replug         bool
@@ -1081,13 +1088,13 @@ func waitFor(ctx context.Context, f func() error) error {
 	return waitUntil(ctx, waitTimeout, f)
 }
 
-// waitUntil calls f every pollInterval until it succeeds, fails with errPINDisclosed or timeout passes, and returns
-// its last error.
+// waitUntil calls f every pollInterval until it succeeds, fails with errPINDisclosed or errFileDisclosed or timeout
+// passes, and returns its last error.
 func waitUntil(ctx context.Context, timeout time.Duration, f func() error) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		err := f()
-		if err == nil || errors.Is(err, errPINDisclosed) || time.Now().After(deadline) {
+		if err == nil || errors.Is(err, errPINDisclosed) || errors.Is(err, errFileDisclosed) || time.Now().After(deadline) {
 			return err
 		}
 		if err := sleep(ctx, pollInterval); err != nil {

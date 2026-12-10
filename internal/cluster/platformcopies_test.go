@@ -1536,8 +1536,8 @@ func TestPinnedNode(t *testing.T) {
 		{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "ilm-db-1"}}},
 	}}}
 	claims := []corev1.PersistentVolumeClaim{
-		{ObjectMeta: metav1.ObjectMeta{Name: "other", Annotations: map[string]string{selectedNodeAnnotation: "ilm2"}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "ilm-db-1", Annotations: map[string]string{selectedNodeAnnotation: "ilm"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "other", Annotations: map[string]string{SelectedNodeAnnotation: "ilm2"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "ilm-db-1", Annotations: map[string]string{SelectedNodeAnnotation: "ilm"}}},
 	}
 	running := &corev1.Pod{Spec: corev1.PodSpec{NodeName: "ilm3"}}
 	if PinnedNode(claimed, claims) != "ilm" || PinnedNode(running, claims) != "ilm3" || PinnedNode(claimed, nil) != "" {

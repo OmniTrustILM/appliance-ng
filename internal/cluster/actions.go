@@ -364,7 +364,7 @@ func (j *Actions) checkDatabase(ctx context.Context, live []corev1.Node, act *v1
 	if client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("read the claim of database instance %s: %w", instances[0].Name, err)
 	}
-	if slices.Contains(names, instances[0].Spec.NodeName) || slices.Contains(names, claim.Annotations[selectedNodeAnnotation]) {
+	if slices.Contains(names, instances[0].Spec.NodeName) || slices.Contains(names, claim.Annotations[SelectedNodeAnnotation]) {
 		return &Error{Reason: ReasonDatabaseOnNode, Node: act.Node}
 	}
 	return nil
@@ -385,7 +385,7 @@ func (j *Actions) checkStore(ctx context.Context, a *v1alpha1.Appliance, live []
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	node := claim.Annotations[selectedNodeAnnotation]
+	node := claim.Annotations[SelectedNodeAnnotation]
 	if claim.Status.Phase == corev1.ClaimBound && node != "" && slices.Contains(targetNames(live, act), node) {
 		return &Error{Reason: ReasonCBOMStoreOnNode, Node: act.Node}
 	}

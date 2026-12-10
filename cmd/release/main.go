@@ -16,6 +16,8 @@ func main() {
 	switch os.Args[1] {
 	case "validate":
 		os.Exit(validate(os.Args[2:]))
+	case "licences":
+		os.Exit(licences(os.Args[2:]))
 	case "images":
 		os.Exit(images(os.Args[2:]))
 	case "pin":
@@ -27,6 +29,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: release validate [-f release.yaml] [--addons addons]")
+	fmt.Fprintln(os.Stderr, "       release licences [-f release.yaml]")
 	fmt.Fprintln(os.Stderr, "       release images [-f release.yaml] --arch amd64|arm64 [--installer <ref>] [--manager <ref>]")
 	fmt.Fprintln(os.Stderr, "       release pin [--root .] --operator <version> [--ilm <version>] [--older-ilm]")
 	os.Exit(2)
@@ -48,6 +51,24 @@ func validate(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 	}
 	if len(errs) > 0 {
+		return 1
+	}
+	return 0
+}
+
+// licences is the release-only check that every shipped image has a settled licence.
+func licences(args []string) int {
+	fs := flag.NewFlagSet("licences", flag.ExitOnError)
+	file := fs.String("f", "release.yaml", "release manifest")
+	_ = fs.Parse(args)
+
+	m, err := release.Load(*file)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := release.CheckBrokerLicence(m); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	return 0

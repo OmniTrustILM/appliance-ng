@@ -158,6 +158,9 @@ type Connector struct {
 type HsmImages struct {
 	Provider string            `json:"provider"`
 	Sidecars map[string]string `json:"sidecars"`
+	// BrokerLicense names the licence file or SPDX identifier of the PKCS#11 broker the sidecars contain; a release
+	// that ships the sidecars needs it.
+	BrokerLicense string `json:"brokerLicense,omitempty"`
 }
 
 // PinnedHsmImages returns the HSM images of m pinned to the digests m lists for them, or nil when m has none. An

@@ -263,7 +263,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPut, mailPath), change(AuditEntryActionMailSettings))
 	mux.Handle(route(http.MethodDelete, mailPath), change(AuditEntryActionMailRemove))
 	mux.Handle(route(http.MethodPost, mailPath+"/test"), change(AuditEntryActionMailTest))
-	mux.Handle(route(http.MethodPut, hsmPath), change(AuditEntryActionHsmSet))
+	mux.Handle(route(http.MethodPut, hsmPath), withWriteDeadline(hsmPreflightTimeout+hsmSaveTimeout+answerMargin, change(AuditEntryActionHsmSet)))
+	mux.Handle(route(http.MethodPost, hsmPreflightPath), withWriteDeadline(hsmPreflightTimeout+answerMargin, change(AuditEntryActionHsmPreflight)))
 	mux.Handle(route(http.MethodPost, hsmPath+"/{name}/test"), withWriteDeadline(hsm.TestTimeout+answerMargin, change(AuditEntryActionHsmTest)))
 	mux.Handle(route(http.MethodPost, kubeconfigPath), change(AuditEntryActionKubeconfigIssue))
 	mux.Handle(route(http.MethodDelete, kubeconfigPath+namePath), change(AuditEntryActionKubeconfigRevoke))
@@ -351,8 +352,8 @@ func withRequest(next http.Handler) http.Handler {
 	})
 }
 
-// bodyLimit is the largest request body accepted for path: certificate uploads carry chains, trust uploads CA
-// bundles, re-issuing the recovery kit uploads the kit, backup targets carry private keys and CA bundles, a
+// bodyLimit is the largest request body accepted for path: certificate uploads carry chains, the HSM profiles vendor
+// files, trust uploads CA bundles, re-issuing the recovery kit uploads the kit, backup targets carry private keys and CA bundles, a
 // restore takes the kit, a target and the backup itself, and a rollback the kit.
 func bodyLimit(path string) int64 {
 	switch path {
@@ -360,6 +361,8 @@ func bodyLimit(path string) int64 {
 		return maxRestoreUpload
 	case updatesUploadPath:
 		return maxBundleUpload
+	case hsmPath, hsmPreflightPath:
+		return maxHsmBody
 	}
 	for _, prefix := range []string{certificatePath, trustPath, recoveryKitPath + "/reissue", backupTargetsPath, restorePath, updatesRollbackPath} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {

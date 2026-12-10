@@ -29,7 +29,7 @@ type secretRef struct {
 }
 
 // CollectSecrets returns the Secrets a restore needs, without the metadata of the cluster they came from, sorted by
-// namespace and name: every Secret the Appliance references (a missing one is an error, an HSM PIN aside), the
+// namespace and name: every Secret the Appliance references (a missing one is an error, the HSM PIN Secrets aside), the
 // appliance's own account, key, recipient and ILM identity Secrets, the CA Secrets, and in the platform namespace the
 // CA key pairs, the administrator certificate and password, the Keycloak client and administrator Secrets and the key
 // Secret of every Connector and of every connector named in keyed. A removed connector's key Secret stays, and so does
@@ -116,9 +116,9 @@ func dedupe(refs []secretRef) []secretRef {
 	return out
 }
 
-// referenced lists the Secrets of the Appliance's spec, in the appliance namespace, the PIN Secrets of its HSM
-// profiles, in the HSM namespace, and the ACME account key of a custom directory. A missing PIN Secret leaves its
-// profile without a PIN, as it was.
+// referenced lists the Secrets of the Appliance's spec, in the appliance namespace, the PIN and vendor files Secrets
+// of its HSM profiles, in the HSM namespace, and the ACME account key of a custom directory. A missing PIN Secret
+// leaves its profile without it, as it was; a missing files Secret is an error, since its profile cannot run without.
 func referenced(a *v1alpha1.Appliance) []secretRef {
 	var refs []secretRef
 	for _, name := range referencedNames(a.Spec) {
@@ -129,6 +129,9 @@ func referenced(a *v1alpha1.Appliance) []secretRef {
 	for _, p := range a.Spec.Hsm {
 		if p.SecretRef != "" {
 			refs = append(refs, secretRef{namespace: hsm.Namespace, name: p.SecretRef})
+		}
+		if p.FilesRef != "" {
+			refs = append(refs, secretRef{namespace: hsm.Namespace, name: p.FilesRef, required: true})
 		}
 	}
 	// A custom directory may take its binding once only, so its account key is kept once cert-manager registered.

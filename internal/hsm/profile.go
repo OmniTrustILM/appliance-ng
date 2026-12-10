@@ -5,14 +5,21 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
+
+	"github.com/google/go-containerregistry/pkg/name"
 
 	v1alpha1 "github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm/vendors"
 )
 
 var secretName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // reservedNames are the profile names the provider keeps for its own health groups.
 var reservedNames = []string{"liveness", "readiness"}
+
+// networkVendors are the vendors of a network profile.
+var networkVendors = []string{v1alpha1.HsmVendorSoftHSM, v1alpha1.HsmVendorUtimaco, v1alpha1.HsmVendorNShield}
 
 // InvalidProfile is the first rule a profile breaks: Index is its place in the spec and Field the field at fault.
 type InvalidProfile struct {
@@ -28,7 +35,9 @@ func (e *InvalidProfile) Error() string {
 
 // Validate reports, as an *InvalidProfile, the first rule the profiles of spec break: names are unique, the vendor
 // fits the kind, a USB profile names a node of the cluster and no tag, a network profile names a tag some node
-// carries, or none, the secretRef is a Secret name rather than a PIN, and no name is one the provider reserves.
+// carries, or none, the secretRef is a Secret name rather than a PIN, and no name is one the provider reserves. A
+// profile of a vendor the release pins (yubihsm, softhsm) takes no image, settings or filesRef; any other names its
+// sidecar image by digest, and only settings its vendor takes, with valid values.
 func Validate(spec *v1alpha1.ApplianceSpec) error {
 	seen := map[string]bool{}
 	for i, p := range spec.Hsm {
@@ -56,10 +65,42 @@ func validateProfile(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field
 	default:
 		return "kind", fmt.Sprintf("kind %q is not %s or %s", p.Kind, v1alpha1.HsmKindUSB, v1alpha1.HsmKindNetwork)
 	}
-	if reason == "" && p.SecretRef != "" && !secretName.MatchString(p.SecretRef) {
+	if reason != "" {
+		return field, reason
+	}
+	if p.SecretRef != "" && !secretName.MatchString(p.SecretRef) {
 		return "secretRef", "secretRef must be the name of a Secret"
 	}
-	return field, reason
+	return validateVendorFields(p)
+}
+
+// validateVendorFields checks the image, settings and filesRef of p against its vendor.
+func validateVendorFields(p v1alpha1.HsmProfile) (field, reason string) {
+	if p.Vendor == v1alpha1.HsmVendorYubiHSM || p.Vendor == v1alpha1.HsmVendorSoftHSM {
+		switch {
+		case p.Image != "":
+			return "image", fmt.Sprintf("a %s profile takes no image: the release pins it", p.Vendor)
+		case len(p.Settings) > 0:
+			return "settings", fmt.Sprintf("a %s profile takes no settings", p.Vendor)
+		case p.FilesRef != "":
+			return "filesRef", fmt.Sprintf("a %s profile takes no vendor files", p.Vendor)
+		}
+		return "", ""
+	}
+	if p.Image == "" {
+		return "image", fmt.Sprintf("a %s profile needs the image of its vendor sidecar", p.Vendor)
+	}
+	if _, err := name.NewDigest(p.Image, name.StrictValidation); err != nil {
+		return "image", "image must be <registry>/<repository>[:tag]@sha256:<digest>"
+	}
+	if p.FilesRef != "" && !secretName.MatchString(p.FilesRef) {
+		return "filesRef", "filesRef must be the name of a Secret"
+	}
+	v, _ := vendors.Get(p.Vendor)
+	if err := v.CheckSettings(p.Settings); err != nil {
+		return "settings", err.Error()
+	}
+	return "", ""
 }
 
 func validateUSB(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field, reason string) {
@@ -76,8 +117,8 @@ func validateUSB(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field, re
 
 func validateNetwork(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field, reason string) {
 	switch {
-	case p.Vendor != v1alpha1.HsmVendorSoftHSM:
-		return "vendor", "a network profile takes the vendor " + v1alpha1.HsmVendorSoftHSM
+	case !slices.Contains(networkVendors, p.Vendor):
+		return "vendor", "a network profile takes the vendor " + strings.Join(networkVendors, ", ")
 	case p.Node != "":
 		return "node", "a network profile names a tag, not a node"
 	case p.NodeTag != "" && !tagExists(spec, p.NodeTag):

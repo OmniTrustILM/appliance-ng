@@ -761,7 +761,7 @@ export interface paths {
         get?: never;
         /**
          * Set the tags of a node
-         * @description Replaces the tags of the node with host name `name`. The manager labels the node with `appliance.otilm.com/tag-<tag>` for each tag and moves the connectors whose node tag the node no longer has to a node that has it. Refused with 400 for more than 8 tags or a tag that is not 1 to 31 lowercase letters, digits and dashes, starting and ending with a letter or digit; with 404 `unknown_node` for a node the cluster does not have; with 409 `not_set_up` before the appliance is set up. A change that removes the node tag of a softhsm HSM profile is refused with 400 and the field `confirmHsmKeyLoss`, naming the profiles, until the request confirms it: the profile's test token moves off the node if it runs there, and its keys are lost.
+         * @description Replaces the tags of the node with host name `name`. The manager labels the node with `appliance.otilm.com/tag-<tag>` for each tag and moves the connectors whose node tag the node no longer has to a node that has it. Refused with 400 for more than 8 tags or a tag that is not 1 to 31 lowercase letters, digits and dashes, starting and ending with a letter or digit; with 404 `unknown_node` for a node the cluster does not have; with 409 `not_set_up` before the appliance is set up. A change that removes the node tag of a softhsm HSM profile, or of an nshield profile whose key data is on the node, is refused with 400 and the field `confirmHsmKeyLoss`, naming the profiles, until the request confirms it: the softhsm profile's test token moves off the node if it runs there, and its keys are lost; the nshield profile cannot start on another node.
          */
         put: operations["putClusterNodeTags"];
         post?: never;
@@ -1077,7 +1077,8 @@ export interface paths {
         /**
          * The HSM profiles
          * @description The HSM profiles with the state the manager observes. The PIN is never returned: `pinSet` tells whether the
-         *     profile's PIN Secret holds one. `version` identifies the profiles; a change sends it back.
+         *     profile's PIN Secret holds one. Uploaded vendor files are never returned either: `files` names them with
+         *     their sizes. `version` identifies the profiles; a change sends it back.
          */
         get: operations["getHsm"];
         /**
@@ -1085,8 +1086,16 @@ export interface paths {
          * @description Replaces the HSM profiles. The PIN of a profile goes to the Secret `hsm-<name>-pin` in the namespace
          *     `ilm-hsm`; a new profile needs `pin`, and an edit without it keeps the stored one. The PIN Secrets of removed
          *     profiles are deleted. A usb profile takes the vendor `yubihsm` and names the node its device is plugged into;
-         *     a network profile takes the vendor `softhsm` and names a tag some node carries, or none. A profile that breaks
-         *     a rule is answered with 400 and the field, such as `items[0].node`. The PIN of a stored softhsm profile
+         *     a network profile takes the vendor `softhsm`, `utimaco` or `nshield` and names a tag some node carries, or
+         *     none. A utimaco or nshield profile names its vendor sidecar `image` by digest, its `settings`, and its vendor
+         *     `files`, which go to a new Secret `hsm-<name>-f<hash of the files>` in `ilm-hsm` that the profile
+         *     references once the save is done, so that the files a profile runs are never overwritten and new files change
+         *     the `version`; a new such profile needs `files`, and an edit without them keeps the stored ones. A new or changed such profile, or one with new files, must pass the
+         *     file and setting checks of `POST /hsm/preflight`, which the save runs without dialling the HSMs; a failure is
+         *     answered with 400, the field `items[<i>].files` or `items[<i>].settings`, and the vendor's reason. A profile
+         *     that breaks a rule is answered with 400 and the field, such as `items[0].node`; a new node tag of an nshield
+         *     profile whose key data is bound to a node without that tag is answered with 400 and `items[<i>].nodeTag`,
+         *     since the key data stays on its node. The PIN of a stored softhsm profile
          *     cannot change, since its running token keeps the PIN it was created with: the profile is removed and added
          *     again, which creates a new token without the keys of the old one. `items` replaces all profiles, so it must
          *     be present; an empty list removes them all. A `version` that no longer matches the stored profiles is
@@ -1095,6 +1104,34 @@ export interface paths {
          */
         put: operations["putHsm"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hsm/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check an HSM profile before saving it
+         * @description Runs the pre-flight of one utimaco or nshield profile without saving anything: its files are those the
+         *     vendor takes, every required one present and well formed, and its settings valid. Without `files` the stored
+         *     files of the profile of that name are checked. The manager then dials each HSM endpoint for a few seconds;
+         *     one it cannot reach is a warning, since the broker's node may reach it on another path. The call is audited
+         *     with the profile name and the result only. The answer gives the first failure as a field and the vendor's
+         *     reason, which never quotes file content, and warnings that do not refuse a save, such as an image registry
+         *     missing from the registries or an HSM the manager cannot reach, named by its place in the files. A
+         *     profile that breaks a rule of its own, such as an image not named by digest, is answered with 400 and the
+         *     field.
+         */
+        post: operations["postHsmPreflight"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2432,7 +2469,7 @@ export interface components {
             /** @description The signed-in user, or the existing account a sign-in attempt named; `system:manager` for what the manager did on its own, an expired kubeconfig revoked or a backup it started; empty otherwise. */
             user: string;
             /** @enum {string} */
-            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test";
+            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight";
             /**
              * @description `denied` when the request had a missing or wrong CSRF token or its session expired mid-request, `failure` when it was refused for another reason.
              * @enum {string}
@@ -2702,7 +2739,7 @@ export interface components {
         };
         NodeTags: {
             tags: string[];
-            /** @description Confirms that the SoftHSM test tokens placed by a tag the node loses may move to another node, which deletes every key on them. */
+            /** @description Confirms that the SoftHSM test tokens placed by a tag the node loses may move to another node, which deletes every key on them, and that the nShield profiles so placed whose key data is on the node stop. */
             confirmHsmKeyLoss?: boolean;
         };
         /**
@@ -3086,6 +3123,14 @@ export interface components {
             node?: string;
             /** @description The tag of the nodes the connector of a network profile runs on. */
             nodeTag?: string;
+            /** @description The vendor sidecar image of a utimaco or nshield profile, `<registry>/<repository>[:tag]@sha256:<digest>`. */
+            image?: string;
+            /** @description The vendor's connection settings of a utimaco or nshield profile; not secret. */
+            settings?: {
+                [key: string]: string;
+            };
+            /** @description The vendor files stored for the profile, by name and size; never their content. */
+            files?: components["schemas"]["HsmVendorFile"][];
             /** @description The profile's PIN Secret holds a PIN. */
             pinSet: boolean;
             status?: components["schemas"]["HsmProfileStatus"];
@@ -3093,7 +3138,27 @@ export interface components {
         /** @enum {string} */
         HsmKind: "usb" | "network";
         /** @enum {string} */
-        HsmVendor: "yubihsm" | "softhsm";
+        HsmVendor: "yubihsm" | "softhsm" | "utimaco" | "nshield";
+        HsmVendorFile: {
+            name: string;
+            /** @description The size in bytes. */
+            size: number;
+        };
+        HsmPreflightResult: {
+            /** @description Every check passed. */
+            ok: boolean;
+            /**
+             * @description What the first failed check concerns; absent when every check passed.
+             * @enum {string}
+             */
+            field?: "files" | "settings";
+            /** @description The file or setting of the failed check. */
+            name?: string;
+            /** @description Why the check failed, in the vendor's words; never file content. */
+            reason?: string;
+            /** @description What does not refuse a save but may keep the connector from starting. */
+            warnings: string[];
+        };
         /** @description The state the manager observes; absent until it first checks the profile. */
         HsmProfileStatus: {
             /** @description The profile's node is in the cluster, its device is present and its connector is ready. */
@@ -3123,6 +3188,15 @@ export interface components {
             nodeTag?: string;
             /** @description The PIN; needed for a new profile, kept when absent on an edit. Never returned. */
             pin?: string;
+            /** @description The vendor sidecar image of a utimaco or nshield profile, by digest. */
+            image?: string;
+            settings?: {
+                [key: string]: string;
+            };
+            /** @description The vendor files of a utimaco or nshield profile, by file name, each base64 encoded; they replace the stored files. Needed for a new profile, kept when absent on an edit. Never returned. A request carries at most 2 MiB. */
+            files?: {
+                [key: string]: string;
+            };
         };
         HsmUpdate: {
             /** @description The `version` of the profiles this change was made from. */
@@ -3138,8 +3212,10 @@ export interface components {
             ok: boolean;
             /** @description The provider's status of the token, such as UP or DOWN; empty when it could not be read. */
             token: string;
+            /** @description The token the self test used, as the broker names it: the first by name when the broker publishes several, such as one per Utimaco cluster or nShield softcard. Absent without a self test or before it chose one. */
+            testedToken?: string;
             /**
-             * @description Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker does not publish exactly one token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
+             * @description Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker publishes no token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
              * @enum {string}
              */
             reason?: "not_running" | "rolling_out" | "unreachable" | "token_down" | "no_pin" | "no_token" | "generate" | "sign" | "destroy";
@@ -4934,6 +5010,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    postHsmPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HsmProfileUpdate"];
+            };
+        };
+        responses: {
+            /** @description The result of the pre-flight. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HsmPreflightResult"];
+                };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];

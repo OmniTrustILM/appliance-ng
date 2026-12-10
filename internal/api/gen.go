@@ -135,6 +135,7 @@ const (
 	AuditEntryActionClusterNodeTags        AuditEntryAction = "cluster-node-tags"
 	AuditEntryActionClusterShutdown        AuditEntryAction = "cluster-shutdown"
 	AuditEntryActionDependencyTest         AuditEntryAction = "dependency-test"
+	AuditEntryActionHsmPreflight           AuditEntryAction = "hsm-preflight"
 	AuditEntryActionHsmSet                 AuditEntryAction = "hsm-set"
 	AuditEntryActionHsmTest                AuditEntryAction = "hsm-test"
 	AuditEntryActionKubeconfigIssue        AuditEntryAction = "kubeconfig-issue"
@@ -225,6 +226,8 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionClusterShutdown:
 		return true
 	case AuditEntryActionDependencyTest:
+		return true
+	case AuditEntryActionHsmPreflight:
 		return true
 	case AuditEntryActionHsmSet:
 		return true
@@ -725,6 +728,24 @@ func (e HsmKind) Valid() bool {
 	}
 }
 
+// Defines values for HsmPreflightResultField.
+const (
+	Files    HsmPreflightResultField = "files"
+	Settings HsmPreflightResultField = "settings"
+)
+
+// Valid indicates whether the value is a known member of the HsmPreflightResultField enum.
+func (e HsmPreflightResultField) Valid() bool {
+	switch e {
+	case Files:
+		return true
+	case Settings:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HsmTestResultReason.
 const (
 	HsmTestResultReasonDestroy     HsmTestResultReason = "destroy"
@@ -766,14 +787,20 @@ func (e HsmTestResultReason) Valid() bool {
 
 // Defines values for HsmVendor.
 const (
+	Nshield HsmVendor = "nshield"
 	Softhsm HsmVendor = "softhsm"
+	Utimaco HsmVendor = "utimaco"
 	Yubihsm HsmVendor = "yubihsm"
 )
 
 // Valid indicates whether the value is a known member of the HsmVendor enum.
 func (e HsmVendor) Valid() bool {
 	switch e {
+	case Nshield:
+		return true
 	case Softhsm:
+		return true
+	case Utimaco:
 		return true
 	case Yubihsm:
 		return true
@@ -2186,9 +2213,35 @@ type HsmList struct {
 	Version string `json:"version"`
 }
 
+// HsmPreflightResult defines model for HsmPreflightResult.
+type HsmPreflightResult struct {
+	// Field What the first failed check concerns; absent when every check passed.
+	Field *HsmPreflightResultField `json:"field,omitempty"`
+
+	// Name The file or setting of the failed check.
+	Name *string `json:"name,omitempty"`
+
+	// Ok Every check passed.
+	Ok bool `json:"ok"`
+
+	// Reason Why the check failed, in the vendor's words; never file content.
+	Reason *string `json:"reason,omitempty"`
+
+	// Warnings What does not refuse a save but may keep the connector from starting.
+	Warnings []string `json:"warnings"`
+}
+
+// HsmPreflightResultField What the first failed check concerns; absent when every check passed.
+type HsmPreflightResultField string
+
 // HsmProfile defines model for HsmProfile.
 type HsmProfile struct {
-	Kind HsmKind `json:"kind"`
+	// Files The vendor files stored for the profile, by name and size; never their content.
+	Files *[]HsmVendorFile `json:"files,omitempty"`
+
+	// Image The vendor sidecar image of a utimaco or nshield profile, `<registry>/<repository>[:tag]@sha256:<digest>`.
+	Image *string `json:"image,omitempty"`
+	Kind  HsmKind `json:"kind"`
 
 	// Name Lowercase letters, digits and dashes, at most 40; the connector is `hsm-<name>`.
 	Name string `json:"name"`
@@ -2201,6 +2254,9 @@ type HsmProfile struct {
 
 	// PinSet The profile's PIN Secret holds a PIN.
 	PinSet bool `json:"pinSet"`
+
+	// Settings The vendor's connection settings of a utimaco or nshield profile; not secret.
+	Settings *map[string]string `json:"settings,omitempty"`
 
 	// Status The state the manager observes; absent until it first checks the profile.
 	Status *HsmProfileStatus `json:"status,omitempty"`
@@ -2227,14 +2283,20 @@ type HsmProfileStatus struct {
 
 // HsmProfileUpdate defines model for HsmProfileUpdate.
 type HsmProfileUpdate struct {
+	// Files The vendor files of a utimaco or nshield profile, by file name, each base64 encoded; they replace the stored files. Needed for a new profile, kept when absent on an edit. Never returned. A request carries at most 2 MiB.
+	Files *map[string][]byte `json:"files,omitempty"`
+
+	// Image The vendor sidecar image of a utimaco or nshield profile, by digest.
+	Image   *string `json:"image,omitempty"`
 	Kind    HsmKind `json:"kind"`
 	Name    string  `json:"name"`
 	Node    *string `json:"node,omitempty"`
 	NodeTag *string `json:"nodeTag,omitempty"`
 
 	// Pin The PIN; needed for a new profile, kept when absent on an edit. Never returned.
-	Pin    *string   `json:"pin,omitempty"`
-	Vendor HsmVendor `json:"vendor"`
+	Pin      *string            `json:"pin,omitempty"`
+	Settings *map[string]string `json:"settings,omitempty"`
+	Vendor   HsmVendor          `json:"vendor"`
 }
 
 // HsmTestRequest defines model for HsmTestRequest.
@@ -2248,14 +2310,17 @@ type HsmTestResult struct {
 	// Ok The token is UP and, when asked, the self test passed.
 	Ok bool `json:"ok"`
 
-	// Reason Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker does not publish exactly one token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
+	// Reason Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker publishes no token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
 	Reason *HsmTestResultReason `json:"reason,omitempty"`
+
+	// TestedToken The token the self test used, as the broker names it: the first by name when the broker publishes several, such as one per Utimaco cluster or nShield softcard. Absent without a self test or before it chose one.
+	TestedToken *string `json:"testedToken,omitempty"`
 
 	// Token The provider's status of the token, such as UP or DOWN; empty when it could not be read.
 	Token string `json:"token"`
 }
 
-// HsmTestResultReason Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker does not publish exactly one token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
+// HsmTestResultReason Why the test failed: `not_running` while the connector has no pod, `rolling_out` while its pod is not yet the one of the profile's current placement and revision, `unreachable` when its token status could not be read, `token_down` when the token is not UP, `no_pin` when the PIN Secret holds no PIN, `no_token` when the profile's broker publishes no token, and `generate`, `sign` or `destroy` for the step of the self test that failed. After a failed `sign` the key pair is still destroyed; after a failed `destroy`, or a `generate` that ran out of time after the token created the key pair, a key pair labelled `appliance-self-test-` can be left on the token.
 type HsmTestResultReason string
 
 // HsmUpdate defines model for HsmUpdate.
@@ -2268,6 +2333,14 @@ type HsmUpdate struct {
 
 // HsmVendor defines model for HsmVendor.
 type HsmVendor string
+
+// HsmVendorFile defines model for HsmVendorFile.
+type HsmVendorFile struct {
+	Name string `json:"name"`
+
+	// Size The size in bytes.
+	Size int `json:"size"`
+}
 
 // IdentityDependency The identity provider; the managed Keycloak, or an external OIDC provider with `issuer` and `clientId`.
 type IdentityDependency struct {
@@ -2558,7 +2631,7 @@ type NodeTagCount struct {
 
 // NodeTags defines model for NodeTags.
 type NodeTags struct {
-	// ConfirmHsmKeyLoss Confirms that the SoftHSM test tokens placed by a tag the node loses may move to another node, which deletes every key on them.
+	// ConfirmHsmKeyLoss Confirms that the SoftHSM test tokens placed by a tag the node loses may move to another node, which deletes every key on them, and that the nShield profiles so placed whose key data is on the node stop.
 	ConfirmHsmKeyLoss *bool    `json:"confirmHsmKeyLoss,omitempty"`
 	Tags              []string `json:"tags"`
 }
@@ -3417,6 +3490,9 @@ type PostClusterShutdownJSONRequestBody = Confirmation
 // PutHsmJSONRequestBody defines body for PutHsm for application/json ContentType.
 type PutHsmJSONRequestBody = HsmUpdate
 
+// PostHsmPreflightJSONRequestBody defines body for PostHsmPreflight for application/json ContentType.
+type PostHsmPreflightJSONRequestBody = HsmProfileUpdate
+
 // PostHsmTestJSONRequestBody defines body for PostHsmTest for application/json ContentType.
 type PostHsmTestJSONRequestBody = HsmTestRequest
 
@@ -3693,6 +3769,9 @@ type ServerInterface interface {
 	// PutHsm Replace the HSM profiles
 	// (PUT /hsm)
 	PutHsm(w http.ResponseWriter, r *http.Request)
+	// PostHsmPreflight Check an HSM profile before saving it
+	// (POST /hsm/preflight)
+	PostHsmPreflight(w http.ResponseWriter, r *http.Request)
 	// PostHsmTest Test an HSM profile
 	// (POST /hsm/{name}/test)
 	PostHsmTest(w http.ResponseWriter, r *http.Request, name string)
@@ -4536,6 +4615,20 @@ func (siw *ServerInterfaceWrapper) PutHsm(w http.ResponseWriter, r *http.Request
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutHsm(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostHsmPreflight operation middleware
+func (siw *ServerInterfaceWrapper) PostHsmPreflight(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostHsmPreflight(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5600,6 +5693,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/mail/test", wrapper.PostMailTest)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/hsm", wrapper.GetHsm)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/hsm", wrapper.PutHsm)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/hsm/preflight", wrapper.PostHsmPreflight)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/hsm/{name}/test", wrapper.PostHsmTest)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/access", wrapper.GetAccess)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/access/kubeconfig", wrapper.PostAccessKubeconfig)
@@ -8000,6 +8094,84 @@ func (response PutHsm403JSONResponse) VisitPutHsmResponse(w http.ResponseWriter)
 type PutHsm409JSONResponse struct{ ConflictJSONResponse }
 
 func (response PutHsm409JSONResponse) VisitPutHsmResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmPreflightRequestObject struct {
+	Body *PostHsmPreflightJSONRequestBody
+}
+
+type PostHsmPreflightResponseObject interface {
+	VisitPostHsmPreflightResponse(w http.ResponseWriter) error
+}
+
+type PostHsmPreflight200JSONResponse HsmPreflightResult
+
+func (response PostHsmPreflight200JSONResponse) VisitPostHsmPreflightResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmPreflight400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostHsmPreflight400JSONResponse) VisitPostHsmPreflightResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmPreflight401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostHsmPreflight401JSONResponse) VisitPostHsmPreflightResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmPreflight403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostHsmPreflight403JSONResponse) VisitPostHsmPreflightResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostHsmPreflight409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostHsmPreflight409JSONResponse) VisitPostHsmPreflightResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -11731,6 +11903,9 @@ type StrictServerInterface interface {
 	// PutHsm Replace the HSM profiles
 	// (PUT /hsm)
 	PutHsm(ctx context.Context, request PutHsmRequestObject) (PutHsmResponseObject, error)
+	// PostHsmPreflight Check an HSM profile before saving it
+	// (POST /hsm/preflight)
+	PostHsmPreflight(ctx context.Context, request PostHsmPreflightRequestObject) (PostHsmPreflightResponseObject, error)
 	// PostHsmTest Test an HSM profile
 	// (POST /hsm/{name}/test)
 	PostHsmTest(ctx context.Context, request PostHsmTestRequestObject) (PostHsmTestResponseObject, error)
@@ -12858,6 +13033,37 @@ func (sh *strictHandler) PutHsm(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutHsmResponseObject); ok {
 		if err := validResponse.VisitPutHsmResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostHsmPreflight operation middleware
+func (sh *strictHandler) PostHsmPreflight(w http.ResponseWriter, r *http.Request) {
+	var request PostHsmPreflightRequestObject
+
+	var body PostHsmPreflightJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostHsmPreflight(ctx, request.(PostHsmPreflightRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostHsmPreflight")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostHsmPreflightResponseObject); ok {
+		if err := validResponse.VisitPostHsmPreflightResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -23,7 +23,7 @@ import (
 
 // Steps of the self test, as SelfTestError reports them.
 const (
-	// StepToken reaches the profile's token: the provider answers and its broker publishes exactly one token.
+	// StepToken reaches the profile's token: the provider answers and its broker publishes a token.
 	StepToken    = "token"
 	StepGenerate = "generate"
 	StepSign     = "sign"
@@ -75,8 +75,8 @@ type Tester struct {
 }
 
 // Pod returns the pod of p's connector, once its Deployment has rolled out its current revision, the pod runs the
-// broker of p's vendor with p's placement, for a USB profile, runs on the node p names and, for a SoftHSM profile,
-// names its current PIN Secret. It fails with
+// broker of p's vendor with p's placement, for a USB profile, runs on the node p names, for a SoftHSM profile, names
+// its current PIN Secret and, for a utimaco or nshield profile, runs its image, settings and files. It fails with
 // ErrNotRunning while there is no pod and with ErrRollingOut while the pod is not yet the one of p.
 func (t Tester) Pod(ctx context.Context, p v1alpha1.HsmProfile) (*corev1.Pod, error) {
 	deploy, err := deployment(ctx, t.Reader, "hsm-"+p.Name)
@@ -95,19 +95,39 @@ func (t Tester) Pod(ctx context.Context, p v1alpha1.HsmProfile) (*corev1.Pod, er
 		return nil, err
 	case pod == nil:
 		return nil, ErrNotRunning
-	case !runsProfile(pod, p), p.Kind == v1alpha1.HsmKindUSB && pod.Spec.NodeName != nodeName(p.Node):
+	case !runsProfile(pod, p), p.Kind == v1alpha1.HsmKindUSB && pod.Spec.NodeName != NodeName(p.Node):
 		return nil, ErrRollingOut
 	}
-	if p.Vendor == v1alpha1.HsmVendorSoftHSM {
-		version, err := pinSecretVersion(ctx, t.Reader, p)
-		if err != nil {
-			return nil, err
-		}
-		if brokerEnv(pod, p.Vendor, pinSecretEnv) != version {
-			return nil, ErrRollingOut
-		}
+	version, err := secretVersion(ctx, t.Reader, p)
+	if err != nil {
+		return nil, err
+	}
+	if !runsRevision(pod, p, version) {
+		return nil, ErrRollingOut
 	}
 	return pod, nil
+}
+
+// runsRevision tells whether the broker of pod follows the version of p's Secret and, for a utimaco or nshield
+// profile, runs p's image with p's settings and files Secret: an edit of these leaves the Deployment rolled out while
+// the old pod still runs.
+func runsRevision(pod *corev1.Pod, p v1alpha1.HsmProfile, version string) bool {
+	if !isVendorImage(p.Vendor) {
+		env := secretEnv(p.Vendor)
+		return env == "" || brokerEnv(pod, p.Vendor, env) == version
+	}
+	want, err := vendorBroker(p, networkPort, version)
+	if err != nil {
+		return false
+	}
+	i := slices.IndexFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == want.Name })
+	if i < 0 {
+		return false
+	}
+	got := pod.Spec.Containers[i]
+	return got.Image == want.Image &&
+		!slices.ContainsFunc(want.Env, func(e corev1.EnvVar) bool { return !slices.Contains(got.Env, e) }) &&
+		slices.ContainsFunc(got.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == filesVolume(p) })
 }
 
 // brokerEnv returns the value of the environment variable name of the broker of vendor in pod.
@@ -151,22 +171,23 @@ func (t Tester) Token(ctx context.Context, pod *corev1.Pod, profile string) (str
 	return HealthTokens{Forward: t.Forward}.Token(ctx, pod, profile)
 }
 
-// SelfTest generates a throwaway ECDSA key pair on profile's token in pod with pin, signs a message with it and
-// destroys it. It fails with a *SelfTestError.
-func (t Tester) SelfTest(ctx context.Context, pod *corev1.Pod, profile, pin string) error {
+// SelfTest generates a throwaway ECDSA key pair on a token of profile in pod with pin, signs a message with it and
+// destroys it. Of several tokens it tests the first by name. It returns the token it tested, once chosen, and fails
+// with a *SelfTestError.
+func (t Tester) SelfTest(ctx context.Context, pod *corev1.Pod, profile, pin string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, selfTestTimeout)
 	defer cancel()
 	base, stop, err := t.Forward(ctx, pod.Namespace, pod.Name, providerPort)
 	if err != nil {
-		return &SelfTestError{Step: StepToken, Err: err}
+		return "", &SelfTestError{Step: StepToken, Err: err}
 	}
 	defer stop()
 	p := &provider{base: base}
-	scope, err := p.tokenScope(ctx, profile, pin)
+	scope, token, err := p.tokenScope(ctx, profile, pin)
 	if err != nil {
-		return &SelfTestError{Step: StepToken, Err: err}
+		return "", &SelfTestError{Step: StepToken, Err: err}
 	}
-	return p.generateAndSign(ctx, scope)
+	return token, p.generateAndSign(ctx, scope)
 }
 
 // attribute is a request attribute of the provider's API.
@@ -230,22 +251,23 @@ func (s scope) key(meta []map[string]any) scope {
 // provider calls the cryptography API of one provider.
 type provider struct{ base string }
 
-// tokenScope returns the token attributes of profile's only token, with pin as the secret Core would resolve.
-func (p *provider) tokenScope(ctx context.Context, profile, pin string) (scope, error) {
+// tokenScope returns the token attributes of the first token of profile by name, with pin as the secret Core would
+// resolve, and that token.
+func (p *provider) tokenScope(ctx context.Context, profile, pin string) (scope, string, error) {
 	defs, err := p.definitions(ctx, http.MethodGet, cryptographyAPI+"/tokens/attributes", nil)
 	if err != nil {
-		return scope{}, err
+		return scope{}, "", err
 	}
 	chosen, err := defs.set("profile", profile)
 	if err != nil {
-		return scope{}, err
+		return scope{}, "", err
 	}
 	secret, err := defs.set("pin", map[string]any{
 		"uuid": "00000000-0000-0000-0000-000000000000", "name": "hsm-" + profile + "-pin", "resource": "secrets",
 		"content": map[string]any{"type": "generic", "content": pin},
 	})
 	if err != nil {
-		return scope{}, err
+		return scope{}, "", err
 	}
 	var routes struct {
 		Content []struct {
@@ -257,16 +279,21 @@ func (p *provider) tokenScope(ctx context.Context, profile, pin string) (scope, 
 		"attributeName": "token", "contextAttributes": []attribute{}, "currentAttributes": []attribute{chosen},
 	}, &routes)
 	if err != nil {
-		return scope{}, err
+		return scope{}, "", err
 	}
-	if len(routes.Content) != 1 {
-		return scope{}, fmt.Errorf("the broker publishes %d tokens, not one", len(routes.Content))
+	if len(routes.Content) == 0 {
+		return scope{}, "", errors.New("the broker publishes no token")
 	}
-	token, err := defs.set("token", routes.Content[0].Data)
+	names := make([]string, 0, len(routes.Content))
+	for _, r := range routes.Content {
+		names = append(names, r.Data)
+	}
+	first := slices.Min(names)
+	token, err := defs.set("token", first)
 	if err != nil {
-		return scope{}, err
+		return scope{}, "", err
 	}
-	return scope{TokenAttributes: []attribute{chosen, secret, token}, TokenProfileAttributes: []attribute{}}, nil
+	return scope{TokenAttributes: []attribute{chosen, secret, token}, TokenProfileAttributes: []attribute{}}, first, nil
 }
 
 // generateAndSign generates a throwaway key pair in s, signs with it and destroys it, also after a failed sign.
