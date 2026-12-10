@@ -328,7 +328,7 @@ spec:
                     filesRef:
                       description: FilesRef is the name of the Secret that holds the
                         uploaded vendor files.
-                      maxLength: 63
+                      maxLength: 56
                       pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$
                       type: string
                     image:

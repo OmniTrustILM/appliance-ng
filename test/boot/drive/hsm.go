@@ -83,6 +83,11 @@ func hsmCommand(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
+	password, err := registryPassword(o)
+	if err != nil {
+		return err
+	}
+	secrets := hsmSecrets{pin: pin, files: files, password: password}
 	c, err := managerClient(ctx, o)
 	if err != nil {
 		return err
@@ -92,52 +97,60 @@ func hsmCommand(ctx context.Context, o options) error {
 	}
 	name := hsmProfilePrefix + o.vendor
 	if !o.present {
-		if err := c.saveNewHSMProfile(ctx, o, hsmProfileBody(o, name, pin, files), pin, files); err != nil {
+		if err := c.saveNewHSMProfile(ctx, o, hsmProfileBody(o, name, pin, files), secrets); err != nil {
 			return err
 		}
 	}
-	if err := c.hsmTested(ctx, name, pin, files); err != nil {
+	if err := c.hsmTested(ctx, name, secrets); err != nil {
 		return err
 	}
 	if o.replug {
-		if err := c.replugged(ctx, name, pin, files); err != nil {
+		if err := c.replugged(ctx, name, secrets); err != nil {
 			return err
 		}
 	}
 	for _, path := range []string{hsmPath, "/appliance/api/v1/audit", "/appliance/api/v1/status"} {
-		if _, err := c.answerWithoutSecrets(ctx, http.MethodGet, path, nil, pin, files); err != nil {
+		if _, err := c.answerWithoutSecrets(ctx, http.MethodGet, path, nil, secrets); err != nil {
 			return err
 		}
 	}
-	fmt.Println("drive: no answer holds the PIN or a vendor file")
+	fmt.Println("drive: no answer holds the PIN, a vendor file or the registry password")
 	return nil
 }
 
 // saveNewHSMProfile saves profile: for a vendor that takes an image from a registry with credentials it first adds
 // that registry, and for a profile with vendor files it first runs the pre-flight, which must pass.
-func (c *client) saveNewHSMProfile(ctx context.Context, o options, profile map[string]any, pin string, files map[string][]byte) error {
+func (c *client) saveNewHSMProfile(ctx context.Context, o options, profile map[string]any, secrets hsmSecrets) error {
 	if o.registryUser != "" {
-		if err := c.addRegistry(ctx, o); err != nil {
+		if err := c.addRegistry(ctx, o, secrets.password); err != nil {
 			return err
 		}
 	}
-	if len(files) > 0 {
-		if err := c.preflight(ctx, profile, pin, files); err != nil {
+	if len(secrets.files) > 0 {
+		if err := c.preflight(ctx, profile, secrets); err != nil {
 			return err
 		}
 	}
-	return c.saveHSMProfile(ctx, profile, pin, files)
+	return c.saveHSMProfile(ctx, profile, secrets)
 }
 
-// addRegistry adds the registry of o.image with the user o.registryUser and the password in o.registryPasswordFile.
-func (c *client) addRegistry(ctx context.Context, o options) error {
+// registryPassword reads the password in o.registryPasswordFile, which must not be empty; none without o.registryUser.
+func registryPassword(o options) (string, error) {
+	if o.registryUser == "" {
+		return "", nil
+	}
 	password, err := readSecret(o.registryPasswordFile)
 	if err != nil {
-		return fmt.Errorf("read the registry password: %w", err)
+		return "", fmt.Errorf("read the registry password: %w", err)
 	}
 	if password == "" {
-		return errors.New("the registry password file is empty")
+		return "", errors.New("the registry password file is empty")
 	}
+	return password, nil
+}
+
+// addRegistry adds the registry of o.image with the user o.registryUser and password.
+func (c *client) addRegistry(ctx context.Context, o options, password string) error {
 	host, ok := imageRegistry(o.image)
 	if !ok {
 		return fmt.Errorf("the image %s names no registry host", o.image)
@@ -145,7 +158,7 @@ func (c *client) addRegistry(ctx context.Context, o options) error {
 	step("add registry " + host)
 	path := registriesPath + url.PathEscape(host)
 	var data []byte
-	err = c.call(ctx, http.MethodPut, path, map[string]string{"username": o.registryUser, "password": password}, &data)
+	err := c.call(ctx, http.MethodPut, path, map[string]string{"username": o.registryUser, "password": password}, &data)
 	if apiErr, ok := errors.AsType[*apiError](err); ok {
 		data = apiErr.body
 	}
@@ -156,9 +169,9 @@ func (c *client) addRegistry(ctx context.Context, o options) error {
 }
 
 // preflight runs the pre-flight of profile, which must pass, and prints its warnings.
-func (c *client) preflight(ctx context.Context, profile map[string]any, pin string, files map[string][]byte) error {
+func (c *client) preflight(ctx context.Context, profile map[string]any, secrets hsmSecrets) error {
 	step(fmt.Sprintf("pre-flight of HSM profile %s", profile["name"]))
-	data, err := c.withTimeout(preflightTimeout).answerWithoutSecrets(ctx, http.MethodPost, hsmPreflightPath, profile, pin, files)
+	data, err := c.withTimeout(preflightTimeout).answerWithoutSecrets(ctx, http.MethodPost, hsmPreflightPath, profile, secrets)
 	if err != nil {
 		return err
 	}
@@ -245,11 +258,11 @@ func readVendorFiles(paths []string) (map[string][]byte, error) {
 	return files, nil
 }
 
-// saveHSMProfile replaces the HSM profiles, as of the version it reads, with the one profile, whose PIN is pin and
-// whose vendor files are files.
-func (c *client) saveHSMProfile(ctx context.Context, profile map[string]any, pin string, files map[string][]byte) error {
+// saveHSMProfile replaces the HSM profiles, as of the version it reads, with the one profile, whose PIN and vendor
+// files are those of secrets.
+func (c *client) saveHSMProfile(ctx context.Context, profile map[string]any, secrets hsmSecrets) error {
 	step(fmt.Sprintf("save HSM profile %s", profile["name"]))
-	data, err := c.answerWithoutSecrets(ctx, http.MethodGet, hsmPath, nil, pin, files)
+	data, err := c.answerWithoutSecrets(ctx, http.MethodGet, hsmPath, nil, secrets)
 	if err != nil {
 		return err
 	}
@@ -258,16 +271,16 @@ func (c *client) saveHSMProfile(ctx context.Context, profile map[string]any, pin
 		return fmt.Errorf("GET %s: decode the answer: %w", hsmPath, err)
 	}
 	body := map[string]any{"items": []any{profile}, "version": current.Version}
-	_, err = c.withTimeout(preflightTimeout).answerWithoutSecrets(ctx, http.MethodPut, hsmPath, body, pin, files)
+	_, err = c.withTimeout(preflightTimeout).answerWithoutSecrets(ctx, http.MethodPut, hsmPath, body, secrets)
 	return err
 }
 
 // hsmTested waits until the profile name is available with its token UP, then runs its self test. No answer may hold
-// the PIN or one of files.
-func (c *client) hsmTested(ctx context.Context, name, pin string, files map[string][]byte) error {
+// one of secrets.
+func (c *client) hsmTested(ctx context.Context, name string, secrets hsmSecrets) error {
 	step("waiting until HSM profile " + name + " is available")
 	if err := waitUntil(ctx, registerTimeout, func() error {
-		st, err := c.hsmProfileStatus(ctx, name, pin, files)
+		st, err := c.hsmProfileStatus(ctx, name, secrets)
 		if err != nil {
 			return err
 		}
@@ -278,12 +291,12 @@ func (c *client) hsmTested(ctx context.Context, name, pin string, files map[stri
 	}); err != nil {
 		return err
 	}
-	return c.selfTest(ctx, name, pin, files)
+	return c.selfTest(ctx, name, secrets)
 }
 
 // hsmProfileStatus reads the profile name, which must have its PIN set, and returns its status.
-func (c *client) hsmProfileStatus(ctx context.Context, name, pin string, files map[string][]byte) (hsmStatus, error) {
-	data, err := c.answerWithoutSecrets(ctx, http.MethodGet, hsmPath, nil, pin, files)
+func (c *client) hsmProfileStatus(ctx context.Context, name string, secrets hsmSecrets) (hsmStatus, error) {
+	data, err := c.answerWithoutSecrets(ctx, http.MethodGet, hsmPath, nil, secrets)
 	if err != nil {
 		return hsmStatus{}, err
 	}
@@ -305,13 +318,13 @@ func (c *client) hsmProfileStatus(ctx context.Context, name, pin string, files m
 
 // selfTest runs the self test of the profile name, generating a key pair on its token and signing with it, and
 // retries while the connector or its token is not there yet.
-func (c *client) selfTest(ctx context.Context, name, pin string, files map[string][]byte) error {
+func (c *client) selfTest(ctx context.Context, name string, secrets hsmSecrets) error {
 	step("self test of HSM profile " + name)
 	path := hsmPath + "/" + name + "/test"
 	bounded := c.withTimeout(hsm.TestTimeout + time.Minute)
 	var result hsmTestResult
 	err := waitFor(ctx, func() error {
-		data, err := bounded.answerWithoutSecrets(ctx, http.MethodPost, path, map[string]bool{"selfTest": true}, pin, files)
+		data, err := bounded.answerWithoutSecrets(ctx, http.MethodPost, path, map[string]bool{"selfTest": true}, secrets)
 		if err != nil {
 			return err
 		}
@@ -335,11 +348,11 @@ func (c *client) selfTest(ctx context.Context, name, pin string, files map[strin
 
 // replugged asks the person at the host to unplug the profile's device and to plug it in again, and checks that the
 // manager recreated the connector's pod by itself and that the self test passes again.
-func (c *client) replugged(ctx context.Context, name, pin string, files map[string][]byte) error {
+func (c *client) replugged(ctx context.Context, name string, secrets hsmSecrets) error {
 	fmt.Printf("drive: unplug the YubiHSM of HSM profile %s now\n", name)
 	var before *time.Time
 	if err := waitUntil(ctx, replugTimeout, func() error {
-		st, err := c.hsmProfileStatus(ctx, name, pin, files)
+		st, err := c.hsmProfileStatus(ctx, name, secrets)
 		if err != nil {
 			return err
 		}
@@ -353,7 +366,7 @@ func (c *client) replugged(ctx context.Context, name, pin string, files map[stri
 	}
 	fmt.Printf("drive: the device is absent; plug the YubiHSM of HSM profile %s in again now\n", name)
 	if err := waitUntil(ctx, replugTimeout, func() error {
-		st, err := c.hsmProfileStatus(ctx, name, pin, files)
+		st, err := c.hsmProfileStatus(ctx, name, secrets)
 		if err != nil {
 			return err
 		}
@@ -369,7 +382,7 @@ func (c *client) replugged(ctx context.Context, name, pin string, files map[stri
 	}); err != nil {
 		return err
 	}
-	return c.selfTest(ctx, name, pin, files)
+	return c.selfTest(ctx, name, secrets)
 }
 
 // errPINDisclosed reports an answer that holds the PIN. A later answer cannot undo the disclosure, so no wait retries it.
@@ -397,15 +410,25 @@ var errFileDisclosed = errors.New("the answer holds the content of the vendor fi
 // errPasswordDisclosed reports an answer that holds the registry password.
 var errPasswordDisclosed = errors.New("the answer holds the registry password")
 
+// hsmSecrets are what no answer may hold: the PIN, the content of the vendor files and the registry password, if any.
+type hsmSecrets struct {
+	pin      string
+	files    map[string][]byte
+	password string
+}
+
 // answerWithoutSecrets sends the request like answerWithoutPIN and also fails with errFileDisclosed when the answer
-// holds the content of one of files.
-func (c *client) answerWithoutSecrets(ctx context.Context, method, path string, body any, pin string, files map[string][]byte) ([]byte, error) {
-	data, err := c.answerWithoutPIN(ctx, method, path, body, pin)
+// holds the content of one of the vendor files, and with errPasswordDisclosed when it holds the registry password.
+func (c *client) answerWithoutSecrets(ctx context.Context, method, path string, body any, secrets hsmSecrets) ([]byte, error) {
+	data, err := c.answerWithoutPIN(ctx, method, path, body, secrets.pin)
 	answer := data
 	if apiErr, ok := errors.AsType[*apiError](err); ok {
 		answer = apiErr.body
 	}
-	for name, content := range files {
+	if secrets.password != "" && holdsPIN(answer, secrets.password) {
+		return nil, fmt.Errorf("%s %s: %w", method, path, errPasswordDisclosed)
+	}
+	for name, content := range secrets.files {
 		if holdsFile(answer, content) {
 			return nil, fmt.Errorf("%s %s: %w %s", method, path, errFileDisclosed, name)
 		}

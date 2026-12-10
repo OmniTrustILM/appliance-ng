@@ -17,6 +17,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/cbom"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -38,6 +39,9 @@ const (
 	// ReasonCBOMStoreOnNode is a removal or replacement of the node that holds the running on-appliance CBOM store's
 	// volume, which stays bound to it and which the appliance cannot move.
 	ReasonCBOMStoreOnNode = "cbomStoreOnNode"
+	// ReasonHsmKeyDataOnNode is a removal or replacement of the node that holds the key data volume of an nShield HSM
+	// profile, which stays bound to it and whose key blobs backups do not include.
+	ReasonHsmKeyDataOnNode = "hsmKeyDataOnNode"
 	// ReasonNodeUp is a replacement of a node that is ready, which is removed instead, or the removal of a ready
 	// Kubernetes node that is no node of the cluster.
 	ReasonNodeUp = "nodeUp"
@@ -262,7 +266,10 @@ func (j *Actions) target(ctx context.Context, a *v1alpha1.Appliance, act *v1alph
 	if err := j.checkDatabase(ctx, live, act); err != nil {
 		return err
 	}
-	return j.checkStore(ctx, a, live, act)
+	if err := j.checkStore(ctx, a, live, act); err != nil {
+		return err
+	}
+	return j.checkKeyData(ctx, a, live, act)
 }
 
 // entryNamed returns the entry of a that name names: its host name, the host name's first label, or a Kubernetes node
@@ -388,6 +395,31 @@ func (j *Actions) checkStore(ctx context.Context, a *v1alpha1.Appliance, live []
 	node := claim.Annotations[SelectedNodeAnnotation]
 	if claim.Status.Phase == corev1.ClaimBound && node != "" && slices.Contains(targetNames(live, act), node) {
 		return &Error{Reason: ReasonCBOMStoreOnNode, Node: act.Node}
+	}
+	return nil
+}
+
+// checkKeyData refuses the removal or replacement of the node the key data claim of an nShield HSM profile is bound to:
+// the claim stays bound to the node, and its key blobs, which backups do not include, would be lost with it. Once the
+// profile is removed its claim no longer holds the node.
+func (j *Actions) checkKeyData(ctx context.Context, a *v1alpha1.Appliance, live []corev1.Node, act *v1alpha1.NodeAction) error {
+	if act.Action != v1alpha1.NodeActionRemove && act.Action != v1alpha1.NodeActionReplace {
+		return nil
+	}
+	names := targetNames(live, act)
+	for _, p := range a.Spec.Hsm {
+		if p.Vendor != v1alpha1.HsmVendorNShield {
+			continue
+		}
+		claim := &corev1.PersistentVolumeClaim{}
+		err := j.deps.Client.Get(ctx, client.ObjectKey{Namespace: hsm.Namespace, Name: hsm.KeyDataName(p.Name)}, claim)
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("read the key data claim of hsm profile %s: %w", p.Name, err)
+		}
+		node := claim.Annotations[SelectedNodeAnnotation]
+		if claim.Status.Phase == corev1.ClaimBound && node != "" && slices.Contains(names, node) {
+			return &Error{Reason: ReasonHsmKeyDataOnNode, Node: act.Node}
+		}
 	}
 	return nil
 }

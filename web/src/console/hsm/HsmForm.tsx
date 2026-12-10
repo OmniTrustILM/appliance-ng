@@ -7,7 +7,7 @@ import { ChoiceField } from '../../components/ChoiceField';
 import { Field, INPUT } from '../../components/Field';
 import { attempt, unreachable } from '../../setup/failure';
 import { preflightText, type HsmProfile } from './hsmText';
-import { encodeFile, fileKeys, isVendorProfile, vendorDefinitions, type NetworkVendor } from './hsmVendors';
+import { encodeFile, fileKeys, isVendorProfile, vendorDefinitions, type NetworkVendor, type VendorDefinition } from './hsmVendors';
 import { VendorFields, type ChosenFiles } from './VendorFields';
 
 type Kind = HsmProfile['kind'];
@@ -31,9 +31,61 @@ function losesTokenKeys(editing: HsmProfile | undefined, kind: Kind, vendor: Hsm
   return editing?.vendor === 'softhsm' && (kind !== editing.kind || vendor !== editing.vendor || nodeTag !== (editing.nodeTag ?? ''));
 }
 
-const sameSettings = (a: Record<string, string> = {}, b: Record<string, string> = {}) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+const sortedEntries = (settings: Record<string, string>) => Object.entries(settings).sort(([a], [b]) => a.localeCompare(b));
+
+const sameSettings = (a: Record<string, string> = {}, b: Record<string, string> = {}) => JSON.stringify(sortedEntries(a)) === JSON.stringify(sortedEntries(b));
 
 const yubiHelp = 'The PIN of a YubiHSM is the four-hex-digit authentication key ID followed by its password, such as 0001password.';
+
+/** The values the form opens with: those of the edited profile, or the defaults of a new one. */
+function initialValues(editing: HsmProfile | undefined) {
+  return {
+    name: editing?.name ?? '',
+    kind: editing?.kind ?? ('usb' as Kind),
+    networkVendor: (editing?.kind === 'network' ? editing.vendor : 'softhsm') as NetworkVendor,
+    image: editing?.image ?? '',
+    settings: editing?.settings ?? {},
+    node: editing?.node ?? '',
+    nodeTag: editing?.nodeTag ?? '',
+  };
+}
+
+/** The tags of the nodes, with the chosen one kept even when no node carries it any more. */
+function tagChoices(nodes: readonly { tags: string[] }[], nodeTag: string) {
+  const tags = new Set(nodes.flatMap((n) => n.tags));
+  if (nodeTag) tags.add(nodeTag);
+  return [...tags].sort((a, b) => a.localeCompare(b));
+}
+
+type VendorInput = {
+  definition: VendorDefinition;
+  editing: HsmProfile | undefined;
+  vendor: HsmProfile['vendor'];
+  image: string;
+  settings: Record<string, string>;
+  chosen: ChosenFiles;
+};
+
+/** Whether a Utimaco or nShield profile still lacks its image, a required setting or a required file. */
+function lacksVendorInput({ definition, editing, vendor, image, settings, chosen }: VendorInput) {
+  const anyFile = Object.values(chosen).some((files) => files.length > 0);
+  // Choosing any file replaces the stored ones, so then every required file is needed again.
+  const filesNeeded = editing?.vendor !== vendor || anyFile;
+  const missingFile = definition.files.some((spec) => spec.required && !chosen[spec.name]?.length);
+  const missingSetting = definition.settings.some((setting) => setting.required && !settings[setting.key]?.trim());
+  return !image.trim() || missingSetting || (filesNeeded && missingFile);
+}
+
+/** The hint under the PIN: how a YubiHSM PIN is formed, and that an empty one keeps the stored PIN. */
+function pinHint(usb: boolean, keepsPin: boolean) {
+  if (!usb && !keepsPin) return undefined;
+  return (
+    <>
+      {usb && <span className="block">{yubiHelp}</span>}
+      {keepsPin && <span className="block">Leave empty to keep the current PIN.</span>}
+    </>
+  );
+}
 
 type HsmFormProps = Readonly<{
   profiles: readonly HsmProfile[];
@@ -51,14 +103,15 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   // The list the form was opened on: a save over a list changed since is refused, not merged.
   const [{ profiles, version }] = useState({ profiles: shown, version: shownVersion });
   const ids = { kind: useId(), vendor: useId(), node: useId(), tag: useId() };
-  const [name, setName] = useState(editing?.name ?? '');
-  const [kind, setKind] = useState<Kind>(editing?.kind ?? 'usb');
-  const [networkVendor, setNetworkVendor] = useState<NetworkVendor>(editing && editing.kind === 'network' ? (editing.vendor as NetworkVendor) : 'softhsm');
-  const [image, setImage] = useState(editing?.image ?? '');
-  const [settings, setSettings] = useState<Record<string, string>>(editing?.settings ?? {});
+  const [initial] = useState(() => initialValues(editing));
+  const [name, setName] = useState(initial.name);
+  const [kind, setKind] = useState<Kind>(initial.kind);
+  const [networkVendor, setNetworkVendor] = useState<NetworkVendor>(initial.networkVendor);
+  const [image, setImage] = useState(initial.image);
+  const [settings, setSettings] = useState<Record<string, string>>(initial.settings);
   const [chosen, setChosen] = useState<ChosenFiles>({});
-  const [node, setNode] = useState(editing?.node ?? '');
-  const [nodeTag, setNodeTag] = useState(editing?.nodeTag ?? '');
+  const [node, setNode] = useState(initial.node);
+  const [nodeTag, setNodeTag] = useState(initial.nodeTag);
   const [pin, setPin] = useState('');
   const [keysLost, setKeysLost] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -68,7 +121,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const usb = kind === 'usb';
   const nodeNames = nodes.map((n) => n.hostName);
   const missingNode = node && !nodeNames.includes(node);
-  const tags = [...new Set([...nodes.flatMap((n) => n.tags), ...(nodeTag ? [nodeTag] : [])])].sort((a, b) => a.localeCompare(b));
+  const tags = tagChoices(nodes, nodeTag);
   const vendor: HsmProfile['vendor'] = usb ? 'yubihsm' : networkVendor;
   const keepsPin = Boolean(editing?.pinSet) && kind === editing?.kind && vendor === editing?.vendor;
   const needsPin = !keepsPin;
@@ -77,18 +130,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const losesKeys = losesTokenKeys(editing, kind, vendor, nodeTag);
   const vendorProfile = isVendorProfile(vendor);
   const definition = vendorProfile ? vendorDefinitions[vendor] : undefined;
-  const anyFile = Object.values(chosen).some((files) => files.length > 0);
-  // Choosing any file replaces the stored ones, so then every required file is needed again.
-  const filesNeeded = !editing || editing.vendor !== vendor || anyFile;
-  const missingFile = definition?.files.some((spec) => spec.required && !chosen[spec.name]?.length);
-  const missingSetting = definition?.settings.some((setting) => setting.required && !settings[setting.key]?.trim());
-  const needsVendorInput = vendorProfile && (!image.trim() || missingSetting || (filesNeeded && missingFile));
-  const pinHint = (usb || keepsPin) && (
-    <>
-      {usb && <span className="block">{yubiHelp}</span>}
-      {keepsPin && <span className="block">Leave empty to keep the current PIN.</span>}
-    </>
-  );
+  const needsVendorInput = definition !== undefined && lacksVendorInput({ definition, editing, vendor, image, settings, chosen });
 
   function filledSettings() {
     const keys = definition?.settings.map((setting) => setting.key) ?? [];
@@ -97,18 +139,17 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
 
   /** The chosen files by the name they are stored under, base64 encoded; none when nothing was chosen. */
   async function readFiles() {
-    const entries: [string, string][] = [];
-    for (const spec of definition?.files ?? []) {
+    const entries = await Promise.all((definition?.files ?? []).flatMap((spec) => {
       const chosenFiles = chosen[spec.name] ?? [];
       const keys = fileKeys(spec, chosenFiles);
-      for (const [index, file] of chosenFiles.entries()) entries.push([keys[index], await encodeFile(file)]);
-    }
+      return chosenFiles.map(async (file, index) => [keys[index], await encodeFile(file)] as const);
+    }));
     return entries.length ? Object.fromEntries(entries) : undefined;
   }
 
   /** A new profile, one whose image, settings or placement changed, or one with new files is checked before it is saved. */
   function needsPreflight(profile: HsmProfile, withFiles: boolean) {
-    return withFiles || !editing || profile.vendor !== editing.vendor || profile.image !== editing.image
+    return withFiles || profile.vendor !== editing?.vendor || profile.image !== editing.image
       || (profile.nodeTag ?? '') !== (editing.nodeTag ?? '') || !sameSettings(profile.settings, editing.settings);
   }
 
@@ -118,10 +159,16 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
     const withoutPin = { ...item };
     delete withoutPin.pin;
     const checked = await attempt(() => api.POST('/hsm/preflight', { body: withoutPin }));
-    if (!checked) return void setError(unreachable);
-    if (!checked.data) return void setError(checked.error?.message ?? 'The appliance could not process the request.');
-    if (!checked.data.ok) return void setError(preflightText(checked.data));
-    return checked.data.warnings;
+    if (!checked) {
+      setError(unreachable);
+    } else if (!checked.data) {
+      setError(checked.error?.message ?? 'The appliance could not process the request.');
+    } else if (checked.data.ok) {
+      return checked.data.warnings;
+    } else {
+      setError(preflightText(checked.data));
+    }
+    return undefined;
   }
 
   async function submit(event: SubmitEvent) {
@@ -223,7 +270,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
       ) : (
         <Field label="PIN" name="pin" type="password" value={pin} onChange={(event) => setPin(event.target.value)}
           error={fieldErrors.pin} autoComplete="new-password"
-          hint={pinHint || undefined} />
+          hint={pinHint(usb, keepsPin)} />
       )}
       {losesKeys && (
         <ChoiceField type="checkbox" label="Delete the test token's keys"

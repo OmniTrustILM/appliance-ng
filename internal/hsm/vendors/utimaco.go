@@ -29,57 +29,87 @@ var utimaco = Vendor{
 // utimacoDevices returns every device of every [HSMCluster] block of the configuration, named by its place in it,
 // which must have at least one block, each with at least one device, and at most maxUtimacoDevices in all.
 func utimacoDevices(files map[string][]byte, _ map[string]string) ([]endpoint, error) {
-	var devices []endpoint
-	clusters, inCluster, clusterDevices, clusterLine := 0, false, 0, 0
-	closeCluster := func() error {
-		if inCluster && clusterDevices == 0 {
-			return fileError(utimacoConfig, "the [HSMCluster] block at line %d has no Devices", clusterLine)
-		}
-		return nil
-	}
+	var p utimacoParser
 	scanner := bufio.NewScanner(bytes.NewReader(files[utimacoConfig]))
 	// A line may be as long as the files may be.
 	scanner.Buffer(nil, MaxFilesSize+1)
 	for n := 1; scanner.Scan(); n++ {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || line[0] == '#' || line[0] == ';' {
-			continue
-		}
-		if strings.HasPrefix(line, "[") {
-			if err := closeCluster(); err != nil {
-				return nil, err
-			}
-			inCluster = strings.EqualFold(line, "[HSMCluster]")
-			if inCluster {
-				clusters, clusterDevices, clusterLine = clusters+1, 0, n
-			}
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !inCluster || !ok || !strings.EqualFold(strings.TrimSpace(key), "Devices") {
-			continue
-		}
-		for _, device := range strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' }) {
-			port, host, ok := strings.Cut(device, "@")
-			if !ok || !portRegexp.MatchString(port) || !hostRegexp.MatchString(host) {
-				return nil, fileError(utimacoConfig, "line %d: each device must be <port>@<host>", n)
-			}
-			if len(devices) == maxUtimacoDevices {
-				return nil, fileError(utimacoConfig, "lists more than %d devices", maxUtimacoDevices)
-			}
-			clusterDevices++
-			devices = append(devices, endpoint{address: net.JoinHostPort(host, port),
-				label: fmt.Sprintf("device %d of cluster %d in %s", clusterDevices, clusters, utimacoConfig)})
+		if err := p.line(n, strings.TrimSpace(scanner.Text())); err != nil {
+			return nil, err
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fileError(utimacoConfig, "cannot be read as text")
 	}
-	if err := closeCluster(); err != nil {
+	if err := p.closeCluster(); err != nil {
 		return nil, err
 	}
-	if clusters == 0 {
+	if p.clusters == 0 {
 		return nil, fileError(utimacoConfig, "has no [HSMCluster] block")
 	}
-	return devices, nil
+	return p.devices, nil
+}
+
+// utimacoParser holds the state of a pass over the lines of an R3 library configuration.
+type utimacoParser struct {
+	devices        []endpoint
+	clusters       int
+	inCluster      bool
+	clusterDevices int
+	clusterLine    int
+}
+
+// line takes one trimmed line: a section header, a Devices entry of an [HSMCluster] block, or anything else.
+func (p *utimacoParser) line(n int, line string) error {
+	if line == "" || line[0] == '#' || line[0] == ';' {
+		return nil
+	}
+	if strings.HasPrefix(line, "[") {
+		return p.section(n, line)
+	}
+	key, value, ok := strings.Cut(line, "=")
+	if !p.inCluster || !ok || !strings.EqualFold(strings.TrimSpace(key), "Devices") {
+		return nil
+	}
+	for _, device := range strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' }) {
+		if err := p.device(n, device); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// section closes the current block and opens the next one, counting it when it is an [HSMCluster].
+func (p *utimacoParser) section(n int, line string) error {
+	if err := p.closeCluster(); err != nil {
+		return err
+	}
+	p.inCluster = strings.EqualFold(line, "[HSMCluster]")
+	if p.inCluster {
+		p.clusters, p.clusterDevices, p.clusterLine = p.clusters+1, 0, n
+	}
+	return nil
+}
+
+// device adds one <port>@<host> device of the current cluster.
+func (p *utimacoParser) device(n int, device string) error {
+	port, host, ok := strings.Cut(device, "@")
+	if !ok || !portRegexp.MatchString(port) || !hostRegexp.MatchString(host) {
+		return fileError(utimacoConfig, "line %d: each device must be <port>@<host>", n)
+	}
+	if len(p.devices) == maxUtimacoDevices {
+		return fileError(utimacoConfig, "lists more than %d devices", maxUtimacoDevices)
+	}
+	p.clusterDevices++
+	p.devices = append(p.devices, endpoint{address: net.JoinHostPort(host, port),
+		label: fmt.Sprintf("device %d of cluster %d in %s", p.clusterDevices, p.clusters, utimacoConfig)})
+	return nil
+}
+
+// closeCluster refuses an [HSMCluster] block that ends without a device.
+func (p *utimacoParser) closeCluster() error {
+	if p.inCluster && p.clusterDevices == 0 {
+		return fileError(utimacoConfig, "the [HSMCluster] block at line %d has no Devices", p.clusterLine)
+	}
+	return nil
 }

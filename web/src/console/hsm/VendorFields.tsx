@@ -11,7 +11,7 @@ type VendorFieldsProps = Readonly<{
   image: string;
   settings: Record<string, string>;
   chosen: ChosenFiles;
-  stored?: HsmProfile['files'];
+  stored?: NonNullable<HsmProfile['files']>;
   onImage: (image: string) => void;
   onSetting: (key: string, value: string) => void;
   onFiles: (name: string, files: File[]) => void;

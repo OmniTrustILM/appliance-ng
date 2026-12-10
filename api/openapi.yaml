@@ -1047,7 +1047,9 @@ paths:
         only database instance (fewer than three voting nodes; remove the other node instead, or restore a backup onto
         a fresh appliance when the node is lost), `cbom_store_on_node` for the removal or replacement of the node
         that holds the volume of the running on-appliance CBOM store (take a backup and switch the CBOM repository
-        to external storage first; the appliance cannot move the store),
+        to external storage first; the appliance cannot move the store), `hsm_key_data_on_node` for the removal or
+        replacement of the node that holds the key data volume of an nShield HSM profile (backups do not include it;
+        remove the profile first to give it up),
         `replacement_pending` once a voting node was replaced until its
         replacement joined (the removal or replacement of an etcd member or Kubernetes node that is no node of the
         cluster goes on) and `node_up` for the replacement of a

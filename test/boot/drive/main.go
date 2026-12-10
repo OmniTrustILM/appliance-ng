@@ -1088,19 +1088,24 @@ func waitFor(ctx context.Context, f func() error) error {
 	return waitUntil(ctx, waitTimeout, f)
 }
 
-// waitUntil calls f every pollInterval until it succeeds, fails with errPINDisclosed or errFileDisclosed or timeout
-// passes, and returns its last error.
+// waitUntil calls f every pollInterval until it succeeds, fails with errPINDisclosed, errFileDisclosed or
+// errPasswordDisclosed, or timeout passes, and returns its last error.
 func waitUntil(ctx context.Context, timeout time.Duration, f func() error) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		err := f()
-		if err == nil || errors.Is(err, errPINDisclosed) || errors.Is(err, errFileDisclosed) || time.Now().After(deadline) {
+		if err == nil || disclosed(err) || time.Now().After(deadline) {
 			return err
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err
 		}
 	}
+}
+
+// disclosed tells whether err reports an answer that holds a secret, which a later answer cannot undo.
+func disclosed(err error) bool {
+	return errors.Is(err, errPINDisclosed) || errors.Is(err, errFileDisclosed) || errors.Is(err, errPasswordDisclosed)
 }
 
 type client struct {

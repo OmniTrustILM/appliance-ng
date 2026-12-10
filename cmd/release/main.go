@@ -9,6 +9,9 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 )
 
+// manifestFlagUsage describes the -f flag that names the release manifest.
+const manifestFlagUsage = "release manifest"
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -37,7 +40,7 @@ func usage() {
 
 func validate(args []string) int {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
-	file := fs.String("f", "release.yaml", "release manifest")
+	file := fs.String("f", releaseFile, manifestFlagUsage)
 	addons := fs.String("addons", "addons", "directory with the add-on files")
 	_ = fs.Parse(args)
 
@@ -59,7 +62,7 @@ func validate(args []string) int {
 // licences is the release-only check that every shipped image has a settled licence.
 func licences(args []string) int {
 	fs := flag.NewFlagSet("licences", flag.ExitOnError)
-	file := fs.String("f", "release.yaml", "release manifest")
+	file := fs.String("f", releaseFile, manifestFlagUsage)
 	_ = fs.Parse(args)
 
 	m, err := release.Load(*file)
@@ -76,7 +79,7 @@ func licences(args []string) int {
 
 func images(args []string) int {
 	fs := flag.NewFlagSet("images", flag.ExitOnError)
-	file := fs.String("f", "release.yaml", "release manifest")
+	file := fs.String("f", releaseFile, manifestFlagUsage)
 	arch := fs.String("arch", "", "target architecture, amd64 or arm64")
 	installer := fs.String("installer", "", "installer image reference to add")
 	manager := fs.String("manager", "", "manager image reference to add")

@@ -27,6 +27,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/cbom"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
@@ -831,6 +832,44 @@ func TestCBOMClaimNoStoreUses(t *testing.T) {
 	} {
 		w := newActionWorld(t, cbomAppliance(tc.storage), storeClaim(tc.phase))
 		wantDone(t, w.start(v1alpha1.NodeActionRemove, "ilm4.example.com"))
+	}
+}
+
+// TestNShieldKeyDataHoldsItsNode: the node the key data claim of an nShield HSM profile is bound to is neither removed
+// nor, once lost, replaced: the key blobs, which backups do not include, would go with it. Another node is, and so is
+// the node once the profile is removed, or while its claim is not bound.
+func TestNShieldKeyDataHoldsItsNode(t *testing.T) {
+	ctx := context.Background()
+	w := newActionWorld(t, nShieldAppliance(), keyDataClaim(corev1.ClaimBound))
+	wantReason(t, w.jobs.Start(ctx, v1alpha1.NodeActionRemove, "ilm4.example.com", "admin"), ReasonHsmKeyDataOnNode)
+	kn := w.kubeNode("ilm4")
+	if err := w.c.Delete(ctx, kn); err != nil {
+		t.Fatal(err)
+	}
+	wantReason(t, w.jobs.Start(ctx, v1alpha1.NodeActionReplace, "ilm4.example.com", "admin"), ReasonHsmKeyDataOnNode)
+	wantDone(t, w.start(v1alpha1.NodeActionRemove, "ilm3.example.com"))
+
+	for _, tc := range []struct {
+		a     *v1alpha1.Appliance
+		phase corev1.PersistentVolumeClaimPhase
+	}{{actionAppliance(), corev1.ClaimBound}, {nShieldAppliance(), corev1.ClaimPending}} {
+		w := newActionWorld(t, tc.a, keyDataClaim(tc.phase))
+		wantDone(t, w.start(v1alpha1.NodeActionRemove, "ilm4.example.com"))
+	}
+}
+
+// nShieldAppliance is the actions' Appliance with the nShield HSM profile shield.
+func nShieldAppliance() *v1alpha1.Appliance {
+	a := actionAppliance()
+	a.Spec.Hsm = []v1alpha1.HsmProfile{{Name: "shield", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorNShield}}
+	return a
+}
+
+// keyDataClaim is the key data claim of the nShield profile shield on ilm4, in phase.
+func keyDataClaim(phase corev1.PersistentVolumeClaimPhase) *corev1.PersistentVolumeClaim {
+	return &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: hsm.KeyDataName("shield"), Annotations: map[string]string{SelectedNodeAnnotation: "ilm4"}},
+		Status:     corev1.PersistentVolumeClaimStatus{Phase: phase},
 	}
 }
 

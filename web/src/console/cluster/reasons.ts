@@ -135,6 +135,8 @@ const actionRefusals: Record<string, string> = {
     'The node holds the only database instance, which cannot move off it. Remove the other node instead, or, if the node is lost, restore a backup onto a fresh appliance.',
   cbom_store_on_node:
     'The node holds the CBOM store, whose data would be lost with it, and the appliance cannot move it. Take a backup and switch the CBOM repository to external storage first.',
+  hsm_key_data_on_node:
+    'The node holds the key data of an nShield HSM profile, which backups do not include and which would be lost with it. To go on, remove the nShield profile first, giving up its key data.',
   replacement_pending:
     'A voting node was replaced and its replacement has not joined yet. Add it first; until then the cluster keeps its size for it.',
   talos_unavailable: 'Talos did not answer, so the cluster cannot be checked. Try again in a few minutes.',

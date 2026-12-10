@@ -93,6 +93,7 @@ func TestNodeActionRefusals(t *testing.T) {
 		cluster.ReasonMajority:         {http.StatusConflict, "majority_at_risk"},
 		cluster.ReasonDatabaseOnNode:   {http.StatusConflict, "database_on_node"},
 		cluster.ReasonCBOMStoreOnNode:  {http.StatusConflict, "cbom_store_on_node"},
+		cluster.ReasonHsmKeyDataOnNode: {http.StatusConflict, "hsm_key_data_on_node"},
 		cluster.ReasonNodeUp:           {http.StatusConflict, "node_up"},
 		cluster.ReasonReplacing:        {http.StatusConflict, "replacement_pending"},
 		cluster.ReasonUnknownNode:      {http.StatusNotFound, "unknown_node"},

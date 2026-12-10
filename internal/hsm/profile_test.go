@@ -161,6 +161,8 @@ func TestNetworkVendorProfiles(t *testing.T) {
 		{"bad setting value", "nshield", func(p *v1alpha1.HsmProfile) { p.Settings["port"] = "port" }, "settings"},
 		{"missing setting", "nshield", func(p *v1alpha1.HsmProfile) { delete(p.Settings, "esn") }, "settings"},
 		{"bad filesRef", "nshield", func(p *v1alpha1.HsmProfile) { p.FilesRef = "Files Secret" }, "filesRef"},
+		// The sidecar names the mounted Secret "secret-" + filesRef, which must stay a valid name.
+		{"long filesRef", "nshield", func(p *v1alpha1.HsmProfile) { p.FilesRef = strings.Repeat("f", 57) }, "filesRef"},
 		{"with node", "nshield", func(p *v1alpha1.HsmProfile) { p.Node = "n1.example.com" }, "node"},
 	} {
 		p := vendorProfile(tc.vendor)

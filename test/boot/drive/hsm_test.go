@@ -122,8 +122,8 @@ func TestHSMProfileSavedAndTested(t *testing.T) {
 	o := options{vendor: "softhsm"}
 	var err error
 	out := captureStdout(t, func() {
-		if err = c.saveHSMProfile(context.Background(), hsmProfileBody(o, "boot-softhsm", testPIN, nil), testPIN, nil); err == nil {
-			err = c.hsmTested(context.Background(), "boot-softhsm", testPIN, nil)
+		if err = c.saveHSMProfile(context.Background(), hsmProfileBody(o, "boot-softhsm", testPIN, nil), hsmSecrets{pin: testPIN}); err == nil {
+			err = c.hsmTested(context.Background(), "boot-softhsm", hsmSecrets{pin: testPIN})
 		}
 	})
 	if err != nil {
@@ -147,7 +147,7 @@ func TestYubiHSMProfileNamesTheNode(t *testing.T) {
 	c := newClient(h.serve(t).URL, nil, "")
 	captureStdout(t, func() {
 		o := options{vendor: "yubihsm", name: testHostName}
-		if err := c.saveHSMProfile(context.Background(), hsmProfileBody(o, "boot-yubihsm", testPIN, nil), testPIN, nil); err != nil {
+		if err := c.saveHSMProfile(context.Background(), hsmProfileBody(o, "boot-yubihsm", testPIN, nil), hsmSecrets{pin: testPIN}); err != nil {
 			t.Fatalf("saveHSMProfile = %v", err)
 		}
 	})
@@ -172,7 +172,7 @@ func TestHSMChecksFail(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 50*pollInterval)
 			defer cancel()
 			var err error
-			captureStdout(t, func() { err = c.hsmTested(ctx, "boot-softhsm", testPIN, nil) })
+			captureStdout(t, func() { err = c.hsmTested(ctx, "boot-softhsm", hsmSecrets{pin: testPIN}) })
 			if err == nil {
 				t.Fatal("hsmTested passed")
 			}
@@ -200,7 +200,7 @@ func TestReplugWaitsForTheRecovery(t *testing.T) {
 	}
 	c := newClient(h.serve(t).URL, nil, "")
 	var err error
-	out := captureStdout(t, func() { err = c.replugged(context.Background(), "boot-yubihsm", testPIN, nil) })
+	out := captureStdout(t, func() { err = c.replugged(context.Background(), "boot-yubihsm", hsmSecrets{pin: testPIN}) })
 	if err != nil {
 		t.Fatalf("replugged = %v", err)
 	}
@@ -337,14 +337,16 @@ func TestHoldsPINFindsAnEscapedPIN(t *testing.T) {
 	}
 }
 
-func TestWaitUntilStopsAtADisclosedPIN(t *testing.T) {
-	calls := 0
-	err := waitUntil(context.Background(), time.Hour, func() error {
-		calls++
-		return fmt.Errorf("GET /hsm: %w", errPINDisclosed)
-	})
-	if !errors.Is(err, errPINDisclosed) || calls != 1 {
-		t.Errorf("waitUntil after a disclosed PIN: %v after %d calls, want the disclosure after one", err, calls)
+func TestWaitUntilStopsAtADisclosedSecret(t *testing.T) {
+	for _, disclosed := range []error{errPINDisclosed, errFileDisclosed, errPasswordDisclosed} {
+		calls := 0
+		err := waitUntil(context.Background(), time.Hour, func() error {
+			calls++
+			return fmt.Errorf("GET /hsm: %w", disclosed)
+		})
+		if !errors.Is(err, disclosed) || calls != 1 {
+			t.Errorf("waitUntil after %q: %v after %d calls, want the disclosure after one", disclosed, err, calls)
+		}
 	}
 }
 
@@ -457,6 +459,13 @@ func TestUtimacoRunStops(t *testing.T) {
 		"at an audit log that holds a line of the cfg": {
 			preflight: testPreflightPassed, audit: `{"items":[{"details":"# marker-line-of-the-test-cfg"}]}`,
 			saved: true, want: errFileDisclosed.Error(),
+		},
+		"at an audit log that holds the registry password": {
+			preflight: testPreflightPassed, audit: `{"items":[{"details":"` + testRegistryPassword + `"}]}`,
+			saved: true, want: errPasswordDisclosed.Error(),
+		},
+		"at a pre-flight that holds the registry password": {
+			preflight: `{"ok":true,"reason":"` + testRegistryPassword + `"}`, audit: `{"items":[]}`, want: errPasswordDisclosed.Error(),
 		},
 	}
 	for name, tc := range cases {

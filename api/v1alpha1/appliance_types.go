@@ -288,7 +288,7 @@ type HsmProfile struct {
 	Settings map[string]string `json:"settings,omitempty"`
 	// FilesRef is the name of the Secret that holds the uploaded vendor files.
 	// +optional
-	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:MaxLength=56
 	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$`
 	FilesRef string `json:"filesRef,omitempty"`
 }

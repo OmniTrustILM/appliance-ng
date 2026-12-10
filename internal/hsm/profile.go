@@ -15,6 +15,9 @@ import (
 
 var secretName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
+// maxFilesRef keeps "secret-" + filesRef, the name the operator gives its volume, within 63 characters.
+const maxFilesRef = 56
+
 // reservedNames are the profile names the provider keeps for its own health groups.
 var reservedNames = []string{"liveness", "readiness"}
 
@@ -95,6 +98,9 @@ func validateVendorFields(p v1alpha1.HsmProfile) (field, reason string) {
 	}
 	if p.FilesRef != "" && !secretName.MatchString(p.FilesRef) {
 		return "filesRef", "filesRef must be the name of a Secret"
+	}
+	if len(p.FilesRef) > maxFilesRef {
+		return "filesRef", fmt.Sprintf("filesRef must be at most %d characters", maxFilesRef)
 	}
 	v, _ := vendors.Get(p.Vendor)
 	if err := v.CheckSettings(p.Settings); err != nil {
