@@ -673,4 +673,28 @@ describe('HsmPage network vendors', () => {
     await userEvent.upload(screen.getByLabelText('module_<ESN>'), new File(['m'], 'module_1234-5678-9ABC'));
     expect(save).toBeEnabled();
   });
+
+  it('keeps the stored files of an edited profile when a file was chosen only for another vendor', async () => {
+    const { sent } = stubApi(routes({ ok: true, warnings: [] }, [utimaco]));
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit ut-1' }));
+    await userEvent.selectOptions(screen.getByLabelText('Vendor'), 'nshield');
+    await userEvent.upload(screen.getByLabelText('world'), new File(['w'], 'world'));
+    await userEvent.selectOptions(screen.getByLabelText('Vendor'), 'utimaco');
+    const save = screen.getByRole('button', { name: 'Save the profile' });
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'ut-1', kind: 'network', vendor: 'utimaco', nodeTag: 'hsm', image: digest, settings: {} }], version: 'v1' }]);
+  });
+
+  it('warns that removing an nShield profile leaves its key data on the node, outside backups', async () => {
+    stubApi(routes({ ok: true, warnings: [] }, [nshield]));
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove ns-1' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent(/key data stays on the claim hsm-ns-1-kmdata on its node, not on the HSM/);
+    expect(dialog).toHaveTextContent(/Backups do not include it, and removing or replacing that node loses it for good/);
+    expect(dialog).not.toHaveTextContent(/stay on it/);
+  });
 });

@@ -437,16 +437,16 @@ func (c *client) answerWithoutSecrets(ctx context.Context, method, path string, 
 }
 
 // holdsFile tells whether data holds content as it is, base64 encoded, or one of its lines of at least minFileLine
-// characters.
+// characters, the content and its lines also as a JSON string escapes them.
 func holdsFile(data, content []byte) bool {
 	if len(content) == 0 {
 		return false
 	}
-	if bytes.Contains(data, content) || bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString(content))) {
+	if holdsPIN(data, string(content)) || bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString(content))) {
 		return true
 	}
 	for line := range bytes.Lines(content) {
-		if line = bytes.TrimSpace(line); len(line) >= minFileLine && bytes.Contains(data, line) {
+		if line = bytes.TrimSpace(line); len(line) >= minFileLine && holdsPIN(data, string(line)) {
 			return true
 		}
 	}

@@ -30,6 +30,15 @@ const removeProfile = ({ profile, list }: Removal) => api.PUT('/hsm', {
 });
 
 /** Lists the HSM profiles with their state, adds, changes, tests and removes them; a PIN is never shown. */
+/** What removing a profile does to its keys: a SoftHSM token loses them, nShield key data stays on its node. */
+function removalText(profile: HsmProfile) {
+  if (profile.vendor === 'softhsm') return 'The SoftHSM test token is deleted with its connector, and every key on it is lost.';
+  if (profile.vendor === 'nshield') {
+    return `The nShield key data stays on the claim hsm-${profile.name}-kmdata on its node, not on the HSM. Backups do not include it, and removing or replacing that node loses it for good.`;
+  }
+  return `Keys on the ${vendorName(profile.vendor)} stay on it, but ILM can no longer use them.`;
+}
+
 export function HsmPage() {
   const background = useRef(false);
   const pending = useRef(false);
@@ -167,9 +176,7 @@ export function HsmPage() {
       {removal.asking && (
         <ConfirmDialog title="Remove this HSM profile?" confirmLabel="Remove" onConfirm={removal.confirm} onCancel={removal.cancel}>
           The profile {removal.asking.profile.name}, its connector and its stored PIN are deleted.{' '}
-          {removal.asking.profile.vendor === 'softhsm'
-            ? 'The SoftHSM test token is deleted with its connector, and every key on it is lost.'
-            : `Keys on the ${vendorName(removal.asking.profile.vendor)} stay on it, but ILM can no longer use them.`}
+          {removalText(removal.asking.profile)}
         </ConfirmDialog>
       )}
     </PageWidth>

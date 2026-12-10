@@ -529,6 +529,15 @@ func TestHoldsFile(t *testing.T) {
 			t.Errorf("holdsFile(%s) = %v, want %v", tc.data, got, tc.want)
 		}
 	}
+	quoted := []byte("[Global]\nLabel = \"canary\\token\"\n")
+	for _, data := range []string{
+		`{"reason":"[Global]\nLabel = \"canary\\token\"\n"}`,
+		`{"reason":"Label = \"canary\\token\" failed"}`,
+	} {
+		if !holdsFile([]byte(data), quoted) {
+			t.Errorf("holdsFile(%s) of a quoted line = false, want true", data)
+		}
+	}
 	if holdsFile([]byte("anything"), nil) {
 		t.Error("holdsFile of an empty file = true")
 	}

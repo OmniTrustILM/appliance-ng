@@ -68,7 +68,7 @@ type VendorInput = {
 
 /** Whether a Utimaco or nShield profile still lacks its image, a required setting or a required file. */
 function lacksVendorInput({ definition, editing, vendor, image, settings, chosen }: VendorInput) {
-  const anyFile = Object.values(chosen).some((files) => files.length > 0);
+  const anyFile = definition.files.some((spec) => (chosen[spec.name]?.length ?? 0) > 0);
   // Choosing any file replaces the stored ones, so then every required file is needed again.
   const filesNeeded = editing?.vendor !== vendor || anyFile;
   const missingFile = definition.files.some((spec) => spec.required && !chosen[spec.name]?.length);
