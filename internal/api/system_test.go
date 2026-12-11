@@ -65,6 +65,8 @@ type diskCluster struct {
 	downErr error
 	// slow are the nodes that answer after a delay, unless the caller gives up first.
 	slow map[string]time.Duration
+	// during runs when a node's configuration is read, before the node answers.
+	during func(node string)
 }
 
 func (c *diskCluster) set(node string, p diskkey.Passphrase) {
@@ -91,6 +93,9 @@ func (n *diskNode) Documents(ctx context.Context, kinds ...string) ([]configdoc.
 			return nil, ctx.Err()
 		case <-time.After(d):
 		}
+	}
+	if n.c.during != nil {
+		n.c.during(n.name)
 	}
 	n.c.mu.Lock()
 	defer n.c.mu.Unlock()

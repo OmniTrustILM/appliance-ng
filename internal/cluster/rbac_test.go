@@ -117,6 +117,9 @@ func managerEnvs(t *testing.T, a *v1alpha1.Appliance, objs ...client.Object) (cl
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = env.Stop() })
+	// The tests poll every few milliseconds, and simulated operators read through the administrator's client as
+	// often: client-go's rate limit would refuse reads near a wait's deadline.
+	cfg.QPS = -1
 	admin, err := client.New(cfg, client.Options{Scheme: newScheme(t)})
 	if err != nil {
 		t.Fatal(err)
@@ -140,8 +143,6 @@ func managerEnvs(t *testing.T, a *v1alpha1.Appliance, objs ...client.Object) (cl
 	managerRBAC(t, admin)
 	as := rest.CopyConfig(cfg)
 	as.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + kube.SystemNamespace + ":appliance-manager"}
-	// The tests poll every few milliseconds: client-go's default rate limit would refuse reads near a wait's deadline.
-	as.QPS = -1
 	c, err := client.NewWithWatch(as, client.Options{Scheme: newScheme(t)})
 	if err != nil {
 		t.Fatal(err)

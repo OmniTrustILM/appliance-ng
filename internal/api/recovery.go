@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -286,7 +287,7 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 		s.deps.Log.Warn("no access to the Talos API", "action", "recovery kit", "error", err)
 		return issuedKit{}, refusedKitUnavailable, nil
 	}
-	entries, nodes, ref, err := s.diskEntries(ctx)
+	entries, read, ref, err := s.diskEntries(ctx)
 	if ref != nil || err != nil {
 		return issuedKit{}, ref, err
 	}
@@ -341,27 +342,68 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 	err = s.updateRecoveryKit(ctx, func(a *v1alpha1.Appliance) *v1alpha1.RecoveryKitStatus {
 		return recovery.Issued(a.Status.RecoveryKit, v1alpha1.RecoveryKitStatus{
 			IssuedAt: &issued, TalosconfigNotAfter: &expires, Recipient: recipient, Issuance: issuance,
-			Server: to.server, TalosEndpoints: to.talos, Nodes: stillCovered(a, nodes),
+			Server: to.server, TalosEndpoints: to.talos, Nodes: s.coveredNodes(ctx, a, read),
 		})
 	})
 	if err != nil {
 		return issuedKit{}, nil, err
 	}
 	s.deps.Log.Info("recovery kit issued", "recipient", recipient, "issuance", issuance, "newKey", newKey,
-		"talosconfigNotAfter", notAfter, "nodes", nodes, "diskPassphrases", len(entries))
+		"talosconfigNotAfter", notAfter, "nodes", hostsOf(read), "diskPassphrases", len(entries))
 	return issuedKit{data: data, issuance: issuance}, nil, nil
 }
 
-// stillCovered returns the hosts the kit read the passphrases of that it still covers in a, read in the same update
-// that records them: a node that left the spec, or that a running remove or replace takes out, may have forgotten its
-// coverage since, and a node that takes its place under its name has a passphrase of its own.
-func stillCovered(a *v1alpha1.Appliance, hosts []string) []string {
+// readNode is a node whose passphrase the kit read, with the UID of the Kubernetes node it was read from: a replaced
+// node is deleted from Kubernetes and registers a new node when it rejoins, so a changed UID tells that the passphrase
+// is no longer the node's.
+type readNode struct {
+	host string
+	uid  types.UID
+}
+
+// hostsOf returns the host names of nodes.
+func hostsOf(nodes []readNode) []string {
+	hosts := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		hosts = append(hosts, n.host)
+	}
+	return hosts
+}
+
+// coveredNodes returns the hosts of read that the kit covers in a, with the Kubernetes nodes listed right after a was
+// read, so that a node that rejoined since is seen. The kit is stored already, so without the list it covers no node
+// and reads as out of date.
+func (s *Server) coveredNodes(ctx context.Context, a *v1alpha1.Appliance, read []readNode) []string {
+	kube := &corev1.NodeList{}
+	if err := s.deps.Reader.List(ctx, kube); err != nil {
+		s.deps.Log.Warn("the nodes the recovery kit covers not recorded", "error", err)
+		return nil
+	}
+	return stillCovered(a, kube.Items, read)
+}
+
+// stillCovered returns the hosts of read that the kit still covers in a, read in the same update that records them: a
+// node that left the spec, or that a running remove or replace takes out, may have forgotten its coverage since, and a
+// node that takes its place under its name, even after the replace ended, has a passphrase of its own; kube lists the
+// Kubernetes nodes now.
+func stillCovered(a *v1alpha1.Appliance, kube []corev1.Node, read []readNode) []string {
 	var leaving string
 	if c := a.Status.Cluster; c != nil && c.Action.Running() &&
 		(c.Action.Action == v1alpha1.NodeActionRemove || c.Action.Action == v1alpha1.NodeActionReplace) {
 		leaving = c.Action.Node
 	}
-	return slices.DeleteFunc(slices.Clone(hosts), func(h string) bool { return h == leaving || a.Spec.NodeNamed(h) == nil })
+	return hostsOf(slices.DeleteFunc(slices.Clone(read), func(r readNode) bool {
+		n := a.Spec.NodeNamed(r.host)
+		return r.host == leaving || n == nil || kubeUID(kube, *n) != r.uid
+	}))
+}
+
+// kubeUID returns the UID of the Kubernetes node of n, empty when there is none.
+func kubeUID(kube []corev1.Node, n v1alpha1.ClusterNode) types.UID {
+	if kn := peer.KubeNode(kube, n); kn != nil {
+		return kn.UID
+	}
+	return ""
 }
 
 // kitReadTimeout bounds the reads of all the nodes' recovery passphrases for one kit.
@@ -372,10 +414,10 @@ var kitReadTimeout = 15 * time.Second
 const kitWriteTimeout = time.Minute + answerMargin
 
 // diskEntries reads the recovery passphrase of every node of the cluster from its running configuration, and returns
-// them with the host names of all the nodes; a node installed before its volumes were encrypted has none. A node whose
-// configuration cannot be read within kitReadTimeout refuses the kit, which would lack its passphrase. Neither the
-// configuration nor a passphrase is logged.
-func (s *Server) diskEntries(ctx context.Context) ([]recovery.Entry, []string, *refusal, error) {
+// them with all the nodes and their Kubernetes nodes' UIDs; a node installed before its volumes were encrypted has none.
+// A node whose configuration cannot be read within kitReadTimeout refuses the kit, which would lack its passphrase.
+// Neither the configuration nor a passphrase is logged.
+func (s *Server) diskEntries(ctx context.Context) ([]recovery.Entry, []readNode, *refusal, error) {
 	a, err := s.appliance(ctx)
 	if err != nil {
 		return nil, nil, nil, err
@@ -397,6 +439,7 @@ func (s *Server) diskEntries(ctx context.Context) ([]recovery.Entry, []string, *
 	readCtx, cancel := context.WithTimeout(ctx, kitReadTimeout)
 	defer cancel()
 	var entries []recovery.Entry
+	read := make([]readNode, 0, len(a.Spec.Cluster.Nodes))
 	for _, n := range a.Spec.Cluster.Nodes {
 		p, err := readPassphrase(readCtx, nodes, kube.Items, n)
 		if err != nil {
@@ -404,11 +447,12 @@ func (s *Server) diskEntries(ctx context.Context) ([]recovery.Entry, []string, *
 			return nil, nil, &refusal{code: codeUnavailable,
 				message: "The disk passphrase of node " + n.HostName + " cannot be read at the moment; try again once the node is up."}, nil
 		}
+		read = append(read, readNode{host: n.HostName, uid: kubeUID(kube.Items, n)})
 		if !p.IsZero() {
 			entries = append(entries, recovery.Entry{Node: n.HostName, Passphrase: p, Check: p.Check()})
 		}
 	}
-	return entries, hostNames(a), nil, nil
+	return entries, read, nil, nil
 }
 
 // readPassphrase reads the recovery passphrase of the cluster node n; no error quotes its configuration. Talos reaches a node by its Kubernetes node
