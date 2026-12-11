@@ -118,6 +118,9 @@ type JoinDeps struct {
 	// PCRKey is the fingerprint of the key the cluster's release, and so its installer, signs its PCRs with; empty
 	// when the release names none.
 	PCRKey string
+	// SigningKey is the fingerprint of the key the cluster's release, and so its installer, signs its images with;
+	// empty when the release names none.
+	SigningKey string
 	// Arch is the CPU architecture the cluster runs; the manager's own when unset.
 	Arch          string
 	Log           *slog.Logger
@@ -989,7 +992,8 @@ func internalAddress(kn *corev1.Node) (string, bool) {
 	return "", false
 }
 
-// addEntry records n among the cluster nodes, unless it is there. A voting node takes the place of a replaced one.
+// addEntry records n among the cluster nodes, unless it is there, with the signing key of the cluster's release, whose
+// installer the node booted. A voting node takes the place of a replaced one.
 func (j *Joins) addEntry(ctx context.Context, n *v1alpha1.JoiningNode) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		a, err := appliance(ctx, j.deps.Client)
@@ -1004,14 +1008,27 @@ func (j *Joins) addEntry(ctx context.Context, n *v1alpha1.JoiningNode) error {
 	if err != nil {
 		return fmt.Errorf("record node %s: %w", n.HostName, err)
 	}
-	if n.Role == v1alpha1.NodeRoleWorker {
+	if n.Role == v1alpha1.NodeRoleWorker && j.deps.SigningKey == "" {
 		return nil
 	}
 	return updateStatus(ctx, j.deps.Client, func(s *v1alpha1.ApplianceStatus) {
-		if s.Cluster != nil {
+		if j.deps.SigningKey != "" {
+			recordSigningKey(clusterStatus(s), n.HostName, j.deps.SigningKey)
+		}
+		if n.Role != v1alpha1.NodeRoleWorker && s.Cluster != nil {
 			s.Cluster.Replacing = ""
 		}
 	})
+}
+
+// recordSigningKey records key as the signing key of the node with host name node in st.
+func recordSigningKey(st *v1alpha1.ClusterStatus, node, key string) {
+	i := slices.IndexFunc(st.Nodes, func(n v1alpha1.NodeStatus) bool { return n.HostName == node })
+	if i < 0 {
+		st.Nodes = append(st.Nodes, v1alpha1.NodeStatus{HostName: node})
+		i = len(st.Nodes) - 1
+	}
+	st.Nodes[i].SigningKeyFingerprint = key
 }
 
 // copies waits until the leader's files are copied to the voting node n.

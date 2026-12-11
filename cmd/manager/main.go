@@ -514,9 +514,9 @@ func newCopies(s services) *cluster.Copies {
 // addresses. Once the manager leads, they resume an addition a restart cut off.
 func newJoins(s services, rel *release.Manifest, backups *backup.Runner, addresses *cluster.Addresses) (*cluster.Joins, error) {
 	reader := s.mgr.GetAPIReader()
-	var pcrKey string
+	var pcrKey, signingKey string
 	if rel.SecureBoot != nil {
-		pcrKey = rel.SecureBoot.PCRKeyFingerprint
+		pcrKey, signingKey = rel.SecureBoot.PCRKeyFingerprint, rel.SecureBoot.SigningKeyFingerprint
 	}
 	joins := cluster.NewJoins(cluster.JoinDeps{
 		Client: s.direct, Admission: backups, Nodes: s.nodes, Audit: s.audit, Log: s.log,
@@ -530,12 +530,13 @@ func newJoins(s services, rel *release.Manifest, backups *backup.Runner, address
 		Secrets: func(ctx context.Context, a *v1alpha1.Appliance) (nodeconfig.Secrets, error) {
 			return manager.NodeSecrets(ctx, s.direct, a)
 		},
-		Copies:    s.replicas.Sync,
-		Queues:    newCopies(s).GrowQueues,
-		Announce:  addresses.Reannounce,
-		Upstreams: s.upstreams,
-		Release:   version,
-		PCRKey:    pcrKey,
+		Copies:     s.replicas.Sync,
+		Queues:     newCopies(s).GrowQueues,
+		Announce:   addresses.Reannounce,
+		Upstreams:  s.upstreams,
+		Release:    version,
+		PCRKey:     pcrKey,
+		SigningKey: signingKey,
 	})
 	if err := s.mgr.Add(manager.OnLeader(joins.KeepResuming)); err != nil {
 		return nil, fmt.Errorf("add the additions of nodes: %w", err)

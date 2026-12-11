@@ -110,3 +110,28 @@ func TestNodeJoinRunning(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdatePending(t *testing.T) {
+	const version, node = "1.1.0", "ilm2.example.com"
+	system := func(to, step, message string, nodes ...v1alpha1.NodeUpdate) *v1alpha1.UpdateStatus {
+		return &v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindSystem, To: to, Step: step, Message: message, Nodes: nodes}
+	}
+	for name, tc := range map[string]struct {
+		update *v1alpha1.UpdateStatus
+		want   bool
+	}{
+		"no update":                     {nil, false},
+		"rollback":                      {&v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindRollback, To: version}, false},
+		"to another version":            {system("1.2.0", v1alpha1.UpdateStepTalos, ""), false},
+		"done":                          {system(version, v1alpha1.UpdateStepDone, ""), false},
+		"unfinished":                    {system(version, v1alpha1.UpdateStepTalos, ""), true},
+		"failed":                        {system(version, v1alpha1.UpdateStepDone, "unsignedImage"), true},
+		"node done, update failed":      {system(version, v1alpha1.UpdateStepTalos, "clusterNotReady", v1alpha1.NodeUpdate{Name: node, Done: true}), false},
+		"node not done":                 {system(version, v1alpha1.UpdateStepTalos, "", v1alpha1.NodeUpdate{Name: node, Step: "install"}), true},
+		"other node done, node unknown": {system(version, v1alpha1.UpdateStepTalos, "", v1alpha1.NodeUpdate{Name: "ilm3.example.com", Done: true}), true},
+	} {
+		if got := tc.update.Pending(node, version); got != tc.want {
+			t.Errorf("%s: pending %v, want %v", name, got, tc.want)
+		}
+	}
+}

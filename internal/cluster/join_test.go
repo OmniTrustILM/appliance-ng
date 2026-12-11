@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -667,6 +668,33 @@ func TestJoinRoles(t *testing.T) {
 		more = append(more, NewNode{SetupAddress: fmt.Sprintf("127.0.0.%d:8443", i), Code: "C", Fingerprint: "F", HostName: fmt.Sprintf("ilm%d.example.com", i)})
 	}
 	wantReason(t, w.jobs.Start(context.Background(), more, "admin"), ReasonTooManyNodes)
+}
+
+// TestJoinRecordsTheSigningKey records the signing key of the cluster's release for every node that joins, over a key
+// recorded under its name before, whatever the progress of an update: the node boots the cluster's installer.
+func TestJoinRecordsTheSigningKey(t *testing.T) {
+	a := joinedAppliance()
+	a.Status.Cluster.Nodes = append(a.Status.Cluster.Nodes, v1alpha1.NodeStatus{HostName: "ilm2.example.com", SigningKeyFingerprint: "OLD"})
+	w := newJoinWorld(t, a)
+	w.jobs.deps.SigningKey = "AA:BB"
+	var nodes []NewNode
+	for i := 2; i <= 4; i++ {
+		n := newJoinNode(t, clusterRelease, false, nil)
+		w.boot(n)
+		nodes = append(nodes, w.probe(n, fmt.Sprintf("ilm%d.example.com", i), fmt.Sprintf("10.0.1.1%d/24", i)))
+	}
+	if err := w.jobs.Start(context.Background(), nodes, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	w.wait()
+	got := map[string]string{}
+	for _, n := range w.appliance().Status.Cluster.Nodes {
+		got[n.HostName] = n.SigningKeyFingerprint
+	}
+	want := map[string]string{"ilm.example.com": "", "ilm2.example.com": "AA:BB", "ilm3.example.com": "AA:BB", "ilm4.example.com": "AA:BB"}
+	if !maps.Equal(got, want) {
+		t.Errorf("signing keys %v, want %v", got, want)
+	}
 }
 
 func TestJoinFailures(t *testing.T) {
