@@ -324,27 +324,46 @@ func TestClusterObserverRunsUntilCancelled(t *testing.T) {
 
 // TestClusterStatusRecordsTheSigningKeyOfTheRelease records the signing key of the manager's release for a node of the
 // spec that has none recorded, as one the appliance installed or joined, keeps a recorded one, and records none
-// while the release names none.
+// while the release names none or the node may not run the release yet.
 func TestClusterStatusRecordsTheSigningKeyOfTheRelease(t *testing.T) {
-	const releaseKey, installedKey = "AA:BB", "CC:DD"
+	const releaseKey, installedKey, version = "AA:BB", "CC:DD", "1.1.0"
+	toVersion := func(step string, nodes ...v1alpha1.NodeUpdate) *v1alpha1.UpdateStatus {
+		return &v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindSystem, From: "1.0.0", To: version, Step: step, Nodes: nodes}
+	}
 	for name, tc := range map[string]struct {
 		release, recorded, want string
+		update                  *v1alpha1.UpdateStatus
 	}{
-		"unrecorded":            {releaseKey, "", releaseKey},
-		"recorded":              {releaseKey, installedKey, installedKey},
-		"release names no key":  {"", "", ""},
-		"recorded, no key used": {"", installedKey, installedKey},
+		"unrecorded":            {releaseKey, "", releaseKey, nil},
+		"recorded":              {releaseKey, installedKey, installedKey, nil},
+		"release names no key":  {"", "", "", nil},
+		"recorded, no key used": {"", installedKey, installedKey, nil},
+		"updating to the release": {releaseKey, "", "", toVersion(v1alpha1.UpdateStepTalos,
+			v1alpha1.NodeUpdate{Name: "ilm1.example.com", Step: "install"})},
+		"updated to the release": {releaseKey, "", releaseKey, toVersion(v1alpha1.UpdateStepTalos,
+			v1alpha1.NodeUpdate{Name: "ilm1.example.com", Done: true})},
+		"update to the release done":    {releaseKey, "", releaseKey, toVersion(v1alpha1.UpdateStepDone)},
+		"update to another release":     {releaseKey, "", releaseKey, &v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindSystem, To: "1.2.0", Step: v1alpha1.UpdateStepTalos}},
+		"updating, progress unrecorded": {releaseKey, "", "", toVersion(v1alpha1.UpdateStepTalos)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := threeNodeSpec()
 			spec.Cluster.Nodes = spec.Cluster.Nodes[:1]
 			createAppliance(t, spec)
 			createReadyNode(t, "ilm1", "192.0.2.11", true)
-			setClusterStatus(t, &v1alpha1.ClusterStatus{Nodes: []v1alpha1.NodeStatus{
+			a := getAppliance(t)
+			if tc.update != nil {
+				tc.update.StartedAt = metav1.Now()
+			}
+			a.Status.Update = tc.update
+			a.Status.Cluster = &v1alpha1.ClusterStatus{Nodes: []v1alpha1.NodeStatus{
 				{HostName: "ilm1.example.com", SigningKeyFingerprint: tc.recorded},
-			}})
+			}}
+			if err := testClient.Status().Update(context.Background(), a); err != nil {
+				t.Fatal(err)
+			}
 			o := newObserver(&etcdCluster{fakeTalosCluster: fakeTalosCluster{fallback: &volumeNode{size: 1 << 30, free: 1 << 29}}}, "ilm1")
-			o.SigningKey = tc.release
+			o.SigningKey, o.Version = tc.release, version
 			if err := o.Observe(context.Background()); err != nil {
 				t.Fatal(err)
 			}

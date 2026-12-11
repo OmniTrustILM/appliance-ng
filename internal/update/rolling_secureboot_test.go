@@ -326,17 +326,13 @@ func TestRollingRefusesANodeSealedToAnotherPCRKey(t *testing.T) {
 	}
 }
 
-// TestRollingWaitsForTheEncryptionOfANode neither refuses nor touches a node whose encryption, the PCR key of its
-// sealed volumes, or the signing key installed on it, is not recorded yet, as right after an update from a release
-// that recorded none of them; the update resumes once they are.
+// TestRollingWaitsForTheEncryptionOfANode neither refuses nor touches a node whose encryption, or the PCR key of its
+// sealed volumes, is not recorded yet, as right after an update from a release that recorded neither; the update
+// resumes once they are.
 func TestRollingWaitsForTheEncryptionOfANode(t *testing.T) {
 	for name, unrecorded := range map[string]v1alpha1.NodeStatus{
 		"encryption":            {SecureBoot: secureboot.Enabled, SigningKeyFingerprint: enrolledFingerprint},
 		"PCR key of a TPM node": {SecureBoot: secureboot.Enabled, Encryption: talos.EncryptionTPM, SigningKeyFingerprint: enrolledFingerprint},
-		"signing key": {SecureBoot: secureboot.Enabled, Encryption: talos.EncryptionTPM,
-			PCRKeyFingerprint: enrolledFingerprint},
-		"signing key of a node of unknown state": {SecureBoot: secureboot.Unknown, Encryption: talos.EncryptionTPM,
-			PCRKeyFingerprint: enrolledFingerprint},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
@@ -368,6 +364,33 @@ func TestRollingWaitsForTheEncryptionOfANode(t *testing.T) {
 			e.reportNodes(recorded)
 			if u := e.takeOver(); u.Step != update.StepDone {
 				t.Errorf("update %+v, want done once the encryption is recorded", u)
+			}
+		})
+	}
+}
+
+// TestRollingRefusesANodeOfUnrecordedSigningKey refuses, before it is drained, a node whose installed signing key is
+// not recorded, as one installed by a release that recorded none: no key is known to be enrolled in its firmware.
+func TestRollingRefusesANodeOfUnrecordedSigningKey(t *testing.T) {
+	for name, state := range map[string]string{"enabled": secureboot.Enabled, "unknown state": secureboot.Unknown} {
+		t.Run(name, func(t *testing.T) {
+			e, c := newClusterEnv(t, []string{nodeB, nodeC}, nodeWorker)
+			e.releaseKey = enrolledFingerprint
+			e.pinSecureBoot(enrolledFingerprint)
+			nodes := map[string]v1alpha1.NodeStatus{}
+			for _, n := range []string{nodeName, nodeB, nodeC, nodeWorker} {
+				nodes[n] = securedNode(secureboot.Enabled)
+			}
+			nodes[nodeWorker] = v1alpha1.NodeStatus{SecureBoot: state, Encryption: talos.EncryptionTPM, PCRKeyFingerprint: enrolledFingerprint}
+			e.reportNodes(nodes)
+			if u := e.update(); u.Message != update.UnsignedImage || u.PointOfNoReturn {
+				t.Fatalf("update %+v, want failed with %s", u, update.UnsignedImage)
+			}
+			if got := c.of(nodeWorker); len(got) != 0 {
+				t.Errorf("calls of the node %q, want none: it stays on its version in service", got)
+			}
+			if got := e.tagger.stagedCalls(); len(got) != 0 {
+				t.Errorf("staged checks %v, want none", got)
 			}
 		})
 	}
@@ -463,10 +486,10 @@ func TestSingleNodeUpdateChecksTheKeyInstalledOnTheNode(t *testing.T) {
 	}
 }
 
-// TestSingleNodeUpdateWaitsForTheKeyInstalledOnTheNode neither refuses nor installs on a node that enforces Secure
-// Boot while the key installed on it is not recorded and the manager's release names one, which the manager records
-// for the node; the update resumes once it is.
-func TestSingleNodeUpdateWaitsForTheKeyInstalledOnTheNode(t *testing.T) {
+// TestSingleNodeUpdateRefusesAnUnrecordedKey refuses, before anything is installed, the update of a node that
+// enforces Secure Boot while the key installed on it is not recorded and the manager's release names one, and hands
+// the update back.
+func TestSingleNodeUpdateRefusesAnUnrecordedKey(t *testing.T) {
 	e := newSystemEnv(t)
 	e.releaseKey = enrolledFingerprint
 	e.pinSecureBoot(enrolledFingerprint)
@@ -481,19 +504,11 @@ func TestSingleNodeUpdateWaitsForTheKeyInstalledOnTheNode(t *testing.T) {
 	if err := jobs.Resume(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	e.waitStopped(jobs)
-	if u := e.waitFor("the status", func(*v1alpha1.UpdateStatus) bool { return true }); u.Message != "" || u.Step == update.StepDone {
-		t.Fatalf("update %+v, want it waiting", u)
-	}
+	e.handedBack(jobs, update.UnsignedImage)
 	if e.node.count("upgrade") != 0 || e.node.count("set") != 0 {
-		t.Errorf("Talos calls %q, want none while the key is not recorded", e.node.called())
+		t.Errorf("Talos calls %q, want none", e.node.called())
 	}
 	if got := e.tagger.stagedCalls(); len(got) != 0 {
-		t.Errorf("staged checks %v, want none while the key is not recorded", got)
-	}
-
-	e.reportSecureBoot(map[string]string{"node": secureboot.Enabled})
-	if u := e.takeOver(); u.Step != update.StepDone {
-		t.Errorf("update %+v, want done once the key is recorded", u)
+		t.Errorf("staged checks %v, want none", got)
 	}
 }

@@ -210,7 +210,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	if rel.SecureBoot != nil {
 		signingKey = rel.SecureBoot.SigningKeyFingerprint
 	}
-	observer := &manager.ClusterObserver{Client: direct, Nodes: nodesAccess, SigningKey: signingKey}
+	observer := &manager.ClusterObserver{Client: direct, Nodes: nodesAccess, SigningKey: signingKey, Version: version}
 	if err := mgr.Add(manager.OnLeader(observer.Run)); err != nil {
 		return fmt.Errorf("add the cluster status: %w", err)
 	}

@@ -278,14 +278,14 @@ func (j *Jobs) drainNode(ctx context.Context, jb *job, i int) error {
 
 // checkInstaller refuses the update of the node with host name node, empty on a single node, before the node is
 // drained or anything else on it changes, when the installer image of the bundle md, stored in dir, is not signed by the
-// key the node was installed or joined with, which its firmware enrolled and no update changes. While that key is not
-// recorded, as before the manager first observed the node, the update waits for it; a manager whose own release names
-// no key, as a test build signed with a key only the bundle names, checks against the key the bundle's release names
-// instead. Only a node that positively reports Secure Boot disabled is not checked: it boots what is installed on it.
+// key the node was installed or joined with, which its firmware enrolled and no update changes. A node whose key is not
+// recorded, as one installed by a release that recorded none, is refused: no other key is known to be enrolled. A
+// manager whose own release names no key, as a test build signed with a key only the bundle names, checks against the
+// key the bundle's release names instead. Only a node that positively reports Secure Boot disabled is not checked: it boots what is installed on it.
 // Any other node, one that enforces it or whose state is unknown or unrecorded, cannot be told to boot an unsigned
 // image, so a release that names no key is refused for it; the refusal is cheap to repeat once the state is read
 // again. An image that cannot be read is refused as well. The errors are *Error, but for a failure to read the
-// Appliance and a key not recorded yet, which wrap errInterrupted and are tried again.
+// Appliance, which wraps errInterrupted and is tried again.
 func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, node string) error {
 	pin, err := secureBootPin(dir)
 	if err != nil {
@@ -308,7 +308,7 @@ func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, nod
 	key := status.SigningKeyFingerprint
 	if key == "" {
 		if j.ownSigningKey() != "" {
-			return fmt.Errorf("%w: the signing key installed on the node is not recorded yet", errInterrupted)
+			return &Error{Reason: UnsignedImage, step: StepTalos, err: errors.New("the signing key installed on the node is not recorded")}
 		}
 		key = pin.SigningKeyFingerprint
 	}
