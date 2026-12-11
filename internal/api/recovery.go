@@ -340,18 +340,9 @@ func (s *Server) issueKit(ctx context.Context, key *age.X25519Identity, passphra
 	issued := metav1.NewTime(s.deps.Now().UTC().Truncate(time.Second))
 	expires := metav1.NewTime(notAfter)
 	err = s.updateRecoveryKit(ctx, func(a *v1alpha1.Appliance) *v1alpha1.RecoveryKitStatus {
-		// The nodes are listed on every attempt, right after its Appliance read, so that a node that rejoined since is
-		// seen. The kit is stored already, so without the list it covers no node and reads as out of date.
-		var covered []string
-		kube := &corev1.NodeList{}
-		if err := s.deps.Reader.List(ctx, kube); err != nil {
-			s.deps.Log.Warn("the nodes the recovery kit covers not recorded", "error", err)
-		} else {
-			covered = stillCovered(a, kube.Items, read)
-		}
 		return recovery.Issued(a.Status.RecoveryKit, v1alpha1.RecoveryKitStatus{
 			IssuedAt: &issued, TalosconfigNotAfter: &expires, Recipient: recipient, Issuance: issuance,
-			Server: to.server, TalosEndpoints: to.talos, Nodes: covered,
+			Server: to.server, TalosEndpoints: to.talos, Nodes: s.coveredNodes(ctx, a, read),
 		})
 	})
 	if err != nil {
@@ -377,6 +368,18 @@ func hostsOf(nodes []readNode) []string {
 		hosts = append(hosts, n.host)
 	}
 	return hosts
+}
+
+// coveredNodes returns the hosts of read that the kit covers in a, with the Kubernetes nodes listed right after a was
+// read, so that a node that rejoined since is seen. The kit is stored already, so without the list it covers no node
+// and reads as out of date.
+func (s *Server) coveredNodes(ctx context.Context, a *v1alpha1.Appliance, read []readNode) []string {
+	kube := &corev1.NodeList{}
+	if err := s.deps.Reader.List(ctx, kube); err != nil {
+		s.deps.Log.Warn("the nodes the recovery kit covers not recorded", "error", err)
+		return nil
+	}
+	return stillCovered(a, kube.Items, read)
 }
 
 // stillCovered returns the hosts of read that the kit still covers in a, read in the same update that records them: a
