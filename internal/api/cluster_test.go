@@ -500,7 +500,8 @@ func TestGetCluster(t *testing.T) {
 			Nodes: []v1alpha1.NodeStatus{
 				{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleWorker, Address: "192.0.2.12", Ready: true, Talos: "v1.14.5",
 					Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 8 << 30, DataVolume: &v1alpha1.VolumeStatus{SizeBytes: 100, FreeBytes: 50},
-					Tags: []string{"hsm"}, CopyBehind: true, ConfigPending: true, SecureBoot: "disabled", Encryption: "node-key"},
+					Tags: []string{"hsm"}, CopyBehind: true, ConfigPending: true, SecureBoot: "disabled", Encryption: "node-key",
+					SigningKeyFingerprint: "AA:BB"},
 				{HostName: "gone.example.com", Ready: true},
 			},
 			Join: &v1alpha1.NodeJoin{StartedAt: started, StartedBy: testUser, Nodes: []v1alpha1.JoiningNode{{
@@ -521,7 +522,7 @@ func TestGetCluster(t *testing.T) {
 	if n.Role != ClusterNodeStateRoleWorker || !n.Ready || n.EtcdHealthy || deref(n.Talos) != "v1.14.5" || deref(n.Kubernetes) != "v1.37.1" ||
 		n.Cpus == nil || *n.Cpus != 4 || n.MemoryBytes == nil || *n.MemoryBytes != 8<<30 || n.DataVolume == nil || n.DataVolume.FreeBytes != 50 ||
 		!slices.Equal(n.Tags, []string{"hsm"}) || !n.CopyBehind || !n.ConfigPending || deref(n.Address) != "192.0.2.12" ||
-		deref(n.SecureBoot) != "disabled" || deref(n.Encryption) != "node-key" {
+		deref(n.SecureBoot) != "disabled" || deref(n.Encryption) != "node-key" || deref(n.SigningKeyFingerprint) != "AA:BB" {
 		t.Errorf("node %+v", n)
 	}
 	j := state.Join

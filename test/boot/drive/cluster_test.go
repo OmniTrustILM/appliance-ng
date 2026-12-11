@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
 )
 
 const (
@@ -303,6 +304,8 @@ func TestValidateRequiresTheClusterFlags(t *testing.T) {
 		{"encryption", "encryption", func(x *options) { x.name, x.encryption = testHolder, "node-key" }, true},
 		{"encryption without --name", "encryption", func(x *options) { x.encryption = "tpm" }, false},
 		{"encryption of another kind", "encryption", func(x *options) { x.name, x.encryption = testHolder, "luks" }, false},
+		{"secureboot", "secureboot", func(*options) {}, true},
+		{"secureboot of a node", "secureboot", func(x *options) { x.name = testHolder }, true},
 		{"unknown action", "grow", func(*options) {}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -334,6 +337,78 @@ func TestWaitEncryption(t *testing.T) {
 	}
 	if err := nodeEncryption(clusterState{}, testHolder, "tpm"); err == nil || !strings.Contains(err.Error(), "no node") {
 		t.Errorf("nodeEncryption of a missing node = %v", err)
+	}
+}
+
+// secureBootConsole answers the cluster status with the Secure Boot states in turn, the last one for good.
+func secureBootConsole(t *testing.T, states ...string) (*httptest.Server, *int) {
+	t.Helper()
+	polls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		state := states[min(polls, len(states)-1)]
+		polls++
+		_ = json.NewEncoder(w).Encode(map[string]any{"nodes": []map[string]any{
+			{"hostName": testHolder, "secureBoot": state}, {"hostName": "other", "secureBoot": secureboot.Enabled},
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &polls
+}
+
+// TestWaitSecureBoot: the wait ends once the nodes report Secure Boot enabled, reads an unknown state again and fails
+// at once on a disabled one.
+func TestWaitSecureBoot(t *testing.T) {
+	fastPolls(t)
+	for _, tc := range []struct {
+		name   string
+		states []string
+		node   string
+		polls  int
+		want   string
+	}{
+		{"enabled", []string{"enabled"}, testHolder, 1, ""},
+		{"every node", []string{"enabled"}, "", 1, ""},
+		{"unknown then enabled", []string{"", "unknown", "enabled"}, testHolder, 3, ""},
+		{"disabled", []string{"disabled", "enabled"}, testHolder, 1, "disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, polls := secureBootConsole(t, tc.states...)
+			c := newClient(srv.URL, nil, "")
+			var err error
+			captureStdout(t, func() { err = c.waitSecureBoot(context.Background(), options{name: tc.node}) })
+			switch {
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("waitSecureBoot = %v, want an error naming %q", err, tc.want)
+			case tc.want == "" && err != nil:
+				t.Errorf("waitSecureBoot = %v", err)
+			}
+			if *polls != tc.polls {
+				t.Errorf("polled %d times, want %d", *polls, tc.polls)
+			}
+		})
+	}
+	t.Run("unknown before disabled", func(t *testing.T) {
+		polls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			polls++
+			_ = json.NewEncoder(w).Encode(map[string]any{"nodes": []map[string]any{
+				{"hostName": testHolder, "secureBoot": "unknown"}, {"hostName": "other", "secureBoot": secureboot.Disabled},
+			}})
+		}))
+		t.Cleanup(srv.Close)
+		c := newClient(srv.URL, nil, "")
+		var err error
+		captureStdout(t, func() { err = c.waitSecureBoot(context.Background(), options{}) })
+		if err == nil || !strings.Contains(err.Error(), "other: secure boot is disabled") || polls != 1 {
+			t.Errorf("waitSecureBoot = %v after %d polls, want the disabled node at the first poll", err, polls)
+		}
+	})
+	if err := nodesSecureBoot(clusterState{}, ""); err == nil {
+		t.Error("nodesSecureBoot of a cluster without nodes succeeded")
+	}
+	if err := nodesSecureBoot(clusterState{Nodes: []clusterNode{{HostName: testHolder}}}, "absent"); err == nil ||
+		!strings.Contains(err.Error(), "no node") {
+		t.Errorf("nodesSecureBoot of a missing node = %v", err)
 	}
 }
 

@@ -40,7 +40,9 @@ type ClusterObserver struct {
 	Nodes func(context.Context) (talos.Cluster, error)
 	// Leader returns the Kubernetes node name of the leading manager.
 	Leader func(context.Context) (string, error)
-	Period time.Duration
+	// SigningKey is the fingerprint of the Secure Boot signing key of the manager's release, empty when it names none.
+	SigningKey string
+	Period     time.Duration
 }
 
 // Run observes the cluster now and after every period until ctx ends.
@@ -71,7 +73,10 @@ type clusterObservation struct {
 	encryption map[string]string
 	// pcrKey is the fingerprint of each node's PCR signing key by host name; a node not in it could not be read or
 	// reports none.
-	pcrKey          map[string]string
+	pcrKey map[string]string
+	// signingKey is the fingerprint of the signing key of the manager's release, recorded for a node that has none
+	// recorded: the appliance installed or joined it with that release.
+	signingKey      string
 	leader, primary string
 }
 
@@ -82,7 +87,7 @@ func (o *ClusterObserver) Observe(ctx context.Context) error {
 		return client.IgnoreNotFound(err)
 	}
 	obs := clusterObservation{volumes: map[string]*v1alpha1.VolumeStatus{}, secureBoot: map[string]string{}, encryption: map[string]string{},
-		pcrKey: map[string]string{}}
+		pcrKey: map[string]string{}, signingKey: o.SigningKey}
 	list := &corev1.NodeList{}
 	if err := o.Client.List(ctx, list); err != nil {
 		return fmt.Errorf("list the nodes: %w", err)
@@ -238,11 +243,12 @@ func applyClusterObservation(a *v1alpha1.Appliance, obs clusterObservation) {
 }
 
 // observeNode sets the fields of n the observer owns from entry and obs; a version, CPU count or memory that cannot
-// be read keeps the last known one.
+// be read keeps the last known one, and a recorded signing key is kept.
 func observeNode(n *v1alpha1.NodeStatus, entry v1alpha1.ClusterNode, obs clusterObservation) {
 	n.Role, n.Tags, n.DataVolume = v1alpha1.NodeRoleWorker, entry.Tags, obs.volumes[entry.HostName]
 	n.SecureBoot = cmp.Or(obs.secureBoot[entry.HostName], secureboot.Unknown)
 	n.Encryption, n.PCRKeyFingerprint = obs.encryption[entry.HostName], obs.pcrKey[entry.HostName]
+	n.SigningKeyFingerprint = cmp.Or(n.SigningKeyFingerprint, obs.signingKey)
 	if entry.Voting() {
 		n.Role = v1alpha1.NodeRoleVoting
 	}

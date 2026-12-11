@@ -1306,6 +1306,11 @@ spec:
                           - disabled
                           - unknown
                           type: string
+                        signingKeyFingerprint:
+                          description: |-
+                            SigningKeyFingerprint is the SHA-256 fingerprint of the Secure Boot signing key the node was installed or joined
+                            with, which its firmware enrolled; unset while it is not recorded.
+                          type: string
                         tags:
                           items:
                             type: string

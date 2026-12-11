@@ -51,6 +51,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
+	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -115,8 +116,6 @@ type secrets struct {
 	recovery diskkey.Passphrase
 	// pin is the PIN of an HSM, held in a Secret of the appliance.
 	pin string
-	// diskKey is a key of a node's volumes, held in a Secret of the appliance.
-	diskKey string
 	// kit is the passphrase that encrypts the recovery kit.
 	kit string
 	// vendorFile is the content of an HSM vendor file, held in a Secret of the appliance.
@@ -140,28 +139,28 @@ func newSecrets(t *testing.T) secrets {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := secrets{recovery: p, pin: "pin-" + randomText(t, 8), diskKey: "diskkey-" + randomText(t, 16), kit: "kit-" + randomText(t, 12),
+	s := secrets{recovery: p, pin: "pin-" + randomText(t, 8), kit: "kit-" + randomText(t, 12),
 		vendorFile: "vendorfile-" + randomText(t, 12)}
 	s.vendorConfig = "# " + s.vendorFile + "\n[HSMCluster]\nDevices = " + hsmDevice(t) + "\n"
 	return s
 }
 
 func (s secrets) named() map[string]string {
-	return map[string]string{"recovery passphrase": s.recovery.Reveal(), "HSM PIN": s.pin, "disk key": s.diskKey, "kit passphrase": s.kit,
+	return map[string]string{"recovery passphrase": s.recovery.Reveal(), "HSM PIN": s.pin, "kit passphrase": s.kit,
 		"HSM vendor file": s.vendorFile, "whole HSM vendor file": s.vendorConfig}
 }
 
-// forms returns the text as it is and as base64 and hex, whichever way a dump could have encoded it.
-func forms(secret string) []string {
+// forms returns the text as it is and as base64 and hex, whichever way a dump could have encoded it, by encoding.
+func forms(secret string) map[string]string {
 	raw := []byte(secret)
-	return []string{
-		secret,
-		base64.StdEncoding.EncodeToString(raw),
-		base64.RawStdEncoding.EncodeToString(raw),
-		base64.URLEncoding.EncodeToString(raw),
-		base64.RawURLEncoding.EncodeToString(raw),
-		hex.EncodeToString(raw),
-		strings.ToUpper(hex.EncodeToString(raw)),
+	return map[string]string{
+		"plain text":         secret,
+		"base64":             base64.StdEncoding.EncodeToString(raw),
+		"unpadded base64":    base64.RawStdEncoding.EncodeToString(raw),
+		"base64url":          base64.URLEncoding.EncodeToString(raw),
+		"unpadded base64url": base64.RawURLEncoding.EncodeToString(raw),
+		"hex":                hex.EncodeToString(raw),
+		"upper-case hex":     strings.ToUpper(hex.EncodeToString(raw)),
 	}
 }
 
@@ -169,9 +168,9 @@ func forms(secret string) []string {
 func (s secrets) leaks(data []byte) []string {
 	var found []string
 	for name, secret := range s.named() {
-		for _, form := range forms(secret) {
+		for encoding, form := range forms(secret) {
 			if bytes.Contains(data, []byte(form)) {
-				found = append(found, name+" as "+form[:min(len(form), 8)]+"...")
+				found = append(found, name+" as "+encoding)
 			}
 		}
 	}
@@ -183,6 +182,32 @@ func (s secrets) check(t *testing.T, where string, data []byte) {
 	for _, found := range s.leaks(data) {
 		t.Errorf("%s holds the %s", where, found)
 	}
+}
+
+// checkKitContent opens the kit with its passphrase: the recovery passphrase of the node is in it, and nothing else
+// that is secret is.
+func (s secrets) checkKitContent(t *testing.T, body []byte) {
+	t.Helper()
+	opened, err := recovery.Open(body, s.kit)
+	if err != nil {
+		t.Fatalf("opening the recovery kit: %v", err)
+	}
+	if len(opened.Entries) != 1 || opened.Entries[0].Passphrase.Reveal() != s.recovery.Reveal() {
+		t.Fatalf("the kit holds %d recovery passphrases; want the node's one", len(opened.Entries))
+	}
+	identity, err := json.Marshal(opened.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var content bytes.Buffer
+	content.Write(opened.Kubeconfig)
+	content.Write(opened.Talosconfig)
+	content.Write(identity)
+	content.WriteString(opened.BackupKey.String())
+	for _, e := range opened.Entries {
+		content.WriteString(e.Node + e.Check)
+	}
+	s.check(t, "the opened recovery kit", content.Bytes())
 }
 
 func TestLeakScannerFindsEveryEncoding(t *testing.T) {
@@ -265,12 +290,6 @@ func start(t *testing.T, s secrets) *appliance {
 	}
 	seedAppliance(t)
 	fillAccessTokens(t)
-	for name, value := range map[string]string{"hsm-credentials": s.pin, "node-disk-key": s.diskKey} {
-		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: api.SystemNamespace}, Data: map[string][]byte{"value": []byte(value)}}
-		if err := testClient.Create(ctx, secret); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	dir := t.TempDir()
 	log, err := audit.Open(dir)
@@ -413,13 +432,6 @@ func TestNoSecretInSupportBundleAuditOrAPI(t *testing.T) {
 	a := start(t, s)
 	session := a.signIn(t)
 
-	kit := a.do(t, session, http.MethodPost, "/recovery-kit", api.RecoveryKitRequest{Passphrase: &s.kit})
-	if kit.Code != http.StatusOK {
-		t.Fatalf("issuing the kit: status %d: %s", kit.Code, kit.Body)
-	}
-	// The kit is encrypted with its passphrase: no secret is in it as it is sent.
-	s.check(t, "the recovery kit answer", dump(kit))
-
 	// The HSM PIN and the vendor files go to the profiles' Secrets through the API, and are never returned.
 	var current api.HsmList
 	if err := json.Unmarshal(a.do(t, session, http.MethodGet, "/hsm", nil).Body.Bytes(), &current); err != nil {
@@ -446,6 +458,16 @@ func TestNoSecretInSupportBundleAuditOrAPI(t *testing.T) {
 		}
 		s.check(t, req.method+" "+req.path, dump(rec))
 	}
+	// The kit is issued after the HSM is configured, so that it could have taken the PIN or a vendor file.
+	kit := a.do(t, session, http.MethodPost, "/recovery-kit", api.RecoveryKitRequest{Passphrase: &s.kit})
+	if kit.Code != http.StatusOK {
+		t.Fatalf("issuing the kit: status %d", kit.Code)
+	}
+	// The kit is encrypted with its passphrase: no secret is in it as it is sent.
+	s.check(t, "the recovery kit answer", dump(kit))
+
+	s.checkKitContent(t, kit.Body.Bytes())
+
 	stored := &corev1.Secret{}
 	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: "hsm-yubi-1-pin"}, stored); err != nil || string(stored.Data[hsm.PINKey]) != s.pin {
 		t.Errorf("the PIN Secret of the profile: %v; want the PIN stored", err)

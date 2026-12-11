@@ -311,6 +311,8 @@ type jobEnv struct {
 	addonLock  sync.Locker
 	// releaseILM is the ILM version the running release embeds, oldILM when empty.
 	releaseILM string
+	// releaseKey is the signing key the running release names, none when empty.
+	releaseKey string
 	// peers are the registries of the other voting nodes; peerTimeout bounds the wait for them, the default when zero.
 	peers       []update.Peer
 	peerTimeout time.Duration
@@ -500,6 +502,14 @@ func (e *jobEnv) newJobsWith(backups update.JobBackups) *update.Jobs {
 	return e.newJobsWithRestorer(backups, nil)
 }
 
+// releasePin is the Secure Boot keys the running release names: releaseKey, nil when it is empty.
+func (e *jobEnv) releasePin() *release.SecureBootPin {
+	if e.releaseKey == "" {
+		return nil
+	}
+	return &release.SecureBootPin{SigningKeyFingerprint: e.releaseKey, PCRKeyFingerprint: e.releaseKey}
+}
+
 func (e *jobEnv) newJobsWithRestorer(backups update.JobBackups, restorer update.Restorer) *update.Jobs {
 	return update.NewJobs(update.JobDeps{
 		Restore:  restorer,
@@ -514,6 +524,7 @@ func (e *jobEnv) newJobsWithRestorer(backups update.JobBackups, restorer update.
 			Platform:      release.PlatformDefaults{ILMVersion: cmp.Or(e.releaseILM, oldILM)},
 			Compatibility: release.Compatibility{Operator: ">=1.0.0 <2.0.0", MinAppliance: "1.0.0"},
 			Addons:        []release.AddonFile{{Name: "ilm-operator", File: "ilm-operator.yaml", Version: shippedOperator}},
+			SecureBoot:    e.releasePin(),
 		},
 		Dir:              e.dir,
 		Arch:             testArch,

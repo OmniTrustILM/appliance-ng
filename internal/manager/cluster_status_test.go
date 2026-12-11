@@ -321,3 +321,36 @@ func TestClusterObserverRunsUntilCancelled(t *testing.T) {
 		t.Errorf("run: %v", err)
 	}
 }
+
+// TestClusterStatusRecordsTheSigningKeyOfTheRelease records the signing key of the manager's release for a node of the
+// spec that has none recorded, as one the appliance installed or joined, keeps a recorded one, and records none
+// while the release names none.
+func TestClusterStatusRecordsTheSigningKeyOfTheRelease(t *testing.T) {
+	const releaseKey, installedKey = "AA:BB", "CC:DD"
+	for name, tc := range map[string]struct {
+		release, recorded, want string
+	}{
+		"unrecorded":            {releaseKey, "", releaseKey},
+		"recorded":              {releaseKey, installedKey, installedKey},
+		"release names no key":  {"", "", ""},
+		"recorded, no key used": {"", installedKey, installedKey},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := threeNodeSpec()
+			spec.Cluster.Nodes = spec.Cluster.Nodes[:1]
+			createAppliance(t, spec)
+			createReadyNode(t, "ilm1", "192.0.2.11", true)
+			setClusterStatus(t, &v1alpha1.ClusterStatus{Nodes: []v1alpha1.NodeStatus{
+				{HostName: "ilm1.example.com", SigningKeyFingerprint: tc.recorded},
+			}})
+			o := newObserver(&etcdCluster{fakeTalosCluster: fakeTalosCluster{fallback: &volumeNode{size: 1 << 30, free: 1 << 29}}}, "ilm1")
+			o.SigningKey = tc.release
+			if err := o.Observe(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := getAppliance(t).Status.Cluster.Nodes[0].SigningKeyFingerprint; got != tc.want {
+				t.Errorf("signing key %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

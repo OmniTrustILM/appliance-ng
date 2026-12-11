@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
+	"github.com/OmniTrustILM/appliance-ng/internal/secureboot"
 )
 
 const (
@@ -88,6 +90,10 @@ const (
 	actionEncryption = "encryption"
 	// encryptionTimeout bounds the wait for the manager to read how a node's volumes are protected.
 	encryptionTimeout = 10 * time.Minute
+
+	actionSecureBoot = "secureboot"
+	// secureBootTimeout bounds the wait for the manager to read the Secure Boot state of the nodes.
+	secureBootTimeout = 10 * time.Minute
 )
 
 var cnpgClusters = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
@@ -110,7 +116,7 @@ type queue struct {
 	Members           int
 }
 
-// clusterCommand runs drive cluster address|add|wait|primary|replace|remove|reboot|proxy|encryption.
+// clusterCommand runs drive cluster address|add|wait|primary|replace|remove|reboot|proxy|encryption|secureboot.
 func clusterCommand(ctx context.Context, o options) error {
 	var k *recovery.Kit
 	if o.kitFile != "" {
@@ -141,6 +147,8 @@ func clusterCommand(ctx context.Context, o options) error {
 		return proxyThroughEach(ctx, o, k.Kubeconfig)
 	case actionEncryption:
 		return c.waitEncryption(ctx, o)
+	case actionSecureBoot:
+		return c.waitSecureBoot(ctx, o)
 	default:
 		return c.switchPrimary(ctx, o, *k, db)
 	}
@@ -264,7 +272,7 @@ type clusterNode struct {
 	HostName, Role, Talos, Kubernetes string
 	Ready, EtcdHealthy                bool
 	CopyBehind, ConfigPending         bool
-	Encryption                        string
+	Encryption, SecureBoot            string
 	CPUs                              int `json:"cpus"`
 	MemoryBytes                       int64
 	DataVolume                        *struct{ SizeBytes, FreeBytes int64 }
@@ -566,6 +574,60 @@ func nodeEncryption(st clusterState, host, want string) error {
 		return fmt.Errorf("the cluster has no node %s", host)
 	case st.Nodes[i].Encryption != want:
 		return fmt.Errorf("%s reports encryption %q, want %q", host, st.Nodes[i].Encryption, want)
+	}
+	return nil
+}
+
+// waitSecureBoot waits until the cluster reports Secure Boot enabled on the node o.name, or on every node without
+// --name. A node that reports it disabled fails at once; one that reports it unknown is read again.
+func (c *client) waitSecureBoot(ctx context.Context, o options) error {
+	step("secure boot of " + cmp.Or(o.name, "every node"))
+	var disabled error
+	err := waitUntil(ctx, secureBootTimeout, func() error {
+		var st clusterState
+		if err := c.call(ctx, http.MethodGet, clusterPath, nil, &st); err != nil {
+			c.reconnect(ctx, o, err)
+			return err
+		}
+		err := nodesSecureBoot(st, o.name)
+		if errors.Is(err, errSecureBootDisabled) {
+			disabled = err
+			return nil
+		}
+		return err
+	})
+	if err = cmp.Or(disabled, err); err != nil {
+		return err
+	}
+	fmt.Printf("drive: %s secure boot %s\n", cmp.Or(o.name, "every node"), secureboot.Enabled)
+	return nil
+}
+
+var errSecureBootDisabled = errors.New("secure boot is disabled")
+
+// nodesSecureBoot checks that st reports Secure Boot enabled on the node host, or on every node when host is empty.
+func nodesSecureBoot(st clusterState, host string) error {
+	nodes := st.Nodes
+	if host != "" {
+		i := slices.IndexFunc(nodes, func(n clusterNode) bool { return n.HostName == host })
+		if i < 0 {
+			return fmt.Errorf("the cluster has no node %s", host)
+		}
+		nodes = nodes[i : i+1]
+	}
+	if len(nodes) == 0 {
+		return errors.New("the cluster reports no node")
+	}
+	// A disabled node fails the wait even while another one is still unknown.
+	for _, n := range nodes {
+		if n.SecureBoot == secureboot.Disabled {
+			return fmt.Errorf("%s: %w", n.HostName, errSecureBootDisabled)
+		}
+	}
+	for _, n := range nodes {
+		if n.SecureBoot != secureboot.Enabled {
+			return fmt.Errorf("%s reports secure boot %q, want %q", n.HostName, n.SecureBoot, secureboot.Enabled)
+		}
 	}
 	return nil
 }

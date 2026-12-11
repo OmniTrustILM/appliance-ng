@@ -1081,6 +1081,10 @@ type NodeStatus struct {
 	// TPM-sealed node's volumes are bound; unset while it cannot be read or the node reports none.
 	// +optional
 	PCRKeyFingerprint string `json:"pcrKeyFingerprint,omitempty"`
+	// SigningKeyFingerprint is the SHA-256 fingerprint of the Secure Boot signing key the node was installed or joined
+	// with, which its firmware enrolled; unset while it is not recorded.
+	// +optional
+	SigningKeyFingerprint string `json:"signingKeyFingerprint,omitempty"`
 	// +optional
 	// +listType=set
 	Tags []string `json:"tags,omitempty"`

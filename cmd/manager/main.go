@@ -206,7 +206,12 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		return err
 	}
 	// The leader records the state of every node, read past the cache.
-	if err := mgr.Add(manager.OnLeader((&manager.ClusterObserver{Client: direct, Nodes: nodesAccess}).Run)); err != nil {
+	var signingKey string
+	if rel.SecureBoot != nil {
+		signingKey = rel.SecureBoot.SigningKeyFingerprint
+	}
+	observer := &manager.ClusterObserver{Client: direct, Nodes: nodesAccess, SigningKey: signingKey}
+	if err := mgr.Add(manager.OnLeader(observer.Run)); err != nil {
 		return fmt.Errorf("add the cluster status: %w", err)
 	}
 

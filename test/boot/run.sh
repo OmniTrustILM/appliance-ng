@@ -264,6 +264,8 @@ hsm_pin_file="$dir/hsm.pin"
 utimaco_cfg="$dir/cs_pkcs11_R3.cfg"
 registry_password_file="$dir/registry.password"
 restored_kit_file="$restore_dir/recovery-kit.tar.age"
+# A failed connector registration keeps the edge's state in registration_dir, read with view_kubeconfig.
+registration_dir="$dir/registration" view_kubeconfig="$dir/view.kubeconfig" registering=""
 client_secret_file="$restore_dir/oidc-client.secret"
 backup_file=""
 # serve-targets keeps the SFTP and S3 files and the CA of the S3 server's certificate in targets_dir.
@@ -303,7 +305,11 @@ leaked() {
   for secret in "${LEAK_PATTERNS[@]}" "${earlier[@]}" "${node_codes[@]}" "$code" "$code_hash" "$password" "$seed" \
     "$kit_passphrase" "$sftp_password" "$s3_secret" "$p12_password" "$client" "$hsm_pin" "$utimaco_marker" \
     "$registry_password"; do
-    if [[ -n "$secret" ]]; then printf '%s\n' "$secret" >>"$patterns" || { rm -f "$patterns"; return 0; }; fi
+    # The base64 encoding is searched too: the printed registration files mask only long base64 runs.
+    if [[ -n "$secret" ]]; then
+      { printf '%s\n' "$secret" && printf '%s' "$secret" | base64 | tr -d '\n' && echo; } >>"$patterns" ||
+        { rm -f "$patterns"; return 0; }
+    fi
   done
   if grep -qF -f "$patterns" "${serials[@]}" 2>/dev/null || grep -qaE "$DISK_PASSPHRASE" "${serials[@]}" 2>/dev/null; then
     found=0
@@ -312,8 +318,23 @@ leaked() {
   return "$found"
 }
 
-# fail never prints or keeps a serial log that holds key material: the log is uploaded by CI.
+# diagnose_registration: saves into registration_dir the TLSOption of the ILM edge, the administrator Certificates and
+# the logs of Traefik, cert-manager and the ILM operator, with a view kubeconfig drive issues, which is deleted again.
+# It runs once; the files join the leak check.
+diagnose_registration() {
+  registering=""
+  log "capturing the registration state into $registration_dir"
+  "$drive" diag --url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file" \
+    --host-name "$host" --kube-addr "$KUBE_API" --out "$view_kubeconfig" --dir "$registration_dir" >&2 ||
+    log "could not capture the whole registration state"
+  rm -f "$view_kubeconfig"
+  serials+=("$registration_dir"/*)
+}
+
+# fail never prints or keeps a serial log that holds key material: the log is uploaded by CI. A failure from the
+# connector registration check on, before the kit is issued, first captures the registration state.
 fail() {
+  if [[ -n "$registering" && ! -s "$kit_file" ]]; then diagnose_registration; fi
   if leaked; then
     rm -f "${serials[@]}"
     echo "--- serial log contains key material; log removed ---" >&2
@@ -322,6 +343,12 @@ fail() {
     echo "--- last 100 serial lines (base64 runs and disk passphrases masked) ---" >&2
     tail -n 100 "$dir/serial.log" | sed -E -e 's#[A-Za-z0-9+/=]{40,}#<masked>#g' -e "s#$DISK_PASSPHRASE#<masked>#g" >&2 ||
       true
+    # CI keeps only the test's output, so the registration state is printed, each file's last 300 lines masked alike.
+    for file in "$registration_dir"/*; do
+      [[ -f "$file" ]] || continue
+      echo "--- registration state: ${file##*/}, last 300 lines (base64 runs and disk passphrases masked) ---"
+      tail -n 300 "$file" | sed -E -e 's#[A-Za-z0-9+/=]{40,}#<masked>#g' -e "s#$DISK_PASSPHRASE#<masked>#g" || true
+    done
   fi
   echo "--- last status: ${status:-none} ---" >&2
   echo "FAIL $*"
@@ -333,14 +360,17 @@ field() { # field <name>: prints a string field of $status
   sed -n "s/.*\"$name\":\"\([^\"]*\)\".*/\1/p" <<<"$status"
 }
 
-draw_wizard_secrets() { # draw_wizard_secrets: draws the setup code and the administrator's password of a new VM
+draw_wizard_secrets() { # draw_wizard_secrets: draws the setup code and the administrator's password of a new VM, kept in files for drive
   # The code is drawn from the setup code alphabet in upper case, so the appliance's normalisation keeps it intact.
   code="$(random "$CODE_ALPHABET" 32)" || fail "could not draw the setup code"
   code_hash="$(sha256 "$code")"
   password="$(random "$SECRET_ALPHABET" 24)" || fail "could not draw the password"
+  code_file="$dir/setup.code" password_file="$dir/admin.password"
+  mkdir -p "$dir" || fail "could not create $dir"
+  (umask 077 && printf '%s' "$code" >"$code_file" && printf '%s' "$password" >"$password_file") ||
+    fail "could not write the setup code and the password"
 }
 
-draw_wizard_secrets
 kit_passphrase="$(random "$SECRET_ALPHABET" 24)" || fail "could not draw the kit passphrase"
 sftp_password="$(random "$SECRET_ALPHABET" 24)" || fail "could not draw the SFTP password"
 s3_secret="$(random "$SECRET_ALPHABET" 40)" || fail "could not draw the S3 secret key"
@@ -440,11 +470,11 @@ capture_setup_certificate() {
 drive_wizard() { # drive_wizard <part1|part2|check|kit|backup|access|restore|restore-in-place|bundle-load|credential|update|rollback|system-update|reboot> [<SFTP host key fingerprint>]
   local part="$1" cmd="$1"
   local fingerprint="${2:-}"
-  local args=(--url "$CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file"
+  local args=(--url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file"
     --host-name "$host")
   case "$part" in
     # The node address is 10.0.2.15, drive's default --server-name; on the segment DHCP names the gateway and DNS.
-    part1) args+=(--code "$code" --ca-file "$setup_cert" --mode "$setup_mode")
+    part1) args+=(--code-file "$code_file" --ca-file "$setup_cert" --mode "$setup_mode")
       if [[ "$CLUSTER" == 1 ]]; then args+=(--server-name "$SEGMENT_NET.11"); else args+=(--gateway "$GATEWAY" --dns "$DNS"); fi ;;
     part2) args+=(--component "$COMPONENT" --ca-file "$setup_cert")
       if [[ "$CLUSTER" == 1 ]]; then args+=(--server-name "$SEGMENT_NET.11"); fi ;;
@@ -493,7 +523,7 @@ drive_marker() {
 
 drive_cbom() { # drive_cbom <--create|--check>: turns the CBOM repository on and stores a CBOM, or checks it is there
   local action="$1"
-  "$drive" cbom "$action" --url "$CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file" \
+  "$drive" cbom "$action" --url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file" \
     --host-name "$host" --credential "$p12_file" --credential-password-file "$p12_password_file" \
     --ui-url "https://$host:10443" --ui-addr "$UI_ADDR" >&2 || fail "drive cbom $action failed"
 }
@@ -634,6 +664,7 @@ restore_test() {
   drive_cbom --check
   client_secret="$(cat "$client_secret_file")" || fail "drive ilm-marker kept no client secret"
   node_encryption "$CONSOLE_URL" "$host"
+  node_secureboot "$CONSOLE_URL" "$host"
 }
 
 # platform_update_test installs the platform bundle of the branch, checks the marker through the ILM edge at its ILM
@@ -686,7 +717,7 @@ drive_hsm() {
     vendor=(--image "$UTIMACO_SIDECAR_IMAGE" --vendor-file "$utimaco_cfg"
       --registry-user "$CONTAINER_REGISTRY_USERNAME" --registry-password-file "$registry_password_file")
   fi
-  "$drive" hsm --url "$CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file" \
+  "$drive" hsm --url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file" \
     --host-name "$host" --vendor "$HSM" --pin-file "$hsm_pin_file" --name "$host" ${vendor[@]+"${vendor[@]}"} "$@" \
     >&2 || fail "drive hsm $* failed"
 }
@@ -753,7 +784,7 @@ hsm_test() {
 drive_cluster() {
   local action="$1" url="$2"
   shift 2
-  "$drive" cluster "$action" --url "$url" --user "$admin" --password "$password" --seed-file "$seed_file" \
+  "$drive" cluster "$action" --url "$url" --user "$admin" --password-file "$password_file" --seed-file "$seed_file" \
     --host-name "$host" "$@" >&2 || fail "drive cluster $action failed"
 }
 
@@ -766,6 +797,14 @@ node_encryption() {
   local url="$1" name="$2"
   encryption_checked || return 0
   drive_cluster encryption "$url" --name "$name" --encryption "$encryption"
+}
+
+# node_secureboot <console URL> <host>: with SECUREBOOT=1, waits until the Cluster status reports Secure Boot enabled on
+# the node host.
+node_secureboot() {
+  local url="$1" name="$2"
+  [[ "$SECUREBOOT" == 1 ]] || return 0
+  drive_cluster secureboot "$url" --name "$name"
 }
 
 # Without its configuration, which STATE holds, a node stays in the booting stage, and its status says so.
@@ -941,7 +980,10 @@ cluster_test() {
   drive_cluster wait "$CONSOLE_URL" --nodes 3 "${kit_args[@]}"
   sized=$((SECONDS - start))
   log "cluster sized for three voting nodes in ${sized}s"
-  for n in 2 3; do node_encryption "$CONSOLE_URL" "${NODE_HOSTS[n]}"; done
+  for n in 2 3; do
+    node_encryption "$CONSOLE_URL" "${NODE_HOSTS[n]}"
+    node_secureboot "$CONSOLE_URL" "${NODE_HOSTS[n]}"
+  done
   if [[ "$CLUSTER_KEEP" == 1 ]]; then keep_cluster; fi
   if [[ "$TPM_LOSS" == 1 ]]; then
     tpm_loss_replace_test
@@ -1024,7 +1066,7 @@ rolling_update_test() {
   done
   start=$SECONDS
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  "$drive" update --url "$SHARED_CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file" \
+  "$drive" update --url "$SHARED_CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file" \
     --host-name "$host" --kind system --file "$system_bundle" --talos-version "$talos_version" \
     --kubernetes-version "$kubernetes_version" | tee "$probe_dir/update.log" >&2 || {
     collect_frozen_logs
@@ -1095,6 +1137,7 @@ replace_test() {
   log "the replacement of VM $n joined and the cluster is sized again in ${rejoined}s"
   drive_cluster proxy "$SHARED_CONSOLE_URL" --name "${NODE_HOSTS[n]}" "${vias[@]}" "${kit_args[@]}"
   node_encryption "$SHARED_CONSOLE_URL" "${NODE_HOSTS[n]}"
+  node_secureboot "$SHARED_CONSOLE_URL" "${NODE_HOSTS[n]}"
 }
 
 # find_leader: waits until the three voting nodes are settled, the kit's API server reached through VM 1's, and sets
@@ -1135,7 +1178,7 @@ shrink_test() {
   survivor=$((leader % 3 + 1))
   start=$SECONDS
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  "$drive" cluster remove --url "$SHARED_CONSOLE_URL" --user "$admin" --password "$password" --seed-file "$seed_file" \
+  "$drive" cluster remove --url "$SHARED_CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file" \
     --host-name "$host" --name "${NODE_HOSTS[leader]}" >&2 || {
     capture_cluster "$(kube_api "$survivor")" "$since"
     fail "drive cluster remove failed"
@@ -1234,7 +1277,7 @@ keep_cluster() {
   probe_pid=""
   (umask 077 && printf '%s' "$password" >"$dir/password") || fail "could not write the password"
   trap - EXIT
-  rm -f "$cluster_dir"/vm?.code
+  rm -f "$cluster_dir"/vm?.code "$dir/setup.code"
   log "cluster kept running; files to drive it are in $dir"
   echo "KEPT $ready"
   exit 0
@@ -1349,7 +1392,9 @@ if [[ "$BUNDLE" == 1 ]]; then
   bundle_image="$ZOT/${curl_refs%:*}@$curl_digest"
 fi
 trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret_file" "$p12_file" \
-    "$p12_password_file" "$restored_kit_file" "$client_secret_file" "$hsm_pin_file" "$registry_password_file"
+    "$p12_password_file" "$restored_kit_file" "$client_secret_file" "$hsm_pin_file" "$registry_password_file" \
+    "$first_dir/admin.password" "$first_dir/setup.code" "$restore_dir/admin.password" "$restore_dir/setup.code" \
+    "$view_kubeconfig"
   if [[ -n "$utimaco_container" ]]; then docker rm -f "$utimaco_container" >/dev/null 2>&1 || true; fi
   if [[ -n "$targets_pid" ]]; then kill "$targets_pid" 2>/dev/null || true; fi
   if [[ -n "$unfreeze_pid" ]]; then kill "$unfreeze_pid" 2>/dev/null || true; fi
@@ -1360,6 +1405,7 @@ trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret
     stop_cluster
     rm -f "$cluster_dir"/vm?.code "$cluster_dir"/vm?/totp.seed "$cluster_dir/diag.kubeconfig"
   fi' EXIT
+draw_wizard_secrets
 if [[ "$SECUREBOOT" == wrongkey ]]; then wrongkey_test; fi
 (umask 077 && printf '%s' "$kit_passphrase" >"$kit_passphrase_file" &&
   printf '%s' "$sftp_password" >"$sftp_password_file" && printf '%s' "$s3_secret" >"$s3_secret_file" &&
@@ -1373,7 +1419,7 @@ ui_answers
 answer="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 "$CONSOLE_URL/healthz" || true)"
 [[ "$answer" == 200 ]] || fail "console health check answered ${answer:-nothing}, expected 200"
 # ILM 2.19.0 refuses certificate sign-in through the ILM edge, which check needs; ILMSettingsApplied stays False then.
-if [[ "$PLATFORM_UPDATE" == 1 ]]; then drive_wizard credential; else drive_wizard check; fi
+if [[ "$PLATFORM_UPDATE" == 1 ]]; then drive_wizard credential; else registering=1; drive_wizard check; fi
 if [[ "$E2E" == 1 ]]; then
   browse settings.spec.ts
   log "console settings changed in the browser"
@@ -1382,6 +1428,7 @@ fi
 drive_wizard kit
 if encryption_checked; then
   node_encryption "$CONSOLE_URL" "$host"
+  node_secureboot "$CONSOLE_URL" "$host"
   # The Cluster page is reached once the kit is confirmed.
   if [[ "$E2E" == 1 ]]; then browse cluster.spec.ts; fi
 fi
