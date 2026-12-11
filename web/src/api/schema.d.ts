@@ -2387,6 +2387,8 @@ export interface components {
             secureBoot?: string;
             /** @description One of `tpm`, `node-key` or `none`: whether the node's volumes are sealed to its TPM, sealed to a key derived from the node's identity, which a copy of the virtual disk does not protect against, or not encrypted; absent while the node's configuration cannot be read. */
             encryption?: string;
+            /** @description The SHA-256 fingerprint of the Secure Boot signing key the node was installed or joined with, which its firmware enrolled; absent while it is not recorded. */
+            signingKeyFingerprint?: string;
             tags: string[];
             /** @description The node lacks some of the leader's audit log, local backups or bundle files. */
             copyBehind: boolean;

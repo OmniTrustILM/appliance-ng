@@ -135,6 +135,7 @@ func clusterNodeState(entry v1alpha1.ClusterNode, st *v1alpha1.ClusterStatus) Cl
 	out.CopyBehind, out.ConfigPending = n.CopyBehind, n.ConfigPending
 	out.SecureBoot = optional(n.SecureBoot)
 	out.Encryption = optional(n.Encryption)
+	out.SigningKeyFingerprint = optional(n.SigningKeyFingerprint)
 	if n.CPUs > 0 {
 		cpus := int(n.CPUs)
 		out.Cpus = &cpus

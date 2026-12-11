@@ -697,13 +697,18 @@ func TestReplaceDeadVotingNode(t *testing.T) {
 }
 
 // TestKitOutOfDateAfterReplace: a removed or replaced node leaves the nodes the recovery kit covers, so the node that
-// takes its place, under the same name and with a passphrase of its own, makes the kit out of date.
+// takes its place, under the same name and with a passphrase of its own, makes the kit out of date. Its recorded
+// signing key goes as well: the node that takes its place is installed with a key of its own.
 func TestKitOutOfDateAfterReplace(t *testing.T) {
 	ctx := context.Background()
 	a := actionAppliance()
 	covered := []string{"ilm.example.com", "ilm2.example.com", "ilm3.example.com", "ilm4.example.com"}
 	a.Status.RecoveryKit = &v1alpha1.RecoveryKitStatus{Recipient: "age1abc", Issuance: "one", Confirmed: true,
 		Nodes: slices.Clone(covered), ConfirmedNodes: slices.Clone(covered)}
+	a.Status.Cluster = &v1alpha1.ClusterStatus{}
+	for _, n := range covered {
+		a.Status.Cluster.Nodes = append(a.Status.Cluster.Nodes, v1alpha1.NodeStatus{HostName: n, SigningKeyFingerprint: "AA:BB"})
+	}
 	w := newActionWorld(t, a)
 	wantDone(t, w.start(v1alpha1.NodeActionRemove, "ilm4.example.com"))
 	w.talos.setHealthy("ilm3", false)
@@ -720,6 +725,15 @@ func TestKitOutOfDateAfterReplace(t *testing.T) {
 	}
 	if recovery.OutOfDate(st, covered[:2]) || !recovery.OutOfDate(st, covered[:3]) {
 		t.Error("the kit is not out of date once the replacement joined, or out of date before")
+	}
+	nodes := w.appliance().Status.Cluster.Nodes
+	if len(nodes) != len(covered) {
+		t.Fatalf("node status %+v, want the %d nodes", nodes, len(covered))
+	}
+	for _, n := range nodes {
+		if want := map[bool]string{true: "AA:BB", false: ""}[slices.Contains(covered[:2], n.HostName)]; n.SigningKeyFingerprint != want {
+			t.Errorf("signing key of %s %q, want %q", n.HostName, n.SigningKeyFingerprint, want)
+		}
 	}
 }
 

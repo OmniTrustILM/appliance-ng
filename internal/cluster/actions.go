@@ -911,8 +911,8 @@ func (j *Actions) entry(ctx context.Context, act *v1alpha1.NodeAction) error {
 
 // leaving records, before the node leaves the spec, a replaced voting node as awaiting its replacement, and the first
 // node's host name among those the backups are named after, which pruning still matches once another node is first.
-// The node leaves the nodes the recovery kit covers: a node that takes its place, even under its name, has a disk
-// passphrase of its own.
+// The node leaves the nodes the recovery kit covers and its recorded signing key goes: a node that takes its place,
+// even under its name, has a disk passphrase of its own and is installed with a key of its own.
 func (j *Actions) leaving(ctx context.Context, act *v1alpha1.NodeAction) error {
 	a, err := appliance(ctx, j.deps.Client)
 	if err != nil {
@@ -920,11 +920,14 @@ func (j *Actions) leaving(ctx context.Context, act *v1alpha1.NodeAction) error {
 	}
 	first := a.Spec.HostName() == act.Node
 	replacing := act.Action == v1alpha1.NodeActionReplace && act.Role == v1alpha1.NodeRoleVoting && !act.Stray
-	if !first && !replacing && !recovery.Covers(a.Status.RecoveryKit, act.Node) {
+	if !first && !replacing && !recovery.Covers(a.Status.RecoveryKit, act.Node) && signingKey(a.Status.Cluster, act.Node) == nil {
 		return nil
 	}
 	return updateStatus(ctx, j.deps.Client, func(s *v1alpha1.ApplianceStatus) {
 		recovery.ForgetNode(s.RecoveryKit, act.Node)
+		if key := signingKey(s.Cluster, act.Node); key != nil {
+			*key = ""
+		}
 		if replacing {
 			clusterStatus(s).Replacing = act.Node
 		}
@@ -1015,4 +1018,16 @@ func (j *Actions) kubeNodesOf(ctx context.Context, voting bool) ([]corev1.Node, 
 		}
 	}
 	return kns, nil
+}
+
+// signingKey is the signing key recorded for the node with host name node in st, nil while none is.
+func signingKey(st *v1alpha1.ClusterStatus, node string) *string {
+	if st == nil {
+		return nil
+	}
+	i := slices.IndexFunc(st.Nodes, func(n v1alpha1.NodeStatus) bool { return n.HostName == node && n.SigningKeyFingerprint != "" })
+	if i < 0 {
+		return nil
+	}
+	return &st.Nodes[i].SigningKeyFingerprint
 }

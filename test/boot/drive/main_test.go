@@ -339,3 +339,49 @@ func TestWithTimeoutOutlastsTheClientsTimeout(t *testing.T) {
 		t.Errorf("withTimeout changed the client's timeout to %s or did not share its session", c.http.Timeout)
 	}
 }
+
+func TestLoadSecretsReadsTheFiles(t *testing.T) {
+	dir := t.TempDir()
+	passwordFile, codeFile := filepath.Join(dir, "admin.password"), filepath.Join(dir, "setup.code")
+	if err := os.WriteFile(passwordFile, []byte("hunter2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codeFile, []byte("ABCD1234\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := options{passwordFile: passwordFile, codeFiles: []string{codeFile}}
+	if err := o.loadSecrets(cmdPart1); err != nil {
+		t.Fatal(err)
+	}
+	if o.password != "hunter2" || o.code != "ABCD1234" {
+		t.Errorf("loadSecrets read password %q and code %q, want them trimmed", o.password, o.code)
+	}
+}
+
+func TestLoadSecretsKeepsTheFlags(t *testing.T) {
+	o := options{password: "p", code: "c"}
+	if err := o.loadSecrets(cmdPart1); err != nil {
+		t.Fatal(err)
+	}
+	if o.password != "p" || o.code != "c" {
+		t.Errorf("loadSecrets changed the flags to %q and %q", o.password, o.code)
+	}
+}
+
+func TestLoadSecretsRefusesAFlagAndAFile(t *testing.T) {
+	for name, o := range map[string]options{
+		"password": {password: "p", passwordFile: "f"},
+		"code":     {code: "c", codeFiles: []string{"f"}},
+	} {
+		if err := o.loadSecrets(cmdPart1); err == nil {
+			t.Errorf("loadSecrets accepted both --%s and --%s-file", name, name)
+		}
+	}
+}
+
+func TestLoadSecretsFailsOnAMissingFile(t *testing.T) {
+	o := options{passwordFile: filepath.Join(t.TempDir(), "missing")}
+	if err := o.loadSecrets(cmdPart1); err == nil {
+		t.Error("loadSecrets accepted a password file that does not exist")
+	}
+}

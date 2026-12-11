@@ -41,12 +41,17 @@
 //	            [--nodes <count>] [--to <fqdn>] [--out <file>] [--kit <file> --passphrase-file <file>]
 //	            [--kube-addr <host:port>] [--kube-server-name <name>] [--name <fqdn>] [--via <host:port>]...
 //	drive kubeconfig --kit <file> --passphrase-file <file> --out <file>
+//	drive diag --url <console> --user <user> --password-file <file> --seed-file <file> --host-name <fqdn>
+//	            --out <file> --dir <dir> [--kube-addr <host:port>]
 //	drive hsm --url <console> --user <user> --password <password> --seed-file <file> --host-name <fqdn>
 //	            --vendor softhsm|yubihsm|utimaco --pin-file <file> [--name <node fqdn>] [--present] [--replug]
 //	            [--image <ref> --vendor-file <file>... [--registry-user <user> --registry-password-file <file>]]
 //	drive probe start|stop|report --dir <dir> [--url <console> --host-name <fqdn> --credential <p12>
 //	            --credential-password-file <file> --ui-url <url> --ui-addr <host:port>] [--event <unix seconds>]
 //	            [--baseline-from <unix seconds>] [--nodes-log <file>]
+//
+// Wherever a command takes --password or --code, --password-file and --code-file give the secret by a file instead, which
+// keeps it off the process list; a secret is given by one of the two.
 //
 // part1 answers wizard part 1 of the first-boot service: the setup code, the administrator, the TOTP enrolment
 // (the seed goes to --seed-file, mode 0600) and the node, with the address DHCP delivered as a static one and the
@@ -130,6 +135,9 @@
 // node's done or the update's start to its own done, and the console over the whole update.
 // kubeconfig writes the kubeconfig of the kit in --kit to --out, mode 0600, for kubectl to gather the state of a
 // failed step; it does not sign in.
+// diag signs in, issues a one-hour view kubeconfig into --out, mode 0600, and saves into --dir the TLSOption ilm-mtls,
+// the administrator Certificates and the logs of Traefik, cert-manager and the ILM operator, for a failed connector
+// registration. It reads no Secret and prints no file's content.
 // hsm signs in and replaces the HSM profiles with the profile boot-<vendor> and the PIN in --pin-file: a softhsm
 // network profile, a yubihsm usb profile on the node --name, or a utimaco network profile on the vendor sidecar
 // image --image with the vendor files --vendor-file. For utimaco it first adds the registry of --image with the user
@@ -156,6 +164,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -213,6 +222,7 @@ func main() {
 	fs.StringVar(&o.code, "code", "", "setup code (part1)")
 	fs.StringVar(&o.user, "user", "", "administrator user name")
 	fs.StringVar(&o.password, "password", "", "administrator password")
+	fs.StringVar(&o.passwordFile, "password-file", "", "file holding the administrator password, instead of --password")
 	fs.StringVar(&o.seedFile, "seed-file", "", "file holding the TOTP seed")
 	fs.StringVar(&o.hostName, "host-name", "", "host name of the appliance (part1, part2)")
 	fs.StringVar(&o.firstNode, "first-node", "", "host name of the first node a backup names (backup; default --host-name)")
@@ -264,7 +274,7 @@ func main() {
 	fs.Func("join-host", "host name of the --node at the same position (cluster add)", appendTo(&o.joinHosts))
 	fs.IntVar(&o.nodeCount, "nodes", 0, "number of nodes the cluster has (cluster wait)")
 	fs.StringVar(&o.to, "to", "", "host name of the node the database primary switches to (cluster primary)")
-	fs.StringVar(&o.name, "name", "", "host name of the node to act on or reach (cluster replace, remove, reboot, proxy; hsm --vendor yubihsm)")
+	fs.StringVar(&o.name, "name", "", "host name of the node to act on or reach (cluster replace, remove, reboot, proxy, encryption, secureboot; hsm --vendor yubihsm)")
 	fs.StringVar(&o.encryption, "encryption", "", "tpm, node-key or none, how the node --name protects its volumes (cluster encryption)")
 	fs.Func("via", "address of a node's API server, repeated (cluster proxy)", appendTo(&o.vias))
 	fs.StringVar(&o.vendor, "vendor", "", "softhsm, yubihsm or utimaco, the vendor of the HSM profile (hsm)")
@@ -296,10 +306,14 @@ func main() {
 		cmdBackup: backupNow, "serve-targets": serveTargets, cmdRestore: restoreBackup, "ilm-marker": ilmMarker,
 		cmdCBOM: cbomCommand, cmdBundleLoad: bundleLoad, cmdCredential: credentialCommand, cmdUpdate: platformUpdate,
 		cmdRollback: rollbackUpdate, cmdReboot: rebootNode, cmdCluster: clusterCommand, cmdProbe: probeCommand,
-		cmdKubeconfig: kubeconfigCommand, cmdHSM: hsmCommand,
+		cmdKubeconfig: kubeconfigCommand, cmdHSM: hsmCommand, cmdDiag: diag,
 	}[cmd]
 	if !ok {
 		usage()
+	}
+	if err := o.loadSecrets(cmd); err != nil {
+		fmt.Fprintf(os.Stderr, "drive %s: %v\n", cmd, err)
+		os.Exit(2)
 	}
 	if err := o.validate(cmd); err != nil {
 		fmt.Fprintf(os.Stderr, "drive %s: %v\n", cmd, err)
@@ -321,6 +335,8 @@ func main() {
 		timeout = certificateTimeout + joinTimeout + clusterWaitTimeout
 	case cmdProbe:
 		timeout = 24 * time.Hour
+	case cmdDiag:
+		timeout = diagTimeout
 	case cmdHSM:
 		timeout = certificateTimeout + 2*registerTimeout + 2*replugTimeout
 	}
@@ -339,8 +355,9 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       drive cbom --create|--check --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive serve-targets --sftp <addr> --s3 <addr> --dir <dir> --guest-host <host> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive api METHOD PATH --url <console> [--body <json>] [flags]")
-	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary|replace|remove|proxy|encryption --url <console> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary|replace|remove|proxy|encryption|secureboot --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive kubeconfig --kit <file> --passphrase-file <file> --out <file>")
+	fmt.Fprintln(os.Stderr, "       drive diag --url <console> --out <file> --dir <dir> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive hsm --vendor softhsm|yubihsm|utimaco --pin-file <file> --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive probe start|stop|report --dir <dir> [flags]")
 	os.Exit(2)
@@ -348,6 +365,8 @@ func usage() {
 
 type options struct {
 	url, code, user, password, seedFile, hostName, gateway, dns string
+	// passwordFile names the file that holds the password, which keeps it off the process list.
+	passwordFile string
 	// firstNode is the host name of the cluster's first node a backup names; hostName when empty.
 	firstNode                                               string
 	component, connector, uiURL, uiAddr, caFile, serverName string
@@ -375,6 +394,35 @@ func appendTo(list *[]string) func(string) error {
 		*list = append(*list, v)
 		return nil
 	}
+}
+
+// loadSecrets reads the administrator password from --password-file and, for part1, the setup code from --code-file.
+// A secret is given by its flag or by its file, not by both.
+func (o *options) loadSecrets(cmd string) error {
+	files := []struct {
+		name, file string
+		value      *string
+	}{{"password", o.passwordFile, &o.password}}
+	if cmd == cmdPart1 && len(o.codeFiles) > 0 {
+		files = append(files, struct {
+			name, file string
+			value      *string
+		}{"code", o.codeFiles[0], &o.code})
+	}
+	for _, s := range files {
+		if s.file == "" {
+			continue
+		}
+		if *s.value != "" {
+			return fmt.Errorf("--%s and --%s-file are exclusive", s.name, s.name)
+		}
+		v, err := readSecret(s.file)
+		if err != nil {
+			return fmt.Errorf("read --%s-file: %w", s.name, err)
+		}
+		*s.value = v
+	}
+	return nil
 }
 
 func (o options) validate(cmd string) error {
@@ -418,6 +466,8 @@ func (o options) validateCommand(cmd string) error {
 		return errors.New("--mode is new or restore")
 	case cmd == "kit" && (o.out == "" || o.passphraseFile == ""):
 		return errors.New("--out and --passphrase-file are required")
+	case cmd == cmdDiag && (o.out == "" || o.dir == ""):
+		return errors.New("--out and --dir are required")
 	case cmd == cmdBackup && (o.kitFile == "" || o.passphraseFile == "" || o.dir == "" || o.guestHost == "" ||
 		o.sftpFingerprint == "" || o.sftpPasswordFile == "" || o.s3SecretFile == ""):
 		return errors.New("--kit, --passphrase-file, --dir, --guest-host, --sftp-fingerprint, --sftp-password-file and --s3-secret-file are required")
@@ -478,8 +528,8 @@ func (o options) validateMarker() error {
 func (o options) validateCluster() error {
 	switch {
 	case !slices.Contains([]string{"address", "add", "wait", "primary", actionReplace, actionRemove, actionReboot, actionProxy,
-		actionEncryption}, o.action):
-		return errors.New("the action is address, add, wait, primary, replace, remove, reboot, proxy or encryption")
+		actionEncryption, actionSecureBoot}, o.action):
+		return errors.New("the action is address, add, wait, primary, replace, remove, reboot, proxy, encryption or secureboot")
 	case slices.Contains([]string{actionReplace, actionRemove, actionReboot, actionProxy, actionEncryption}, o.action) && o.name == "":
 		return errors.New("--name is required")
 	case o.action == actionEncryption && !slices.Contains([]string{"tpm", "node-key", "none"}, o.encryption):
@@ -679,7 +729,14 @@ func check(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
-	return waitUntil(ctx, registerTimeout, func() error { return connectorRegistered(ctx, ui, o.uiURL, o.connector) })
+	history := newErrorHistory()
+	err = waitUntil(ctx, registerTimeout, history.record(func() error {
+		return connectorRegistered(ctx, ui, o.uiURL, o.connector)
+	}))
+	if err != nil {
+		history.print()
+	}
+	return err
 }
 
 // apiCall signs in to the Appliance Manager and sends the request of o.
@@ -754,12 +811,14 @@ func credentialCertificate(pfx []byte, password string) (tls.Certificate, error)
 	for _, ca := range chain {
 		cert.Certificate = append(cert.Certificate, ca.Raw)
 	}
-	fmt.Printf("drive: administrator certificate %q issued by %q\n", leaf.Subject.CommonName, leaf.Issuer.CommonName)
+	fmt.Printf("drive: administrator certificate %q serial %s issued by %q AKI %s not before %s\n", leaf.Subject.CommonName,
+		leaf.SerialNumber, leaf.Issuer.String(), hex.EncodeToString(leaf.AuthorityKeyId), leaf.NotBefore.UTC().Format(time.RFC3339))
 	return cert, nil
 }
 
 // uiClient reaches the ILM at o.uiAddr whatever the URL's host. It verifies the ILM edge certificate against the root
-// CA of the built-in CA for the host name of o.uiURL, and presents cert when the server asks for one.
+// CA of the built-in CA for the host name of o.uiURL, and presents cert when the server asks for one, printing the CAs
+// the server accepts once for each distinct set.
 func uiClient(ctx context.Context, c *client, o options, cert tls.Certificate) (*http.Client, error) {
 	u, err := url.Parse(o.uiURL)
 	if err != nil {
@@ -771,6 +830,12 @@ func uiClient(ctx context.Context, c *client, o options, cert tls.Certificate) (
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
+	accepted := &acceptableCAs{known: []*x509.Certificate{root}}
+	for _, der := range cert.Certificate[min(1, len(cert.Certificate)):] {
+		if ca, err := x509.ParseCertificate(der); err == nil {
+			accepted.known = append(accepted.known, ca)
+		}
+	}
 	addr := o.uiAddr
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	return &http.Client{
@@ -782,7 +847,8 @@ func uiClient(ctx context.Context, c *client, o options, cert tls.Certificate) (
 			TLSClientConfig: &tls.Config{
 				RootCAs:    roots,
 				ServerName: u.Hostname(),
-				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				GetClientCertificate: func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					accepted.log(info.AcceptableCAs)
 					return &cert, nil
 				},
 			},

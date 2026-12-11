@@ -1987,9 +1987,12 @@ type ClusterNodeState struct {
 	Role  ClusterNodeStateRole `json:"role"`
 
 	// SecureBoot One of `enabled`, `disabled` or `unknown`: whether the node booted with Secure Boot enforced; `unknown` while the node cannot be read. Absent before the first reading.
-	SecureBoot *string  `json:"secureBoot,omitempty"`
-	Tags       []string `json:"tags"`
-	Talos      *string  `json:"talos,omitempty"`
+	SecureBoot *string `json:"secureBoot,omitempty"`
+
+	// SigningKeyFingerprint The SHA-256 fingerprint of the Secure Boot signing key the node was installed or joined with, which its firmware enrolled; absent while it is not recorded.
+	SigningKeyFingerprint *string  `json:"signingKeyFingerprint,omitempty"`
+	Tags                  []string `json:"tags"`
+	Talos                 *string  `json:"talos,omitempty"`
 }
 
 // ClusterNodeStateRole defines model for ClusterNodeState.Role.

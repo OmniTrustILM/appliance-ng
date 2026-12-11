@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -1081,6 +1082,10 @@ type NodeStatus struct {
 	// TPM-sealed node's volumes are bound; unset while it cannot be read or the node reports none.
 	// +optional
 	PCRKeyFingerprint string `json:"pcrKeyFingerprint,omitempty"`
+	// SigningKeyFingerprint is the SHA-256 fingerprint of the Secure Boot signing key the node was installed or joined
+	// with, which its firmware enrolled; unset while it is not recorded.
+	// +optional
+	SigningKeyFingerprint string `json:"signingKeyFingerprint,omitempty"`
 	// +optional
 	// +listType=set
 	Tags []string `json:"tags,omitempty"`
@@ -1237,6 +1242,19 @@ const (
 // restore.
 func (u *UpdateStatus) Unfinished() bool {
 	return u != nil && u.Kind != UpdateKindRollback && u.Step != UpdateStepDone && u.Message == ""
+}
+
+// Pending tells whether u is a system update to version that the node with host name node, empty on a single node,
+// has not completed: the node may still run the release the update started from. An update not completed on a single
+// node, or on a cluster before the node's progress is recorded, is pending for every node.
+func (u *UpdateStatus) Pending(node, version string) bool {
+	if u == nil || u.Kind != UpdateKindSystem || u.To != version {
+		return false
+	}
+	if i := slices.IndexFunc(u.Nodes, func(n NodeUpdate) bool { return n.Name == node }); i >= 0 {
+		return !u.Nodes[i].Done
+	}
+	return u.Step != UpdateStepDone || u.Message != ""
 }
 
 // HoldsAddons tells whether u is a system update that holds the add-on pass: unfinished and not yet at its addons

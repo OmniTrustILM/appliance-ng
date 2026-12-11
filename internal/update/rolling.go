@@ -278,10 +278,13 @@ func (j *Jobs) drainNode(ctx context.Context, jb *job, i int) error {
 
 // checkInstaller refuses the update of the node with host name node, empty on a single node, before the node is
 // drained or anything else on it changes, when the installer image of the bundle md, stored in dir, is not signed by the
-// key the release names. Only a node that positively reports Secure Boot disabled is not checked: it boots what is
-// installed on it. Any other node, one that enforces it or whose state is unknown or unrecorded, cannot be told to boot
-// an unsigned image, so a release that names no key is refused for it; the refusal is cheap to repeat once the state
-// is read again. An image that cannot be read is refused as well. The errors are *Error, but for a failure to read the
+// key the node was installed or joined with, which its firmware enrolled and no update changes. A node whose key is not
+// recorded, as one installed by a release that recorded none, is refused: no other key is known to be enrolled. A
+// manager whose own release names no key, as a test build signed with a key only the bundle names, checks against the
+// key the bundle's release names instead. Only a node that positively reports Secure Boot disabled is not checked: it boots what is installed on it.
+// Any other node, one that enforces it or whose state is unknown or unrecorded, cannot be told to boot an unsigned
+// image, so a release that names no key is refused for it; the refusal is cheap to repeat once the state is read
+// again. An image that cannot be read is refused as well. The errors are *Error, but for a failure to read the
 // Appliance, which wraps errInterrupted and is tried again.
 func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, node string) error {
 	pin, err := secureBootPin(dir)
@@ -302,20 +305,35 @@ func (j *Jobs) checkInstaller(ctx context.Context, md *bundle.Metadata, dir, nod
 		return &Error{Reason: UnsignedImage, step: StepTalos, err: fmt.Errorf(
 			"the release names no signing key and the node does not report Secure Boot disabled (%s)", state)}
 	}
+	key := status.SigningKeyFingerprint
+	if key == "" {
+		if j.ownSigningKey() != "" {
+			return &Error{Reason: UnsignedImage, step: StepTalos, err: errors.New("the signing key installed on the node is not recorded")}
+		}
+		key = pin.SigningKeyFingerprint
+	}
 	installer, ok := builtImage(md, installerImage)
 	if !ok {
 		return &Error{Reason: ImagesMissing, step: StepTalos, err: errors.New("the bundle carries no installer")}
 	}
 	reg, err := j.deps.Registry(ctx)
 	if err == nil {
-		err = reg.CheckStaged(ctx, installer, []string{pin.SigningKeyFingerprint}, j.deps.Dir)
+		err = reg.CheckStaged(ctx, installer, []string{key}, j.deps.Dir)
 	}
 	if err != nil {
 		// The cause is kept as text: whatever it wraps, this is a refusal, not a failure to try again.
 		return &Error{Reason: UnsignedImage, step: StepTalos, err: errors.New(err.Error())}
 	}
-	j.deps.Log.Info("the installer image is signed by the key of the release", "image", installer.Ref)
+	j.deps.Log.Info("the installer image is signed by the expected key", "image", installer.Ref, "key", key)
 	return checkPCRKey(status, pin)
+}
+
+// ownSigningKey is the fingerprint of the signing key the manager's own release names, empty when it names none.
+func (j *Jobs) ownSigningKey() string {
+	if r := j.deps.Release; r != nil && r.SecureBoot != nil {
+		return r.SecureBoot.SigningKeyFingerprint
+	}
+	return ""
 }
 
 // checkPCRKey refuses the update of the node of status when its volumes are sealed to its TPM and the release, pin,
