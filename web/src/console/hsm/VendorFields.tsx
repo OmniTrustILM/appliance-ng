@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { Alert } from '../../components/Alert';
+import { Button } from '../../components/Button';
 import { Field } from '../../components/Field';
 import type { HsmProfile } from './hsmText';
 import { vendorDefinitions } from './hsmVendors';
@@ -12,6 +13,9 @@ type VendorFieldsProps = Readonly<{
   settings: Record<string, string>;
   chosen: ChosenFiles;
   stored?: NonNullable<HsmProfile['files']>;
+  /** The names of the stored files to remove. */
+  removed: readonly string[];
+  onRemove: (name: string, remove: boolean) => void;
   onImage: (image: string) => void;
   onSetting: (key: string, value: string) => void;
   onFiles: (name: string, files: File[]) => void;
@@ -20,7 +24,7 @@ type VendorFieldsProps = Readonly<{
 const size = (bytes: number) => (bytes < 1024 ? `${bytes} bytes` : `${Math.ceil(bytes / 1024)} KiB`);
 
 /** The image, settings and files of a Utimaco or nShield profile; the content of a file is never shown. */
-export function VendorFields({ vendor, image, settings, chosen, stored, onImage, onSetting, onFiles }: VendorFieldsProps) {
+export function VendorFields({ vendor, image, settings, chosen, stored, removed, onRemove, onImage, onSetting, onFiles }: VendorFieldsProps) {
   const filesId = useId();
   const definition = vendorDefinitions[vendor];
   return (
@@ -37,12 +41,21 @@ export function VendorFields({ vendor, image, settings, chosen, stored, onImage,
         <legend className="mb-1.5 text-sm font-medium">{definition.label} files</legend>
         <p className="mb-2 text-[13px] text-content-subtle">
           The files are stored on the appliance and included in backups. They are read in your browser and never shown again.
-          Choosing files replaces every stored file, so choose all of them again.
+          A chosen file is added to the stored files and replaces a stored file of the same name.
         </p>
         {stored && stored.length > 0 && (
-          <p className="mb-2 text-[13px] text-content-muted">
-            Stored: {stored.map((file) => `${file.name} (${size(file.size)})`).join(', ')}
-          </p>
+          <ul className="mb-2 list-none p-0 text-[13px] text-content-muted" aria-label="Stored files">
+            {stored.map((file) => {
+              const remove = !removed.includes(file.name);
+              return (
+                <li key={file.name} className="flex items-center gap-2">
+                  <span className={remove ? undefined : 'line-through'}>{`${file.name} (${size(file.size)})`}</span>
+                  <Button variant="ghost" className="h-8 px-2" aria-label={`${remove ? 'Remove' : 'Keep'} ${file.name}`}
+                    onClick={() => onRemove(file.name, remove)}>{remove ? 'Remove' : 'Keep'}</Button>
+                </li>
+              );
+            })}
+          </ul>
         )}
         <ul className="m-0 list-none p-0">
           {definition.files.map((spec) => {

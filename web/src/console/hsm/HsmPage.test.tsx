@@ -76,6 +76,33 @@ describe('HsmPage', () => {
     expect(screen.getByLabelText('PIN')).toHaveValue('');
   });
 
+  it('needs the serial number of a USB profile on a node that has another USB profile', async () => {
+    const { sent } = stubApi({
+      [`GET ${HSM}`]: list([{ ...yubi, serial: '0012345678' }]),
+      'GET /appliance/api/v1/cluster': [200, cluster],
+      [`PUT ${HSM}`]: [202],
+    });
+    render(<HsmPage />);
+    await screen.findByText('yubi-1');
+    const submit = screen.getByRole('button', { name: 'Add the profile' });
+    await userEvent.type(screen.getByLabelText('Name'), 'yubi-2');
+    await userEvent.type(screen.getByLabelText('PIN'), '0001password');
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm2.example.com');
+    expect(submit).toBeEnabled();
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
+    expect(submit).toBeDisabled();
+    expect(screen.getByText(/needed when the node has another USB HSM/i)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Serial number'), ' 0012345679 ');
+    await userEvent.click(submit);
+    await vi.waitFor(() => expect(sent[`PUT ${HSM}`]).toEqual([{
+      items: [
+        { name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', serial: '0012345678' },
+        { name: 'yubi-2', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', serial: '0012345679', pin: '0001password' },
+      ],
+      version: 'v1',
+    }]));
+  });
+
   it('adds a network profile as a test token, optionally on the nodes with a tag', async () => {
     const { sent } = stubApi({
       [`GET ${HSM}`]: list([]),
@@ -686,6 +713,55 @@ describe('HsmPage network vendors', () => {
     await userEvent.click(save);
     await screen.findByRole('heading', { name: 'Add an HSM profile' });
     expect(sent[`PUT ${HSM}`]).toEqual([{ items: [{ name: 'ut-1', kind: 'network', vendor: 'utimaco', nodeTag: 'hsm', image: digest, settings: {} }], version: 'v1' }]);
+  });
+
+  it('uploads one optional file of an edited profile without asking for the stored ones again', async () => {
+    const { sent } = stubApi(routes({ ok: true, warnings: [] }, [nshield]));
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit ns-1' }));
+    expect(screen.getByText('world (10 bytes)')).toBeInTheDocument();
+    expect(screen.getByText('module_1234-5678-9ABC (20 bytes)')).toBeInTheDocument();
+    await userEvent.upload(screen.getByLabelText('cardlist (optional)'), new File(['cards'], 'cardlist'));
+    const save = screen.getByRole('button', { name: 'Save the profile' });
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    const item = { name: 'ns-1', kind: 'network', vendor: 'nshield', image: digest, settings: nshield.settings, files: { cardlist: btoa('cards') } };
+    expect(sent[`POST ${PREFLIGHT}`]).toEqual([item]);
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [item], version: 'v1' }]);
+  });
+
+  it('removes a stored optional file of an edited profile', async () => {
+    const withCardlist = { ...nshield, files: [...nshield.files, { name: 'cardlist', size: 5 }] };
+    const { sent } = stubApi(routes({ ok: true, warnings: [] }, [withCardlist]));
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit ns-1' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove cardlist' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Keep cardlist' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove cardlist' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save the profile' }));
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    const item = { name: 'ns-1', kind: 'network', vendor: 'nshield', image: digest, settings: nshield.settings, removeFiles: ['cardlist'] };
+    expect(sent[`POST ${PREFLIGHT}`]).toEqual([item]);
+    expect(sent[`PUT ${HSM}`]).toEqual([{ items: [item], version: 'v1' }]);
+  });
+
+  it('saves a removed required file only once another is chosen', async () => {
+    const { sent } = stubApi(routes({ ok: true, warnings: [] }, [nshield]));
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit ns-1' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove module_1234-5678-9ABC' }));
+    const save = screen.getByRole('button', { name: 'Save the profile' });
+    expect(save).toBeDisabled();
+    await userEvent.upload(screen.getByLabelText('module_<ESN>'), new File(['m'], 'module_1234-5678-9ABD'));
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{
+      items: [{ name: 'ns-1', kind: 'network', vendor: 'nshield', image: digest, settings: nshield.settings,
+        files: { 'module_1234-5678-9ABD': btoa('m') }, removeFiles: ['module_1234-5678-9ABC'] }],
+      version: 'v1',
+    }]);
   });
 
   it('warns that removing an nShield profile leaves its key data on the node, outside backups', async () => {

@@ -190,3 +190,49 @@ func TestReleasePinnedVendorsTakeNoVendorFields(t *testing.T) {
 		}
 	}
 }
+
+func serialUSB(name, node, serial string) v1alpha1.HsmProfile {
+	p := usb(name, node)
+	p.Serial = serial
+	return p
+}
+
+func TestUSBSerials(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		profiles []v1alpha1.HsmProfile
+		index    int
+		field    string
+	}{
+		{"one profile without serial", []v1alpha1.HsmProfile{usb("a", "n1.example.com")}, -1, ""},
+		{"one profile with serial", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012345678")}, -1, ""},
+		{"one profile per node", []v1alpha1.HsmProfile{usb("a", "n1.example.com"), usb("b", "n2.example.com")}, -1, ""},
+		{"two serials on a node", []v1alpha1.HsmProfile{
+			serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n1.example.com", "0012345679")}, -1, ""},
+		{"two on a node without serials", []v1alpha1.HsmProfile{usb("a", "n1.example.com"), usb("b", "n1.example.com")}, 0, "serial"},
+		{"two on a node, one without serial", []v1alpha1.HsmProfile{
+			serialUSB("a", "n1.example.com", "0012345678"), usb("b", "n1.example.com")}, 1, "serial"},
+		{"duplicate serial on a node", []v1alpha1.HsmProfile{
+			serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n1.example.com", "0012345678")}, 0, "serial"},
+		{"duplicate serial on two nodes", []v1alpha1.HsmProfile{
+			serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n2.example.com", "0012345678")}, 0, "serial"},
+		{"serial with a dash", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012-345678")}, 0, "serial"},
+		{"serial with a space", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012 345678")}, 0, "serial"},
+		{"serial with upper-case letters", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012ABC")}, 0, "serial"},
+		{"serial with lower-case letters", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012abc")}, 0, "serial"},
+		{"serial too long", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", strings.Repeat("1", 33))}, 0, "serial"},
+		{"network with serial", []v1alpha1.HsmProfile{{Name: "a", Kind: "network", Vendor: "softhsm", Serial: "0012345678"}}, 0, "serial"},
+	} {
+		err := hsm.Validate(spec(tc.profiles...))
+		if tc.index < 0 {
+			if err != nil {
+				t.Errorf("%s: valid profiles refused: %v", tc.name, err)
+			}
+			continue
+		}
+		var invalid *hsm.InvalidProfile
+		if !errors.As(err, &invalid) || invalid.Index != tc.index || invalid.Field != tc.field || invalid.Reason == "" {
+			t.Errorf("%s: error %#v, want profile %d field %s", tc.name, err, tc.index, tc.field)
+		}
+	}
+}

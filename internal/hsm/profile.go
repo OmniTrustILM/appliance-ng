@@ -15,6 +15,10 @@ import (
 
 var secretName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
+// serialPattern takes the decimal serial of a YubiHSM, which keeps it fit for the device plugin's arguments and the
+// resource name it advertises.
+var serialPattern = regexp.MustCompile(`^[0-9]{1,32}$`)
+
 // maxFilesRef keeps "secret-" + filesRef, the name the operator gives its volume, within 63 characters.
 const maxFilesRef = 56
 
@@ -38,7 +42,8 @@ func (e *InvalidProfile) Error() string {
 
 // Validate reports, as an *InvalidProfile, the first rule the profiles of spec break: names are unique, the vendor
 // fits the kind, a USB profile names a node of the cluster and no tag, a network profile names a tag some node
-// carries, or none, the secretRef is a Secret name rather than a PIN, and no name is one the provider reserves. A
+// carries, or none, a serial, which only a USB profile takes, is set on each USB profile of a node with two or more and
+// names one device only, the secretRef is a Secret name rather than a PIN, and no name is one the provider reserves. A
 // profile of a vendor the release pins (yubihsm, softhsm) takes no image, settings or filesRef; any other names its
 // sidecar image by digest, and only settings its vendor takes, with valid values.
 func Validate(spec *v1alpha1.ApplianceSpec) error {
@@ -117,8 +122,25 @@ func validateUSB(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field, re
 		return "nodeTag", "a usb profile names a node, not a tag"
 	case spec.NodeNamed(p.Node) == nil:
 		return "node", fmt.Sprintf("node %q is not in the cluster", p.Node)
+	case p.Serial != "" && !serialPattern.MatchString(p.Serial):
+		return "serial", "serial must be at most 32 digits"
+	case p.Serial == "" && countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Node == p.Node }) > 1:
+		return "serial", "a node with two or more usb profiles needs the serial of each device"
+	case p.Serial != "" && countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Serial == p.Serial }) > 1:
+		return "serial", "duplicate serial"
 	}
 	return "", ""
+}
+
+// countUSB counts the USB profiles of spec that match.
+func countUSB(spec *v1alpha1.ApplianceSpec, match func(q v1alpha1.HsmProfile) bool) int {
+	n := 0
+	for _, q := range spec.Hsm {
+		if q.Kind == v1alpha1.HsmKindUSB && match(q) {
+			n++
+		}
+	}
+	return n
 }
 
 func validateNetwork(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field, reason string) {
@@ -127,6 +149,8 @@ func validateNetwork(spec *v1alpha1.ApplianceSpec, p v1alpha1.HsmProfile) (field
 		return "vendor", "a network profile takes the vendor " + strings.Join(networkVendors, ", ")
 	case p.Node != "":
 		return "node", "a network profile names a tag, not a node"
+	case p.Serial != "":
+		return "serial", "a network profile takes no serial"
 	case p.NodeTag != "" && !tagExists(spec, p.NodeTag):
 		return "nodeTag", fmt.Sprintf("no node carries the tag %q", p.NodeTag)
 	}

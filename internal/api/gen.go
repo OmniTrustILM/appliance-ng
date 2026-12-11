@@ -2258,6 +2258,9 @@ type HsmProfile struct {
 	// PinSet The profile's PIN Secret holds a PIN.
 	PinSet bool `json:"pinSet"`
 
+	// Serial The serial number of the usb device; absent when the profile takes any device of its node.
+	Serial *string `json:"serial,omitempty"`
+
 	// Settings The vendor's connection settings of a utimaco or nshield profile; not secret.
 	Settings *map[string]string `json:"settings,omitempty"`
 
@@ -2286,7 +2289,7 @@ type HsmProfileStatus struct {
 
 // HsmProfileUpdate defines model for HsmProfileUpdate.
 type HsmProfileUpdate struct {
-	// Files The vendor files of a utimaco or nshield profile, by file name, each base64 encoded; they replace the stored files. Needed for a new profile, kept when absent on an edit. Never returned. A request carries at most 2 MiB.
+	// Files The vendor files of a utimaco or nshield profile, by file name, each base64 encoded; on an edit that keeps the vendor they are added to the stored files and replace a stored file of the same name. Needed for a new profile or vendor. Never returned. A request carries at most 2 MiB.
 	Files *map[string][]byte `json:"files,omitempty"`
 
 	// Image The vendor sidecar image of a utimaco or nshield profile, by digest.
@@ -2297,7 +2300,13 @@ type HsmProfileUpdate struct {
 	NodeTag *string `json:"nodeTag,omitempty"`
 
 	// Pin The PIN; needed for a new profile, kept when absent on an edit. Never returned.
-	Pin      *string            `json:"pin,omitempty"`
+	Pin *string `json:"pin,omitempty"`
+
+	// RemoveFiles The names of stored vendor files of a utimaco or nshield profile to remove; a name not stored is ignored. A required file can only be removed when `files` supplies one again.
+	RemoveFiles *[]string `json:"removeFiles,omitempty"`
+
+	// Serial The serial number of a usb device, in digits; needed on every usb profile of a node with two or more.
+	Serial   *string            `json:"serial,omitempty"`
 	Settings *map[string]string `json:"settings,omitempty"`
 	Vendor   HsmVendor          `json:"vendor"`
 }

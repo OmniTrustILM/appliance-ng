@@ -42,15 +42,11 @@ const (
 	tokenUp = "UP"
 	// hsmPINSuffix ends the name of the PIN Secret the API writes for a profile.
 	hsmPINSuffix = "-pin"
-	// hsmPINLabel marks the PIN Secrets the API wrote; only those are ever deleted by it.
-	hsmPINLabel = "appliance.otilm.com/hsm-pin"
 	// hsmFilesSuffix follows the profile name in the name of a vendor files Secret the API writes.
 	hsmFilesSuffix = "-f"
 	// hsmFilesHashLength is the length of the hash of the files that ends the name of a files Secret: with the longest
 	// profile name, the operator's volume secret-<Secret name> stays a DNS-1123 label of at most 63 characters.
 	hsmFilesHashLength = 8
-	// hsmFilesLabel marks the vendor files Secrets the API wrote; only those are ever deleted by it.
-	hsmFilesLabel = "appliance.otilm.com/hsm-files"
 	// hsmPreflightTimeout bounds the pre-flight of POST /hsm/preflight; each endpoint is dialled within
 	// vendors.DialTimeout.
 	hsmPreflightTimeout = time.Minute
@@ -73,6 +69,7 @@ var (
 	hsmUnavailable = Error{Code: "hsm_unavailable", Message: "The manager cannot reach the HSM connectors."}
 	hsmChanged     = ConflictJSONResponse{Code: "hsm_changed", Message: "The HSM profiles were changed meanwhile. Reload them and make the change again."}
 	hsmUpdating    = ConflictJSONResponse{Code: "update_running", Message: "A system update is rebooting the nodes. Place a USB HSM on a node once it is done."}
+	hsmRestoring   = ConflictJSONResponse{Code: "restore_running", Message: "A restore is running; change the HSM profiles once it has ended."}
 
 	// hsmTestReasons are the answers to a failed step of the self test.
 	hsmTestReasons = map[string]HsmTestResultReason{
@@ -140,8 +137,8 @@ func (s *Server) GetHsm(ctx context.Context, _ GetHsmRequestObject) (GetHsmRespo
 		if err != nil {
 			return nil, err
 		}
-		item := HsmProfile{Name: p.Name, Kind: HsmKind(p.Kind), Vendor: HsmVendor(p.Vendor), Node: optional(p.Node), NodeTag: optional(p.NodeTag),
-			Image: optional(p.Image), Files: files, PinSet: pin != ""}
+		item := HsmProfile{Name: p.Name, Kind: HsmKind(p.Kind), Vendor: HsmVendor(p.Vendor), Node: optional(p.Node), Serial: optional(p.Serial),
+			NodeTag: optional(p.NodeTag), Image: optional(p.Image), Files: files, PinSet: pin != ""}
 		if len(p.Settings) > 0 {
 			item.Settings = new(maps.Clone(p.Settings))
 		}
@@ -150,17 +147,44 @@ func (s *Server) GetHsm(ctx context.Context, _ GetHsmRequestObject) (GetHsmRespo
 		}
 		items = append(items, item)
 	}
-	return GetHsm200JSONResponse{Items: items, Version: hsmVersion(a.Spec.Hsm)}, nil
+	version, err := s.hsmVersion(ctx, a.Spec.Hsm)
+	if err != nil {
+		return nil, err
+	}
+	return GetHsm200JSONResponse{Items: items, Version: version}, nil
 }
 
-// hsmVersion identifies the stored profiles: a hash of them, which changes whenever they do.
-func hsmVersion(profiles []v1alpha1.HsmProfile) string {
+// hsmSpecVersion identifies the stored profiles: a hash of them, which changes whenever they do.
+func hsmSpecVersion(profiles []v1alpha1.HsmProfile) string {
 	if len(profiles) == 0 {
 		profiles = nil
 	}
 	content, _ := json.Marshal(profiles)
 	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:16])
+}
+
+// hsmVersion identifies the stored profiles together with the PIN and vendor file Secrets they reference: it changes
+// whenever a profile or one of those Secrets does. A missing Secret counts as an empty resource version.
+func (s *Server) hsmVersion(ctx context.Context, profiles []v1alpha1.HsmProfile) (string, error) {
+	h := sha256.New()
+	h.Write([]byte(hsmSpecVersion(profiles)))
+	for _, p := range profiles {
+		for _, ref := range []string{p.SecretRef, p.FilesRef} {
+			if ref == "" {
+				continue
+			}
+			secret, err := s.hsmSecret(ctx, ref)
+			if err != nil {
+				return "", err
+			}
+			h.Write([]byte("\n" + ref + "="))
+			if secret != nil {
+				h.Write([]byte(secret.ResourceVersion))
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16]), nil
 }
 
 func hsmStatus(st v1alpha1.HsmProfileStatus) *HsmProfileStatus {
@@ -171,14 +195,15 @@ func hsmStatus(st v1alpha1.HsmProfileStatus) *HsmProfileStatus {
 	return out
 }
 
-// newUSBPlacement tells whether items place a usb profile on a node that previous does not place it on.
+// newUSBPlacement tells whether items place a usb profile on a node, or on a device by its serial, that previous does
+// not place it on: either asks for a device resource the device plugin may not advertise yet.
 func newUSBPlacement(previous []v1alpha1.HsmProfile, items []HsmProfileUpdate) bool {
 	for _, item := range items {
 		if item.Kind != Usb || item.Node == nil {
 			continue
 		}
 		if !slices.ContainsFunc(previous, func(p v1alpha1.HsmProfile) bool {
-			return p.Name == item.Name && p.Kind == v1alpha1.HsmKindUSB && p.Node == *item.Node
+			return p.Name == item.Name && p.Kind == v1alpha1.HsmKindUSB && p.Node == *item.Node && p.Serial == deref(item.Serial)
 		}) {
 			return true
 		}
@@ -204,25 +229,42 @@ func (s *Server) hsmVendorFiles(ctx context.Context, ref string) (*[]HsmVendorFi
 }
 
 // refuseHsmSave answers a save of body that may not be made, checked before any Secret is written; nil when it may.
-func (s *Server) refuseHsmSave(ctx context.Context, body HsmUpdate) (PutHsmResponseObject, error) {
+// It merges the files of body's items onto the stored ones, as mergeHsmFiles does, and also returns the version of
+// the stored profiles alone, which the save checks again once its Secrets are written.
+func (s *Server) refuseHsmSave(ctx context.Context, body *HsmUpdate) (PutHsmResponseObject, string, error) {
 	a, err := s.liveAppliance(ctx)
 	if apierrors.IsNotFound(err) {
-		return PutHsm409JSONResponse{ConflictJSONResponse: notSetUp()}, nil
+		return PutHsm409JSONResponse{ConflictJSONResponse: notSetUp()}, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if hsmVersion(a.Spec.Hsm) != body.Version {
-		return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, nil
+	if a.Status.Restore.Active() {
+		return PutHsm409JSONResponse{ConflictJSONResponse: hsmRestoring}, "", nil
+	}
+	version, err := s.hsmVersion(ctx, a.Spec.Hsm)
+	if err != nil {
+		return nil, "", err
+	}
+	if version != body.Version {
+		return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, "", nil
 	}
 	if systemUpdateRefuses(a, body.Items) {
-		return PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}, nil
+		return PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}, "", nil
 	}
+	items, ferr, err := s.mergeHsmFiles(ctx, a.Spec.Hsm, body.Items)
+	if err != nil {
+		return nil, "", err
+	}
+	if ferr != nil {
+		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, "", nil
+	}
+	body.Items = items
 	// The profiles are checked before any PIN is written, and again against the Appliance they replace.
 	if _, ferr := hsmProfiles(a.Spec, body.Items); ferr != nil {
-		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
+		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, "", nil
 	}
-	ferr, err := s.softHsmPINChange(ctx, a.Spec.Hsm, body.Items)
+	ferr, err = s.softHsmPINChange(ctx, a.Spec.Hsm, body.Items)
 	if err == nil && ferr == nil {
 		ferr, err = s.nShieldKeyDataMove(ctx, a.Spec, body.Items)
 	}
@@ -230,9 +272,9 @@ func (s *Server) refuseHsmSave(ctx context.Context, body HsmUpdate) (PutHsmRespo
 		ferr, err = s.preflightHsmSave(ctx, a.Spec.Hsm, body.Items)
 	}
 	if err != nil || ferr == nil {
-		return nil, err
+		return nil, hsmSpecVersion(a.Spec.Hsm), err
 	}
-	return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
+	return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, "", nil
 }
 
 // nShieldKeyDataMove refuses a new node tag of an nshield profile that the node its key data claim is bound to does not
@@ -297,23 +339,71 @@ func (s *Server) preflightHsmSave(ctx context.Context, stored []v1alpha1.HsmProf
 	return nil, nil
 }
 
-// preflightHsmProfile checks u with its files, or without them the files of the stored profile of its name, and when
+// mergeHsmFiles returns items with the files of each utimaco or nshield profile that carries files or removeFiles
+// merged onto the stored files of the profile of its name: the stored files without those removeFiles names, a name
+// not stored being ignored, with files added, which replace stored files of the same name. It refuses a removal from
+// stored files that leaves a file the vendor requires missing; the pre-flight refuses incomplete files otherwise.
+func (s *Server) mergeHsmFiles(ctx context.Context, stored []v1alpha1.HsmProfile, items []HsmProfileUpdate) ([]HsmProfileUpdate, *fieldError, error) {
+	merged := slices.Clone(items)
+	for i, u := range merged {
+		if !takesVendorFiles(u.Vendor) || (u.Files == nil && u.RemoveFiles == nil) {
+			continue
+		}
+		files, err := s.storedHsmFiles(ctx, stored, u)
+		if err != nil {
+			return nil, nil, err
+		}
+		storedFiles := len(files) > 0
+		if u.Files == nil && !storedFiles {
+			merged[i].RemoveFiles = nil
+			continue
+		}
+		if u.RemoveFiles != nil {
+			for _, name := range *u.RemoveFiles {
+				delete(files, name)
+			}
+		}
+		maps.Copy(files, derefMap(u.Files))
+		v, err := vendors.Get(string(u.Vendor))
+		if err != nil {
+			return nil, nil, err
+		}
+		if missing := v.MissingFile(files); missing != "" && u.RemoveFiles != nil && storedFiles {
+			return nil, &fieldError{fmt.Sprintf("items[%d].removeFiles", i), fmt.Sprintf(
+				"HSM profile %s: %s is required. Upload a new one to remove the stored one.", u.Name, missing)}, nil
+		}
+		merged[i].Files, merged[i].RemoveFiles = &files, nil
+	}
+	return merged, nil, nil
+}
+
+// storedHsmFiles is a copy of the files of the stored profile of u's name; empty without the profile or its files
+// Secret, or when u changes its vendor, whose files the new vendor does not take.
+func (s *Server) storedHsmFiles(ctx context.Context, stored []v1alpha1.HsmProfile, u HsmProfileUpdate) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	j := hsmProfileIndex(stored, u.Name)
+	if j < 0 || stored[j].Vendor != string(u.Vendor) || stored[j].FilesRef == "" {
+		return files, nil
+	}
+	secret, err := s.hsmSecret(ctx, stored[j].FilesRef)
+	if err != nil || secret == nil {
+		return files, err
+	}
+	maps.Copy(files, secret.Data)
+	return files, nil
+}
+
+// preflightHsmProfile checks u with its files, or without them the stored files storedHsmFiles gives, and when
 // dial is set dials its HSMs. It returns the failure, nil when the checks passed, and the warnings of the dials.
 func (s *Server) preflightHsmProfile(ctx context.Context, stored []v1alpha1.HsmProfile, u HsmProfileUpdate, dial bool) (*vendors.PreflightError, []string, error) {
 	v, err := vendors.Get(string(u.Vendor))
 	if err != nil {
 		return nil, nil, err
 	}
-	var files map[string][]byte
-	if u.Files != nil {
-		files = *u.Files
-	} else if j := hsmProfileIndex(stored, u.Name); j >= 0 && stored[j].FilesRef != "" {
-		secret, err := s.hsmSecret(ctx, stored[j].FilesRef)
-		if err != nil {
+	files := derefMap(u.Files)
+	if u.Files == nil {
+		if files, err = s.storedHsmFiles(ctx, stored, u); err != nil {
 			return nil, nil, err
-		}
-		if secret != nil {
-			files = secret.Data
 		}
 	}
 	var warnings []string
@@ -352,6 +442,14 @@ func (s *Server) PostHsmPreflight(ctx context.Context, req PostHsmPreflightReque
 	if err != nil {
 		return nil, err
 	}
+	merged, ferr, err := s.mergeHsmFiles(ctx, a.Spec.Hsm, []HsmProfileUpdate{u})
+	if err != nil {
+		return nil, err
+	}
+	if ferr != nil {
+		return PostHsmPreflight400JSONResponse{BadRequestJSONResponse: badRequestField(strings.TrimPrefix(ferr.field, "items[0]."), ferr.message)}, nil
+	}
+	u = merged[0]
 	spec := a.Spec
 	spec.Hsm = []v1alpha1.HsmProfile{hsmProfile(a.Spec.Hsm, u)}
 	var invalid *hsm.InvalidProfile
@@ -414,9 +512,11 @@ func dockerHubAlias(host string) string {
 }
 
 // PutHsm replaces the HSM profiles, when they are still those of the version the change was made from. A PIN, and
-// the vendor files of a utimaco or nshield profile, go to the profile's Secrets in the HSM namespace, which the
-// profile then references; a profile without them keeps the Secrets it references. The Secrets of removed profiles
-// are deleted. Once the first Secret is written, the save and its undo run to the end even when the caller goes away.
+// the vendor files of a utimaco or nshield profile merged onto its stored ones, go to the profile's Secrets in the
+// HSM namespace, which the profile then references; a profile without them keeps the Secrets it references. The
+// Secrets no profile references any more are marked, and the HSM controller deletes them once the connector pods that
+// mount them have stopped. No save is made while a restore runs. Once the first Secret is written, the save and its
+// undo run to the end even when the caller goes away.
 func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmResponseObject, error) {
 	switch {
 	case req.Body == nil || req.Body.Items == nil:
@@ -429,7 +529,8 @@ func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmRes
 	}
 	s.hsmMu.Lock()
 	defer s.hsmMu.Unlock()
-	if refused, err := s.refuseHsmSave(ctx, *req.Body); refused != nil || err != nil {
+	refused, specVersion, err := s.refuseHsmSave(ctx, req.Body)
+	if refused != nil || err != nil {
 		return refused, err
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hsmSaveTimeout)
@@ -444,32 +545,19 @@ func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmRes
 	if err != nil {
 		return nil, errors.Join(err, undo(nil, written))
 	}
-	res, err := s.saveHsmProfiles(wctx, *req.Body)
+	res, err := s.saveHsmProfiles(wctx, *req.Body, specVersion)
 	switch {
 	case err != nil:
 		return nil, errors.Join(err, undo(res.saved, written))
-	case res.stale || res.updating || res.invalid != nil:
+	case res.refused != nil:
 		if err := undo(nil, written); err != nil {
 			return nil, err
 		}
-		if res.stale {
-			return PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}, nil
-		}
-		if res.updating {
-			return PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}, nil
-		}
-		return PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(res.invalid.field, res.invalid.message)}, nil
+		return res.refused, nil
 	}
-	// The profiles are saved: a Secret that stays behind is swept by the next save.
-	var pins, files []string
-	for _, p := range res.saved {
-		pins, files = append(pins, p.SecretRef), append(files, p.FilesRef)
-	}
-	if err := s.sweepHsmSecrets(wctx, hsmPINLabel, pins); err != nil {
-		s.deps.Log.Warn("unreferenced hsm PIN Secrets not deleted", "error", err)
-	}
-	if err := s.sweepHsmSecrets(wctx, hsmFilesLabel, files); err != nil {
-		s.deps.Log.Warn("unreferenced hsm vendor file Secrets not deleted", "error", err)
+	// The profiles are saved: a Secret left unmarked is marked by the next save.
+	if err := hsm.MarkUnreferenced(wctx, s.deps.Reader, s.deps.Client, res.saved, s.deps.Now()); err != nil {
+		s.deps.Log.Warn("unreferenced hsm Secrets not marked", "error", err)
 	}
 	changed = changedHsmProfiles(changed, res.previous, req.Body.Items)
 	if len(changed) > 0 {
@@ -480,11 +568,10 @@ func (s *Server) PutHsm(ctx context.Context, req PutHsmRequestObject) (PutHsmRes
 	return PutHsm202Response{}, nil
 }
 
-// hsmSave is the outcome of saveHsmProfiles: the profiles replaced and saved, or why none were.
+// hsmSave is the outcome of saveHsmProfiles: the profiles replaced and saved, or the answer that refuses them.
 type hsmSave struct {
 	previous, saved []v1alpha1.HsmProfile
-	stale, updating bool
-	invalid         *fieldError
+	refused         PutHsmResponseObject
 }
 
 // liveAppliance reads the Appliance past the cache, so that a save sees the update an API call just started.
@@ -496,17 +583,19 @@ func (s *Server) liveAppliance(ctx context.Context) (*v1alpha1.Appliance, error)
 	return a, nil
 }
 
-// systemUpdateRefuses reports whether a system update runs on a and items place a USB profile on a node it was not
-// on: the update was admitted without a confirmation for the USB HSMs it did not see.
+// systemUpdateRefuses reports whether a system update runs on a and items place a USB profile on a node or device it
+// was not on: the update was admitted without a confirmation for the USB HSMs it did not see.
 func systemUpdateRefuses(a *v1alpha1.Appliance, items []HsmProfileUpdate) bool {
 	u := a.Status.Update
 	return u.Unfinished() && u.Kind == v1alpha1.UpdateKindSystem && newUSBPlacement(a.Spec.Hsm, items)
 }
 
-// saveHsmProfiles replaces the Appliance's HSM profiles with those of body, unless they changed since its version, a
-// system update refuses them or the Appliance they replace refuses them, retrying on conflicts. The Appliance is read
-// past the cache, and a status write since the read fails the update with a conflict, so every try sees the update.
-func (s *Server) saveHsmProfiles(ctx context.Context, body HsmUpdate) (hsmSave, error) {
+// saveHsmProfiles replaces the Appliance's HSM profiles with those of body, unless they changed since specVersion, a
+// restore runs, a system update refuses them or the Appliance they replace refuses them, retrying on conflicts. The
+// Secrets are not compared again: they were checked against the version of body before this save wrote them, and
+// hsmMu keeps other saves from writing them meanwhile. The Appliance is read past the cache, and a status write since
+// the read fails the update with a conflict, so every try sees the update and the restore.
+func (s *Server) saveHsmProfiles(ctx context.Context, body HsmUpdate, specVersion string) (hsmSave, error) {
 	var res hsmSave
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		res = hsmSave{}
@@ -514,14 +603,20 @@ func (s *Server) saveHsmProfiles(ctx context.Context, body HsmUpdate) (hsmSave, 
 		if err != nil {
 			return err
 		}
-		if res.stale = hsmVersion(a.Spec.Hsm) != body.Version; res.stale {
-			return nil
+		switch {
+		case hsmSpecVersion(a.Spec.Hsm) != specVersion:
+			res.refused = PutHsm409JSONResponse{ConflictJSONResponse: hsmChanged}
+		case a.Status.Restore.Active():
+			res.refused = PutHsm409JSONResponse{ConflictJSONResponse: hsmRestoring}
+		case systemUpdateRefuses(a, body.Items):
+			res.refused = PutHsm409JSONResponse{ConflictJSONResponse: hsmUpdating}
 		}
-		if res.updating = systemUpdateRefuses(a, body.Items); res.updating {
+		if res.refused != nil {
 			return nil
 		}
 		next, invalid := hsmProfiles(a.Spec, body.Items)
-		if res.invalid = invalid; invalid != nil {
+		if invalid != nil {
+			res.refused = PutHsm400JSONResponse{BadRequestJSONResponse: badRequestField(invalid.field, invalid.message)}
 			return nil
 		}
 		res.previous, res.saved = a.Spec.Hsm, next
@@ -581,7 +676,8 @@ func parseHsmProfiles(items []HsmProfileUpdate) *fieldError {
 // stored profile of its name references; with files it references its files Secret, without them the files Secret the
 // stored profile references, for a vendor that takes files.
 func hsmProfile(stored []v1alpha1.HsmProfile, u HsmProfileUpdate) v1alpha1.HsmProfile {
-	p := v1alpha1.HsmProfile{Name: u.Name, Kind: string(u.Kind), Vendor: string(u.Vendor), Node: deref(u.Node), NodeTag: deref(u.NodeTag), Image: deref(u.Image)}
+	p := v1alpha1.HsmProfile{Name: u.Name, Kind: string(u.Kind), Vendor: string(u.Vendor), Node: deref(u.Node), Serial: deref(u.Serial),
+		NodeTag: deref(u.NodeTag), Image: deref(u.Image)}
 	if settings := derefMap(u.Settings); len(settings) > 0 {
 		p.Settings = maps.Clone(settings)
 	}
@@ -648,8 +744,8 @@ func (s *Server) softHsmPINChange(ctx context.Context, stored []v1alpha1.HsmProf
 
 // sameHsmProfile tells whether the stored profile p is the one u describes, apart from the PIN and the files.
 func sameHsmProfile(p v1alpha1.HsmProfile, u HsmProfileUpdate) bool {
-	return p.Kind == string(u.Kind) && p.Vendor == string(u.Vendor) && p.Node == deref(u.Node) && p.NodeTag == deref(u.NodeTag) &&
-		p.Image == deref(u.Image) && maps.Equal(p.Settings, derefMap(u.Settings))
+	return p.Kind == string(u.Kind) && p.Vendor == string(u.Vendor) && p.Node == deref(u.Node) && p.Serial == deref(u.Serial) &&
+		p.NodeTag == deref(u.NodeTag) && p.Image == deref(u.Image) && maps.Equal(p.Settings, derefMap(u.Settings))
 }
 
 // writtenSecret is a PIN or vendor files Secret a save wrote: previous is the Secret as it was, nil when the save
@@ -675,10 +771,10 @@ func (s *Server) writeHsmSecrets(ctx context.Context, items []HsmProfileUpdate) 
 	for _, p := range items {
 		var writes []hsmSecretWrite
 		if p.Pin != nil {
-			writes = append(writes, hsmSecretWrite{hsmPINSecretName(p.Name), hsmPINLabel, map[string][]byte{hsm.PINKey: []byte(*p.Pin)}})
+			writes = append(writes, hsmSecretWrite{hsmPINSecretName(p.Name), hsm.PINLabel, map[string][]byte{hsm.PINKey: []byte(*p.Pin)}})
 		}
 		if p.Files != nil {
-			writes = append(writes, hsmSecretWrite{hsmFilesSecretName(p.Name, *p.Files), hsmFilesLabel, *p.Files})
+			writes = append(writes, hsmSecretWrite{hsmFilesSecretName(p.Name, *p.Files), hsm.FilesLabel, *p.Files})
 		}
 		for _, w := range writes {
 			done, err := s.writeHsmSecret(ctx, w.name, w.label, w.data)
@@ -695,13 +791,14 @@ func (s *Server) writeHsmSecrets(ctx context.Context, items []HsmProfileUpdate) 
 }
 
 // writeHsmSecret writes data to the Secret name, marked with label, and returns the write; nil when the Secret holds
-// data already.
+// data already. A Secret marked unreferenced loses its mark before a profile references it again, which keeps the HSM
+// controller from deleting it.
 func (s *Server) writeHsmSecret(ctx context.Context, name, label string, data map[string][]byte) (*writtenSecret, error) {
 	secret, err := s.hsmSecret(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	if secret != nil && maps.EqualFunc(secret.Data, data, bytes.Equal) {
+	if secret != nil && maps.EqualFunc(secret.Data, data, bytes.Equal) && secret.Annotations[hsm.UnreferencedAnnotation] == "" {
 		return nil, nil
 	}
 	w := writtenSecret{name: name}
@@ -711,6 +808,7 @@ func (s *Server) writeHsmSecret(ctx context.Context, name, label string, data ma
 		w.previous = secret.DeepCopy()
 	}
 	secret.Data = data
+	delete(secret.Annotations, hsm.UnreferencedAnnotation)
 	if secret.Labels == nil {
 		secret.Labels = map[string]string{}
 	}
@@ -767,25 +865,6 @@ func (s *Server) restoreHsmSecrets(ctx context.Context, written []writtenSecret)
 			s.deps.Log.Warn("hsm Secret written again meanwhile, left as it is", "secret", w.name)
 		case err != nil:
 			errs = append(errs, fmt.Errorf("restore secret %s/%s: %w", hsm.Namespace, w.name, err))
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// sweepHsmSecrets deletes the Secrets the API wrote, marked with label, that are not referenced.
-func (s *Server) sweepHsmSecrets(ctx context.Context, label string, referenced []string) error {
-	list := &corev1.SecretList{}
-	if err := s.deps.Reader.List(ctx, list, client.InNamespace(hsm.Namespace), client.MatchingLabels{label: "true"}); err != nil {
-		return fmt.Errorf("list secrets in %s: %w", hsm.Namespace, err)
-	}
-	var errs []error
-	for i := range list.Items {
-		name := list.Items[i].Name
-		if slices.Contains(referenced, name) {
-			continue
-		}
-		if err := s.deps.Client.Delete(ctx, &list.Items[i]); client.IgnoreNotFound(err) != nil {
-			errs = append(errs, fmt.Errorf("delete secret %s/%s: %w", hsm.Namespace, name, err))
 		}
 	}
 	return errors.Join(errs...)

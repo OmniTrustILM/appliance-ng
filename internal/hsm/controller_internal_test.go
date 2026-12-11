@@ -22,6 +22,12 @@ func withDevices(n int64, ready bool) *corev1.Node {
 	}}
 }
 
+// withSerialDevice is n advertising the device of the YubiHSM with serial too.
+func withSerialDevice(n *corev1.Node, serial string) *corev1.Node {
+	n.Status.Allocatable[corev1.ResourceName(deviceDomain+serialDevice(serial))] = *resource.NewQuantity(1, resource.DecimalSI)
+	return n
+}
+
 // TestNodeUpdatesThatChangeTheDevicesReconcile lets through the node updates that plug or unplug a YubiHSM, and maps
 // them to the Appliance; other node updates wait for the next poll.
 func TestNodeUpdatesThatChangeTheDevicesReconcile(t *testing.T) {
@@ -33,6 +39,9 @@ func TestNodeUpdatesThatChangeTheDevicesReconcile(t *testing.T) {
 		{"unplugged", withDevices(1, true), withDevices(0, true), true},
 		{"plugged in", withDevices(0, true), withDevices(1, true), true},
 		{"readiness alone", withDevices(1, true), withDevices(1, false), false},
+		{"serial device plugged in", withDevices(1, true), withSerialDevice(withDevices(1, true), "0012345678"), true},
+		{"serial device unplugged", withSerialDevice(withDevices(1, true), "0012345678"), withDevices(1, true), true},
+		{"serial device readiness alone", withSerialDevice(withDevices(1, true), "0012345678"), withSerialDevice(withDevices(1, false), "0012345678"), false},
 	} {
 		if got := (deviceChanged{}).Update(event.UpdateEvent{ObjectOld: tc.before, ObjectNew: tc.after}); got != tc.want {
 			t.Errorf("%s: let through %v, want %v", tc.name, got, tc.want)
