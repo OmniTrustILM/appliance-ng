@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -786,27 +787,130 @@ func TestKitDoesNotCoverALeavingNode(t *testing.T) {
 	}
 }
 
+// kubeNode creates a Kubernetes node named name, which the cluster node whose host name's first label is name matches,
+// and returns it.
+func kubeNode(t *testing.T, name string) *corev1.Node {
+	t.Helper()
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if err := testClient.Create(context.Background(), n); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = testClient.Delete(context.Background(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	})
+	return n
+}
+
+// TestKitDoesNotCoverAReplacedNode: a node that is replaced and rejoins under its host name while the kit is issued
+// has a passphrase of its own, which the kit does not hold, so the kit's status does not name it; the nodes that
+// stayed are named.
+func TestKitDoesNotCoverAReplacedNode(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	disks := &diskCluster{}
+	h.withDisks(disks)
+	withKitAccess(t, h)
+	addNode(t, "ilm2.example.com")
+	addNode(t, "ilm3.example.com")
+	for _, name := range []string{"appliance", "ilm2", "ilm3"} {
+		kubeNode(t, name)
+		disks.set(name, newPassphrase(t))
+	}
+	disks.during = func(node string) {
+		if node != "ilm2" {
+			return
+		}
+		old := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}
+		if err := testClient.Delete(context.Background(), old); err != nil {
+			t.Error(err)
+		}
+		if err := testClient.Create(context.Background(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}); err != nil {
+			t.Error(err)
+		}
+	}
+
+	issueKit(t, h, s)
+	want := []string{"appliance.example.com", "ilm3.example.com"}
+	if st := getAppliance(t).Status.RecoveryKit; !slices.Equal(st.Nodes, want) {
+		t.Errorf("kit issued for %v, want %v", st.Nodes, want)
+	}
+}
+
+// nodeListFailing fails the listing of Kubernetes nodes once failing is set.
+type nodeListFailing struct {
+	client.Reader
+	failing atomic.Bool
+}
+
+func (r *nodeListFailing) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.NodeList); ok {
+		if r.failing.Load() {
+			return errors.New("apiserver unavailable")
+		}
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+// TestKitIssuedWithoutTheNodesList: a node list that fails when the status is recorded does not fail the issue, whose
+// kit is stored already; the status names no node, so the kit can be confirmed and then reads as out of date.
+func TestKitIssuedWithoutTheNodesList(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	reader := &nodeListFailing{Reader: h.srv.deps.Reader}
+	h.withDisks(&diskCluster{during: func(string) { reader.failing.Store(true) }})
+	withKitAccess(t, h)
+	working := h.srv.deps.Reader
+	t.Cleanup(func() { h.srv.deps.Reader = working })
+	h.srv.deps.Reader = reader
+
+	issueKit(t, h, s)
+	if st := getAppliance(t).Status.RecoveryKit; len(st.Nodes) != 0 || st.Recipient != storedRecipient(t) {
+		t.Errorf("status %+v, want the issued kit covering no node", st)
+	}
+	wantStatus(t, confirmStored(t, h, s), http.StatusNoContent)
+	if kit := kitState(t, h, s); kit.OutOfDate == nil || !*kit.OutOfDate {
+		t.Errorf("kit %+v, want it out of date once confirmed", kit)
+	}
+}
+
 func TestStillCovered(t *testing.T) {
 	a := &v1alpha1.Appliance{}
 	a.Spec.Cluster.Nodes = []v1alpha1.ClusterNode{{HostName: "a"}, {HostName: "b"}, {HostName: "c"}}
-	hosts := []string{"a", "b", "c", "gone"}
-	if got := stillCovered(a, hosts); !slices.Equal(got, []string{"a", "b", "c"}) {
+	read := []readNode{{host: "a"}, {host: "b"}, {host: "c"}, {host: "gone"}}
+	before := slices.Clone(read)
+	if got := stillCovered(a, nil, read); !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Errorf("without an action: %v", got)
 	}
 	for action, want := range map[string][]string{
 		v1alpha1.NodeActionReplace: {"a", "c"}, v1alpha1.NodeActionRemove: {"a", "c"}, v1alpha1.NodeActionReboot: {"a", "b", "c"},
 	} {
 		a.Status.Cluster = &v1alpha1.ClusterStatus{Action: &v1alpha1.NodeAction{Action: action, Node: "b", Step: "entry"}}
-		if got := stillCovered(a, hosts); !slices.Equal(got, want) {
+		if got := stillCovered(a, nil, read); !slices.Equal(got, want) {
 			t.Errorf("%s of b: %v, want %v", action, got, want)
 		}
 	}
 	a.Status.Cluster.Action = &v1alpha1.NodeAction{Action: v1alpha1.NodeActionRemove, Node: "b", Step: v1alpha1.ActionStepDone}
-	if got := stillCovered(a, hosts); !slices.Equal(got, []string{"a", "b", "c"}) {
+	if got := stillCovered(a, nil, read); !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Errorf("after the remove of b ended: %v", got)
 	}
-	if !slices.Equal(hosts, []string{"a", "b", "c", "gone"}) {
-		t.Error("the hosts read were changed")
+	if !slices.Equal(read, before) {
+		t.Error("the nodes read were changed")
+	}
+}
+
+// TestStillCoveredByKubernetesNode: a host whose Kubernetes node has another UID than at the read, or that had none and
+// has one now, or the reverse, is not covered; one whose Kubernetes node is unchanged is.
+func TestStillCoveredByKubernetesNode(t *testing.T) {
+	a := &v1alpha1.Appliance{}
+	a.Spec.Cluster.Nodes = []v1alpha1.ClusterNode{{HostName: "a.x"}, {HostName: "b.x"}, {HostName: "c.x"}, {HostName: "d.x"}}
+	kube := []corev1.Node{
+		{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "a1"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "b2"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "c", UID: "c1"}},
+	}
+	read := []readNode{{host: "a.x", uid: "a1"}, {host: "b.x", uid: "b1"}, {host: "c.x"}, {host: "d.x", uid: "d1"}}
+	if got := stillCovered(a, kube, read); !slices.Equal(got, []string{"a.x"}) {
+		t.Errorf("covered %v, want only the host whose Kubernetes node is unchanged", got)
 	}
 }
 

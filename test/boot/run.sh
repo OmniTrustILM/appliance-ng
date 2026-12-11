@@ -82,8 +82,10 @@
 # first VM is powered off, gets a new TPM and boots its disk again; its STATE volume must fail to open: the status
 # shows a node in the booting stage without its configuration, stays so and apid does not answer for TPM_LOSS_GRACE
 # seconds (default 120). The restore on a fresh install is the recovery. With CLUSTER=1, once the cluster is sized, a
-# voting node whose manager does not lead loses its TPM the same way and is recovered by Replace on a fresh disk and TPM, as the cluster test
-# replaces a node; the run then ends and prints "PASS <seconds> sized <seconds> replaced after TPM loss <seconds>".
+# voting node whose manager does not lead loses its TPM the same way and is recovered by Replace on a fresh disk and
+# TPM, as the cluster test replaces a node; drive probe report judges the cluster's availability from the loss until
+# the node is locked out against the hard-loss bar, and the run then ends and prints "PASS <seconds> sized <seconds>
+# replaced after TPM loss <seconds>".
 # SECUREBOOT=wrongkey boots the ISO of a SECUREBOOT=1 build with an unrelated certificate, made for the run and
 # deleted, enrolled as the only trusted key. It passes when the firmware refuses the ISO (the serial log holds "Access
 # Denied") and neither the status nor apid of the node ever answers; it runs no other scenario. Only amd64 enforces
@@ -817,13 +819,20 @@ tpm_loss_test() {
 # tpm_loss_replace_test gives a voting node whose manager does not lead a new TPM; its node must not come back, and
 # Replace recovers it on a fresh disk and TPM.
 tpm_loss_replace_test() {
-  local leader target start
+  local leader target start event mark
+  find_leader
+  mark=$(date +%s)
+  sleep "$BASELINE_SECONDS"
   find_leader
   target=$((leader % 3 + 1))
+  event=$(date +%s)
   start=$SECONDS
   lose_tpm "$cluster_dir/vm$target" "${vm_modes[target]}" SEGMENT="$target"
   until_locked_out "$cluster_dir/vm$target" "http://127.0.0.1:$((18444 + PORT_OFFSET + 10 * target))/status" \
     "127.0.0.1:$((15000 + PORT_OFFSET + 10 * target))"
+  probe stop >&2 || fail "drive probe did not stop"
+  probe_pid=""
+  probe report --event "$event" --baseline-from "$mark" >&2 || probe_verdict="drive probe report: outside the bars"
   replace_test "$target"
   tpm_replaced=$((SECONDS - start))
   log "VM $target (${NODE_HOSTS[target]}) lost its TPM and was replaced in ${tpm_replaced}s"
@@ -936,8 +945,6 @@ cluster_test() {
   if [[ "$CLUSTER_KEEP" == 1 ]]; then keep_cluster; fi
   if [[ "$TPM_LOSS" == 1 ]]; then
     tpm_loss_replace_test
-    probe stop >&2 || fail "drive probe did not stop"
-    probe_pid=""
     return
   fi
   if [[ "$SYSTEM_UPDATE" == 1 ]]; then

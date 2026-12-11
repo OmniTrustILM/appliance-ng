@@ -780,15 +780,32 @@ func TestGenerateRefusesJoinConfigurationWithoutPassphraseOrNotLoading(t *testin
 	}
 }
 
-func TestJoinPatchesDoNotEncrypt(t *testing.T) {
-	patches, err := loadPatches(Input{InstallerImage: testInstaller}, func(name string) bool {
-		return !slices.Contains(newNodeTemplates, name)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(patches) != len(patchTemplates.Templates())-len(newNodeTemplates) {
-		t.Errorf("%d patches without the new-node templates", len(patches))
+// TestJoinConfigDoesNotEncryptVolumes: the cluster's encryption patch stays out of a joining node's configuration,
+// because the node adds the encryption of its own volumes.
+func TestJoinConfigDoesNotEncryptVolumes(t *testing.T) {
+	_, bundle := firstNode(t)
+	for _, role := range []v1alpha1.NodeRole{v1alpha1.NodeRoleVoting, v1alpha1.NodeRoleWorker} {
+		t.Run(string(role), func(t *testing.T) {
+			cfg := mustJoin(t, bundle, joinInput(role))
+			volumes := documents[*block.VolumeConfigV1Alpha1](cfg)
+			userVolumes := documents[*block.UserVolumeConfigV1Alpha1](cfg)
+			// Without these the loops below would pass on a configuration that lost its volumes.
+			if !slices.ContainsFunc(volumes, func(v *block.VolumeConfigV1Alpha1) bool { return v.MetaName == "EPHEMERAL" }) {
+				t.Error("the configuration has no EPHEMERAL volume to check")
+			}
+			if len(userVolumes) != 1 || userVolumes[0].MetaName != "data" {
+				t.Errorf("%d user volumes, want the one data volume", len(userVolumes))
+			}
+			for _, vol := range volumes {
+				if !vol.EncryptionSpec.IsZero() {
+					t.Errorf("volume %s of a joining %s is encrypted", vol.MetaName, role)
+				}
+			}
+			for _, vol := range userVolumes {
+				if !vol.EncryptionSpec.IsZero() {
+					t.Errorf("user volume %s of a joining %s is encrypted", vol.MetaName, role)
+				}
+			}
+		})
 	}
 }
