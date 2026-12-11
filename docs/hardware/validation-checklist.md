@@ -39,7 +39,8 @@ You need:
 
 Placeholders: `<node-ip>` is the node's address, `<version>` the appliance version in
 [release.yaml](../../release.yaml). The **Cluster access** page downloads `talosconfig.yaml` (roles **Reader** and
-**Admin**) and `kubeconfig.yaml` (roles **View** and **Cluster admin**); the commands below use these file names.
+**Admin**) and `kubeconfig-<name>.yaml` (roles **View** and **Cluster admin**). Rename the kubeconfig to
+`kubeconfig.yaml` (`mv kubeconfig-<name>.yaml kubeconfig.yaml`); the commands below use these file names.
 Never write a PIN, passphrase, password or key into the results.
 
 ### The Secure Boot ISO
@@ -228,8 +229,9 @@ To start again from scratch, power the VM off, delete `$VMDIR` and prepare a fre
 virtual media.
 
 1. Power on and open the firmware setup. Record the server vendor and model, the firmware (BIOS/UEFI) version and
-   date, and the BMC version if there is one.
-   Expected: the firmware version is shown. The CPU is amd64 (Intel or AMD 64-bit) (R1).
+   date, the BMC version if there is one, the CPU model and thread count, and the installed memory.
+   Expected: the firmware version is shown. The CPU is amd64 (Intel or AMD 64-bit) (R1). The installed memory is at
+   least 12 GiB (R4).
 2. Set the boot mode to UEFI only and turn legacy boot (CSM) off.
    Expected: the setting is saved; no legacy boot option is left (R8).
 3. Turn the TPM on, as TPM 2.0. Record whether it is a discrete TPM or a firmware TPM (Intel PTT, AMD fTPM) and its
@@ -438,7 +440,9 @@ servers.
 7. Open the **Cluster** page.
    Expected: the node's **Secure Boot** column reads **Enabled** and its **Encryption** column reads **TPM** (R9, R11).
    "Node key" means the node did not seal its volumes to the TPM (no TPM, no Secure Boot, or an unreadable security
-   state): the item fails. The node's size shows at least 4 CPUs and 12 GiB of memory (R3, R4).
+   state): the item fails. The node's size shows at least 4 CPUs (R3). The memory shown is what Kubernetes can use,
+   which is somewhat less than the installed memory: check R4 against the installed memory the firmware reported in
+   item 1 and record the Cluster page value beside it.
 8. On the **Cluster access** page, issue a talosconfig with the role **Reader**, and read the node's system UUID and
    where the data volume went:
 
@@ -687,12 +691,15 @@ the estate's port). Keep all of these out of the results.
 1. On the **Registries** page, add the registry of the sidecar image with a user that can pull it.
    Expected: the registry is listed.
 2. On the **HSM** page, add a profile: a **Name**, **Kind** "Network", the **Vendor**, the image, the settings, the
-   files and the PIN. Choose a node tag, or none.
+   files and the PIN. In a cluster, choose a node tag that only the server under test carries (set it on the
+   **Cluster** page first), so the connector cannot run on another server; on a single node, no tag.
    Expected: for an nShield the form says that the key data stays on the node and is not in backups. The pre-flight
    check passes when the profile is saved. A warning that the manager cannot reach the HSM is not a failure (the
    connector runs on its own node), but record it.
 3. Wait until the profile is **Available**.
-   Expected: the connector's pod runs on an amd64 node (R1, R23) and the token is UP.
+   Expected: the connector's pod runs on the server under test
+   (`kubectl --kubeconfig kubeconfig.yaml -n ilm-hsm get pods -o wide`), an amd64 node (R1, R23), and the token is
+   UP. If it runs elsewhere, fix the tag before going on.
 4. Choose **Test** on the profile.
    Expected: a result that starts with "The token is UP." The node reached the HSM over TCP from its own address.
 5. nShield only, in a cluster: find the node the connector runs on

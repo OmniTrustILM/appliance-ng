@@ -276,7 +276,9 @@ has not yet run with a real device (`HSM_REPLUG=1` in [test/boot/run.sh](../../t
 ### nShield
 
 The nShield key data (`kmdata`) sits on a node-local `local-path` volume. It is not in backups, and it pins the
-connector to the node it first ran on. Removing or replacing that node is refused while the key data is there.
+connector to the node it first ran on. Removing or replacing that node is refused while the nShield profile exists
+and its key data claim is bound to the node. Removing the profile keeps the claim and its key data but lifts the
+refusal: a later removal or replacement of that node loses the key data.
 Evidence: [internal/hsm/render_network.go](../../internal/hsm/render_network.go),
 [internal/cluster/actions.go](../../internal/cluster/actions.go) (`hsmKeyDataOnNode`).
 
