@@ -349,6 +349,9 @@ func (w *copiesWorld) eager() bool {
 // eager ILM operator makes the broker again first, at the Platform's size, as it reconciles the deletion.
 func (w *copiesWorld) collect(ctx context.Context) error {
 	broker := w.broker(ctx)
+	if broker == nil && !w.absent(ctx, brokerObject(0), "ilm-messaging") {
+		return nil
+	}
 	eager := w.eager()
 	if broker == nil && eager {
 		p := &otilm.Platform{}
@@ -404,7 +407,7 @@ func (w *copiesWorld) recreate(ctx context.Context) error {
 		return client.IgnoreNotFound(err)
 	}
 	broker := w.broker(ctx)
-	if w.exists(ctx, &appsv1.StatefulSet{}, "ilm-messaging-server") {
+	if !w.absent(ctx, &appsv1.StatefulSet{}, "ilm-messaging-server") {
 		return nil
 	}
 	if w.eager() {
@@ -418,7 +421,8 @@ func (w *copiesWorld) recreate(ctx context.Context) error {
 		w.create(sts)
 		return nil
 	}
-	if _, touched := p.Annotations[recreateAnnotation]; !touched || broker != nil || w.exists(ctx, &corev1.Pod{}, "ilm-messaging-server-0") {
+	if _, touched := p.Annotations[recreateAnnotation]; !touched || !w.absent(ctx, brokerObject(0), "ilm-messaging") ||
+		!w.absent(ctx, &corev1.Pod{}, "ilm-messaging-server-0") {
 		return nil
 	}
 	w.create(brokerObject(p.Spec.Messaging.Managed.Replicas))
@@ -459,6 +463,12 @@ func (w *copiesWorld) broker(ctx context.Context) *unstructured.Unstructured {
 
 func (w *copiesWorld) exists(ctx context.Context, obj client.Object, name string) bool {
 	return w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: name}, obj) == nil
+}
+
+// absent reports whether the object name of obj's kind is confirmed missing: a read cut off by the end of the test
+// says nothing, and a simulated operator that took it for missing would make the object again.
+func (w *copiesWorld) absent(ctx context.Context, obj client.Object, name string) bool {
+	return apierrors.IsNotFound(w.admin.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: name}, obj))
 }
 
 // gone reports whether the object name of obj's kind is gone or being deleted.
