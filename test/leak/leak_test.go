@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 	talosx509 "github.com/siderolabs/crypto/x509"
@@ -185,7 +186,7 @@ func (s secrets) check(t *testing.T, where string, data []byte) {
 }
 
 // checkKitContent opens the kit with its passphrase: the recovery passphrase of the node is in it, and nothing else
-// that is secret is.
+// that is secret is, in any of its files.
 func (s secrets) checkKitContent(t *testing.T, body []byte) {
 	t.Helper()
 	opened, err := recovery.Open(body, s.kit)
@@ -195,19 +196,31 @@ func (s secrets) checkKitContent(t *testing.T, body []byte) {
 	if len(opened.Entries) != 1 || opened.Entries[0].Passphrase.Reveal() != s.recovery.Reveal() {
 		t.Fatalf("the kit holds %d recovery passphrases; want the node's one", len(opened.Entries))
 	}
-	identity, err := json.Marshal(opened.Identity)
+	id, err := age.NewScryptIdentity(s.kit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var content bytes.Buffer
-	content.Write(opened.Kubeconfig)
-	content.Write(opened.Talosconfig)
-	content.Write(identity)
-	content.WriteString(opened.BackupKey.String())
-	for _, e := range opened.Entries {
-		content.WriteString(e.Node + e.Check)
+	plain, err := age.Decrypt(bytes.NewReader(body), id)
+	if err != nil {
+		t.Fatalf("decrypting the recovery kit: %v", err)
 	}
-	s.check(t, "the opened recovery kit", content.Bytes())
+	archive, err := io.ReadAll(plain)
+	if err != nil {
+		t.Fatalf("decrypting the recovery kit: %v", err)
+	}
+	for _, found := range s.kitLeaks(archive) {
+		t.Errorf("the opened recovery kit holds the %s", found)
+	}
+}
+
+// kitLeaks returns the descriptions of the secrets that archive, a decrypted kit, holds anywhere but in the one entry
+// of the recovery passphrase that the kit is for.
+func (s secrets) kitLeaks(archive []byte) []string {
+	entry := []byte(`"passphrase": "` + s.recovery.Reveal() + `"`)
+	if bytes.Count(archive, entry) != 1 {
+		return []string{"recovery passphrase not exactly once as its entry"}
+	}
+	return s.leaks(bytes.Replace(archive, entry, nil, 1))
 }
 
 func TestLeakScannerFindsEveryEncoding(t *testing.T) {
@@ -221,6 +234,24 @@ func TestLeakScannerFindsEveryEncoding(t *testing.T) {
 	}
 	if got := s.leaks([]byte(`{"encryption":"node-key"}`)); len(got) != 0 {
 		t.Errorf("the scan found %v in an answer without secrets", got)
+	}
+}
+
+func TestKitScanExemptsOnlyThePassphraseEntry(t *testing.T) {
+	s := newSecrets(t)
+	entry := `[{"node": "n1", "passphrase": "` + s.recovery.Reveal() + `", "check": "c"}]`
+	if got := s.kitLeaks([]byte("README\x00" + entry)); len(got) != 0 {
+		t.Errorf("the scan found %v in a kit that holds only its entry", got)
+	}
+	for i, archive := range []string{
+		"README " + s.pin + "\x00" + entry,
+		entry + `{"extra": "` + s.vendorFile + `"}`,
+		entry + "\x00notes " + s.recovery.Reveal(),
+		"README\x00" + strings.Replace(entry, "passphrase", "secret", 1),
+	} {
+		if got := s.kitLeaks([]byte(archive)); len(got) == 0 {
+			t.Errorf("the scan missed the secret outside the passphrase entry in case %d", i)
+		}
 	}
 }
 

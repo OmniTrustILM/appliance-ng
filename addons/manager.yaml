@@ -2264,6 +2264,19 @@ rules:
     resources: [nodes]
     verbs: [get, list, watch]
 ---
+# The TLS options of the edge, which name the CAs it accepts client certificates from; they hold no secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: appliance-access-view-tlsoption
+  labels:
+    appliance.otilm.com/aggregate-to-access-view: "true"
+rules:
+  - apiGroups: [traefik.io]
+    resources: [tlsoptions]
+    resourceNames: [ilm-mtls]
+    verbs: [get]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
