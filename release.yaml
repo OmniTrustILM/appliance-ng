@@ -1,9 +1,9 @@
 version: 0.1.0
 compatibility: { operator: ">=1.1.0-0 <2.0.0", minAppliance: "0.1.0" }
 talos:
-  version: v1.14.5
+  version: v1.14.8
   kubernetes: v1.37.1
-  imager: ghcr.io/siderolabs/imager:v1.14.5@sha256:ef33373986bb0765132f0558ea43c9f8fee2c3839f1d1a4232693b77092d7350
+  imager: ghcr.io/siderolabs/imager:v1.14.8@sha256:133b4ca9a95cbd28f0996063f6ef35ad10c31778c83a3187cdc58ddd9e2cd15d
 platform:
   ilmVersion: 2.21.0
   hostName: ilm.appliance.internal
