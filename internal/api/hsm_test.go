@@ -824,6 +824,35 @@ func TestHsmVersionCoversThePINSecret(t *testing.T) {
 	}
 }
 
+// TestHsmListReadsEachSecretOnce answers the profiles and the version from one read of each Secret: a PIN written
+// while the list is read gives a version that the next save, made from that list, no longer matches.
+func TestHsmListReadsEachSecretOnce(t *testing.T) {
+	race := false
+	c := interceptor.NewClient(watchingClient(t), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil || !race || key.Name != "hsm-yubi-1-pin" {
+				return err
+			}
+			race = false
+			written := obj.DeepCopyObject().(*corev1.Secret)
+			written.Data = map[string][]byte{hsm.PINKey: []byte(hsmPINNext)}
+			return c.Update(ctx, written)
+		},
+	})
+	h := newHarnessAs(t, c)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN))}), http.StatusAccepted)
+
+	race = true
+	list, _ := hsmList(t, h, s)
+	save := HsmUpdate{Items: []HsmProfileUpdate{usbProfile("yubi-1", ptr("0001hsm-PIN-the-third"))}, Version: list.Version}
+	wantCode(t, h.request(http.MethodPut, pathHsm, save, s), http.StatusConflict, "hsm_changed")
+	if secret := hsmSecret(t, "hsm-yubi-1-pin"); secret == nil || string(secret.Data[hsm.PINKey]) != hsmPINNext {
+		t.Error("the save made from the list overwrote the PIN written meanwhile")
+	}
+}
+
 // TestHsmSerialRoundTrip stores the serial of a usb profile, returns it, and a new serial alone is a change.
 func TestHsmSerialRoundTrip(t *testing.T) {
 	h := newHarness(t)

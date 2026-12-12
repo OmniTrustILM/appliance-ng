@@ -127,18 +127,20 @@ func (s *Server) GetHsm(ctx context.Context, _ GetHsmRequestObject) (GetHsmRespo
 	if err != nil {
 		return nil, err
 	}
+	// The items and the version come from one read of each Secret, so that a save in between cannot pair them.
+	read := s.hsmSecretsOnce()
 	items := make([]HsmProfile, 0, len(a.Spec.Hsm))
 	for _, p := range a.Spec.Hsm {
-		pin, err := s.hsmPIN(ctx, p.SecretRef)
+		pin, err := read(ctx, p.SecretRef)
 		if err != nil {
 			return nil, err
 		}
-		files, err := s.hsmVendorFiles(ctx, p.FilesRef)
+		files, err := read(ctx, p.FilesRef)
 		if err != nil {
 			return nil, err
 		}
 		item := HsmProfile{Name: p.Name, Kind: HsmKind(p.Kind), Vendor: HsmVendor(p.Vendor), Node: optional(p.Node), Serial: optional(p.Serial),
-			NodeTag: optional(p.NodeTag), Image: optional(p.Image), Files: files, PinSet: pin != ""}
+			NodeTag: optional(p.NodeTag), Image: optional(p.Image), Files: hsmVendorFiles(files), PinSet: pin != nil && len(pin.Data[hsm.PINKey]) > 0}
 		if len(p.Settings) > 0 {
 			item.Settings = new(maps.Clone(p.Settings))
 		}
@@ -147,7 +149,7 @@ func (s *Server) GetHsm(ctx context.Context, _ GetHsmRequestObject) (GetHsmRespo
 		}
 		items = append(items, item)
 	}
-	version, err := s.hsmVersion(ctx, a.Spec.Hsm)
+	version, err := hsmVersion(ctx, a.Spec.Hsm, read)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +168,7 @@ func hsmSpecVersion(profiles []v1alpha1.HsmProfile) string {
 
 // hsmVersion identifies the stored profiles together with the PIN and vendor file Secrets they reference: it changes
 // whenever a profile or one of those Secrets does. A missing Secret counts as an empty resource version.
-func (s *Server) hsmVersion(ctx context.Context, profiles []v1alpha1.HsmProfile) (string, error) {
+func hsmVersion(ctx context.Context, profiles []v1alpha1.HsmProfile, read secretReader) (string, error) {
 	h := sha256.New()
 	h.Write([]byte(hsmSpecVersion(profiles)))
 	for _, p := range profiles {
@@ -174,7 +176,7 @@ func (s *Server) hsmVersion(ctx context.Context, profiles []v1alpha1.HsmProfile)
 			if ref == "" {
 				continue
 			}
-			secret, err := s.hsmSecret(ctx, ref)
+			secret, err := read(ctx, ref)
 			if err != nil {
 				return "", err
 			}
@@ -211,21 +213,16 @@ func newUSBPlacement(previous []v1alpha1.HsmProfile, items []HsmProfileUpdate) b
 	return false
 }
 
-// hsmVendorFiles lists the names and sizes of the files the Secret ref holds, sorted by name; nil without ref or the
-// Secret.
-func (s *Server) hsmVendorFiles(ctx context.Context, ref string) (*[]HsmVendorFile, error) {
-	if ref == "" {
-		return nil, nil
-	}
-	secret, err := s.hsmSecret(ctx, ref)
-	if err != nil || secret == nil {
-		return nil, err
+// hsmVendorFiles lists the names and sizes of the files secret holds, sorted by name; nil without the Secret.
+func hsmVendorFiles(secret *corev1.Secret) *[]HsmVendorFile {
+	if secret == nil {
+		return nil
 	}
 	files := []HsmVendorFile{}
 	for _, name := range slices.Sorted(maps.Keys(secret.Data)) {
 		files = append(files, HsmVendorFile{Name: name, Size: len(secret.Data[name])})
 	}
-	return &files, nil
+	return &files
 }
 
 // refuseHsmSave answers a save of body that may not be made, checked before any Secret is written; nil when it may.
@@ -242,7 +239,7 @@ func (s *Server) refuseHsmSave(ctx context.Context, body *HsmUpdate) (PutHsmResp
 	if a.Status.Restore.Active() {
 		return PutHsm409JSONResponse{ConflictJSONResponse: hsmRestoring}, "", nil
 	}
-	version, err := s.hsmVersion(ctx, a.Spec.Hsm)
+	version, err := hsmVersion(ctx, a.Spec.Hsm, s.hsmSecret)
 	if err != nil {
 		return nil, "", err
 	}
@@ -882,6 +879,28 @@ func (s *Server) restoreHsmSecrets(ctx context.Context, written []writtenSecret)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// secretReader reads a Secret in the HSM namespace; nil when it does not exist.
+type secretReader func(ctx context.Context, name string) (*corev1.Secret, error)
+
+// hsmSecretsOnce returns a reader that reads each Secret once and answers again from that read; nil without a name.
+func (s *Server) hsmSecretsOnce() secretReader {
+	read := map[string]*corev1.Secret{}
+	return func(ctx context.Context, name string) (*corev1.Secret, error) {
+		if name == "" {
+			return nil, nil
+		}
+		if secret, ok := read[name]; ok {
+			return secret, nil
+		}
+		secret, err := s.hsmSecret(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		read[name] = secret
+		return secret, nil
+	}
 }
 
 // hsmSecret reads a Secret in the HSM namespace past the cache; nil when it does not exist.
