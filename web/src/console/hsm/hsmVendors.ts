@@ -45,6 +45,11 @@ export function isVendorProfile(vendor: HsmProfile['vendor']): vendor is 'utimac
   return vendor === 'utimaco' || vendor === 'nshield';
 }
 
+/** Whether a file of that name is the file spec describes. */
+export function fileMatches(spec: VendorFile, name: string): boolean {
+  return spec.prefix ? name.startsWith(spec.prefix) && name.length > spec.prefix.length : name === spec.name;
+}
+
 /** The file inputs a vendor offers and the key each takes: a prefixed file keeps its own name. */
 export function fileKeys(spec: VendorFile, chosen: readonly File[]): string[] {
   return spec.prefix ? chosen.map((file) => file.name) : [spec.name];

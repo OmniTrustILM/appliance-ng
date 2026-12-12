@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,16 +116,18 @@ func filesSecret(t *testing.T, name string) *corev1.Secret {
 	return hsmSecret(t, spec[i].FilesRef)
 }
 
-// filesSecrets are the names of the labelled vendor files Secrets.
+// filesSecrets are the names of the labelled vendor files Secrets that are not marked unreferenced.
 func filesSecrets(t *testing.T) []string {
 	t.Helper()
 	list := &corev1.SecretList{}
-	if err := testClient.List(context.Background(), list, client.InNamespace("ilm-hsm"), client.MatchingLabels{hsmFilesLabel: "true"}); err != nil {
+	if err := testClient.List(context.Background(), list, client.InNamespace("ilm-hsm"), client.MatchingLabels{hsm.FilesLabel: "true"}); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
 	for _, secret := range list.Items {
-		names = append(names, secret.Name)
+		if secret.Annotations[hsm.UnreferencedAnnotation] == "" {
+			names = append(names, secret.Name)
+		}
 	}
 	return names
 }
@@ -146,7 +150,7 @@ func TestUploadNeverEchoesFileContent(t *testing.T) {
 	answers.Write(rec.Body.Bytes())
 
 	secret := filesSecret(t, "cs")
-	if secret == nil || string(secret.Data["cs_pkcs11_R3.cfg"]) != string((*cs.Files)["cs_pkcs11_R3.cfg"]) || secret.Labels[hsmFilesLabel] != "true" {
+	if secret == nil || string(secret.Data["cs_pkcs11_R3.cfg"]) != string((*cs.Files)["cs_pkcs11_R3.cfg"]) || secret.Labels[hsm.FilesLabel] != "true" {
 		t.Fatalf("files Secret %+v, want the uploaded configuration, labelled", secret)
 	}
 	spec := getAppliance(t).Spec.Hsm
@@ -426,6 +430,9 @@ func TestNewFilesGoToANewSecret(t *testing.T) {
 	if got := filesSecrets(t); !reflect.DeepEqual(got, []string{second.Name}) {
 		t.Errorf("files Secrets %v, want the one referenced only", got)
 	}
+	if old := hsmSecret(t, first.Name); old == nil || old.Annotations[hsm.UnreferencedAnnotation] == "" {
+		t.Error("the replaced files Secret is not kept marked unreferenced")
+	}
 	if after, _ := hsmList(t, h, s); after.Version == form.Version {
 		t.Error("a files-only save kept the version")
 	}
@@ -436,6 +443,90 @@ func TestNewFilesGoToANewSecret(t *testing.T) {
 	if got := filesSecrets(t); !reflect.DeepEqual(got, []string{second.Name}) {
 		t.Errorf("files Secrets %v after a stale save, want the referenced one only", got)
 	}
+}
+
+// TestFilesMergeOntoTheStoredOnes: an edit's files are added to the stored files, replacing one of the same name,
+// and removeFiles drops stored files, ignoring a name not stored; a required file is removed only when the edit
+// supplies one again. The pre-flight checks the merged files.
+func TestFilesMergeOntoTheStoredOnes(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	shield := nshieldProfile("shield", hsmEndpoint(t))
+	(*shield.Files)["cardlist"] = []byte("cards")
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{shield}), http.StatusAccepted)
+	module := "module_" + nshieldESN
+	wantFiles := func(want ...string) {
+		t.Helper()
+		if got := slices.Sorted(maps.Keys(filesSecret(t, "shield").Data)); !reflect.DeepEqual(got, want) {
+			t.Errorf("stored files %v, want %v", got, want)
+		}
+	}
+
+	upload := withoutFiles(shield)
+	upload.Files = &map[string][]byte{"softcard_abc": []byte("softcard")}
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{upload}), http.StatusAccepted)
+	wantFiles("cardlist", module, "softcard_abc", "world")
+
+	remove := withoutFiles(shield)
+	remove.RemoveFiles = &[]string{"cardlist", "absent"}
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{remove}), http.StatusAccepted)
+	wantFiles(module, "softcard_abc", "world")
+
+	running := filesSecret(t, "shield").Name
+	for _, required := range []string{"world", module} {
+		refused := withoutFiles(shield)
+		refused.RemoveFiles = &[]string{required}
+		rec := putHsm(t, h, s, []HsmProfileUpdate{refused})
+		wantStatus(t, rec, http.StatusBadRequest)
+		wantField(t, rec.Body.Bytes(), "items[0].removeFiles", "is required")
+		rec = h.request(http.MethodPost, pathHsmPreflight, refused, s)
+		wantStatus(t, rec, http.StatusBadRequest)
+		wantField(t, rec.Body.Bytes(), "removeFiles", "is required")
+	}
+	if got := filesSecret(t, "shield").Name; got != running {
+		t.Errorf("files Secret %s after refused removals, want %s", got, running)
+	}
+
+	replaced := withoutFiles(shield)
+	replaced.RemoveFiles = &[]string{"world"}
+	replaced.Files = &map[string][]byte{"world": []byte("new world")}
+	if out, _ := preflight(t, h, s, replaced); !out.Ok {
+		t.Errorf("pre-flight %+v of a replaced required file, want it passed", out)
+	}
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{replaced}), http.StatusAccepted)
+	wantFiles(module, "softcard_abc", "world")
+	if got := string(filesSecret(t, "shield").Data["world"]); got != "new world" {
+		t.Error("the uploaded world file did not replace the stored one")
+	}
+
+	// The stored files of another vendor are not merged onto those of the new vendor.
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{utimacoProfile("cs", hsmEndpoint(t))}), http.StatusAccepted)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{nshieldProfile("cs", hsmEndpoint(t))}), http.StatusAccepted)
+	if got := slices.Sorted(maps.Keys(filesSecret(t, "cs").Data)); !reflect.DeepEqual(got, []string{module, "world"}) {
+		t.Errorf("files %v after a vendor change, want those of the new vendor only", got)
+	}
+	// An incomplete upload for a new vendor is refused on its files, not on removeFiles.
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{utimacoProfile("cs", hsmEndpoint(t))}), http.StatusAccepted)
+	incomplete := nshieldProfile("cs", hsmEndpoint(t))
+	delete(*incomplete.Files, module)
+	incomplete.RemoveFiles = &[]string{"cs_pkcs11_R3.cfg"}
+	rec := putHsm(t, h, s, []HsmProfileUpdate{incomplete})
+	wantStatus(t, rec, http.StatusBadRequest)
+	wantField(t, rec.Body.Bytes(), "items[0].files", "")
+}
+
+// TestHsmPreflightReportsAFailedFilesRead answers an error when the stored files cannot be read.
+func TestHsmPreflightReportsAFailedFilesRead(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	cs := utimacoProfile("cs", hsmEndpoint(t))
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{cs}), http.StatusAccepted)
+	working := h.srv.deps.Reader
+	t.Cleanup(func() { h.srv.deps.Reader = working })
+	h.srv.deps.Reader = failingGet{Client: testClient, name: getAppliance(t).Spec.Hsm[0].FilesRef}
+	wantStatus(t, h.request(http.MethodPost, pathHsmPreflight, cs, s), http.StatusInternalServerError)
 }
 
 // TestRefusedFilesLeaveTheRunningOnes: a save refused after it staged new files deletes them and leaves the files

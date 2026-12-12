@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,6 +44,12 @@ func hsmSecret(t *testing.T, name string) *corev1.Secret {
 
 func usbProfile(name string, pin *string) HsmProfileUpdate {
 	return HsmProfileUpdate{Name: name, Kind: Usb, Vendor: Yubihsm, Node: ptr(testHsmNode), Pin: pin}
+}
+
+func serialProfile(name, serial string, pin *string) HsmProfileUpdate {
+	p := usbProfile(name, pin)
+	p.Serial = ptr(serial)
+	return p
 }
 
 func softProfile(name string, pin *string) HsmProfileUpdate {
@@ -121,10 +128,10 @@ func TestHsmAPINeverReturnsPIN(t *testing.T) {
 		t.Errorf("audit entry %+v, want only the profile whose PIN changed", e)
 	}
 
-	// A removed profile's PIN Secret goes.
+	// A removed profile's PIN Secret is marked for the HSM controller to delete.
 	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", nil)}), http.StatusAccepted)
-	if hsmSecret(t, "hsm-yubi-1-pin") != nil {
-		t.Error("the PIN Secret of a removed profile is kept")
+	if secret := hsmSecret(t, "hsm-yubi-1-pin"); secret == nil || secret.Annotations[hsm.UnreferencedAnnotation] == "" {
+		t.Error("the PIN Secret of a removed profile is not marked unreferenced")
 	}
 	if got := getAppliance(t).Spec.Hsm; len(got) != 1 || got[0].Name != "soft" {
 		t.Errorf("spec.hsm %+v, want soft alone", got)
@@ -180,6 +187,8 @@ func TestHsmPutRefusals(t *testing.T) {
 		{"duplicate", []HsmProfileUpdate{softProfile("soft", nil), softProfile("soft", nil)}, "items[1].name"},
 		{"name the provider reserves", []HsmProfileUpdate{softProfile("soft", nil), softProfile("liveness", ptr(hsmSoftPIN))}, "items[1].name"},
 		{"softhsm PIN changed", []HsmProfileUpdate{softProfile("soft", ptr(hsmPINNext))}, "items[0].pin"},
+		{"two usb profiles on a node without serials", []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN)), usbProfile("yubi-2", ptr(hsmPIN))}, "items[0].serial"},
+		{"serial", []HsmProfileUpdate{serialProfile("yubi-1", "0012-345678", ptr(hsmPIN))}, "items[0].serial"},
 	} {
 		rec := putHsm(t, h, s, tc.items)
 		wantStatus(t, rec, http.StatusBadRequest)
@@ -217,10 +226,26 @@ func TestHsmPutRefusesANewUSBPlacementDuringASystemUpdate(t *testing.T) {
 	setStatus(t, func(st *v1alpha1.ApplianceStatus) {
 		st.Update = &v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindSystem, From: "1.0.0", To: "1.1.0", Step: "backup", StartedAt: metav1.Now()}
 	})
-	wantCode(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", nil), usbProfile("yubi-2", ptr(hsmPINNext))}), http.StatusConflict, "update_running")
+	twoOnANode := []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", nil), serialProfile("yubi-2", "0012345679", ptr(hsmPINNext))}
+	wantCode(t, putHsm(t, h, s, twoOnANode), http.StatusConflict, "update_running")
 	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", nil), softProfile("soft", ptr(hsmSoftPIN))}), http.StatusAccepted)
 	setStatus(t, func(st *v1alpha1.ApplianceStatus) { st.Update.Kind = "platform" })
-	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", nil), usbProfile("yubi-2", ptr(hsmPINNext))}), http.StatusAccepted)
+	wantStatus(t, putHsm(t, h, s, twoOnANode), http.StatusAccepted)
+}
+
+// TestHsmPutRefusesANewSerialDuringASystemUpdate refuses a new serial of a usb profile on its node while a system
+// update reboots the nodes: the profile asks for the resource of another device.
+func TestHsmPutRefusesANewSerialDuringASystemUpdate(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", ptr(hsmPIN))}), http.StatusAccepted)
+	setStatus(t, func(st *v1alpha1.ApplianceStatus) {
+		st.Update = &v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindSystem, From: "1.0.0", To: "1.1.0", Step: "backup", StartedAt: metav1.Now()}
+	})
+	wantCode(t, putHsm(t, h, s, []HsmProfileUpdate{serialProfile("yubi-1", "0012345679", nil)}), http.StatusConflict, "update_running")
+	wantCode(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", nil)}), http.StatusConflict, "update_running")
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", nil)}), http.StatusAccepted)
 }
 
 // staleUpdate is a cache that has not seen the update an API call just started.
@@ -407,7 +432,7 @@ func TestHsmPutRefusedAfterWritingUndoesThePINs(t *testing.T) {
 	if e.Field == nil || *e.Field != "items[1].node" {
 		t.Errorf("answer %+v, want field items[1].node", e)
 	}
-	if secret := hsmSecret(t, "hsm-yubi-0-pin"); secret == nil || string(secret.Data[hsm.PINKey]) != hsmPIN || secret.Labels[hsmPINLabel] != "true" {
+	if secret := hsmSecret(t, "hsm-yubi-0-pin"); secret == nil || string(secret.Data[hsm.PINKey]) != hsmPIN || secret.Labels[hsm.PINLabel] != "true" {
 		t.Error("the replaced PIN Secret, deleted meanwhile, was not recreated with its previous data")
 	}
 	if hsmSecret(t, "hsm-yubi-1-pin") != nil {
@@ -418,24 +443,25 @@ func TestHsmPutRefusedAfterWritingUndoesThePINs(t *testing.T) {
 	}
 }
 
-// TestHsmPutSweepsUnreferencedPINs deletes, on each save, the PIN Secrets the API wrote that no profile references,
-// also those a failed deletion left behind; a failed deletion does not fail the save. A Secret the API did not write,
-// or that a kept profile references, stays.
-func TestHsmPutSweepsUnreferencedPINs(t *testing.T) {
-	failDelete := false
+// TestHsmPutMarksUnreferencedPINs marks, on each save, the PIN Secrets the API wrote that no profile references,
+// also those a failed marking left behind, and deletes none: the HSM controller does once the connector pods that
+// mount them have stopped. A failed marking does not fail the save. A Secret the API did not write, or that a kept
+// profile references, stays unmarked, and a mark keeps the time it was first set.
+func TestHsmPutMarksUnreferencedPINs(t *testing.T) {
+	failMark := false
 	c := interceptor.NewClient(watchingClient(t), interceptor.Funcs{
-		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			if _, ok := obj.(*corev1.Secret); ok && failDelete {
-				return errors.New("deletion refused")
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if _, ok := obj.(*corev1.Secret); ok && failMark && obj.GetAnnotations()[hsm.UnreferencedAnnotation] != "" {
+				return errors.New("update refused")
 			}
-			return c.Delete(ctx, obj, opts...)
+			return c.Update(ctx, obj, opts...)
 		},
 	})
 	h := newHarnessAs(t, c)
 	s := h.signIn()
 	createAppliance(t, v1alpha1.SetupComplete)
-	marked := map[string]string{hsmPINLabel: "true"}
-	for name, labels := range map[string]map[string]string{"hsm-ghost-pin": marked, "hsm-x-pin": nil, "hsm-shared-pin": marked} {
+	labelled := map[string]string{hsm.PINLabel: "true"}
+	for name, labels := range map[string]map[string]string{"hsm-ghost-pin": labelled, "hsm-x-pin": nil, "hsm-shared-pin": labelled} {
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: name, Labels: labels}, Data: map[string][]byte{hsm.PINKey: []byte(hsmPIN)}}
 		if err := testClient.Create(context.Background(), secret); err != nil {
 			t.Fatal(err)
@@ -446,40 +472,194 @@ func TestHsmPutSweepsUnreferencedPINs(t *testing.T) {
 	if err := testClient.Update(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
+	mark := func(name string) string {
+		t.Helper()
+		secret := hsmSecret(t, name)
+		if secret == nil {
+			t.Fatalf("Secret %s was deleted", name)
+		}
+		return secret.Annotations[hsm.UnreferencedAnnotation]
+	}
 
 	both := HsmUpdate{Items: []HsmProfileUpdate{softProfile("custom", nil), softProfile("soft", ptr(hsmSoftPIN)), usbProfile("yubi-1", ptr(hsmPINNext))}}
 	wantStatus(t, putHsm(t, h, s, both.Items), http.StatusAccepted)
-	if hsmSecret(t, "hsm-ghost-pin") != nil {
-		t.Error("the unreferenced PIN Secret the API wrote was not swept")
+	ghost := mark("hsm-ghost-pin")
+	if _, err := time.Parse(time.RFC3339, ghost); err != nil {
+		t.Errorf("the unreferenced PIN Secret the API wrote is marked %q, want a time: %v", ghost, err)
 	}
-	if hsmSecret(t, "hsm-x-pin") == nil {
-		t.Error("an unmarked Secret was deleted")
+	if string(hsmSecret(t, "hsm-ghost-pin").Data[hsm.PINKey]) != hsmPIN {
+		t.Error("the mark changed the Secret's data")
 	}
-	if hsmSecret(t, "hsm-shared-pin") == nil {
-		t.Error("the Secret a kept profile references was deleted")
-	}
-	if secret := hsmSecret(t, "hsm-yubi-1-pin"); secret == nil || secret.Labels[hsmPINLabel] != "true" {
-		t.Error("the PIN Secret the API wrote is not marked")
+	for _, name := range []string{"hsm-x-pin", "hsm-shared-pin", "hsm-yubi-1-pin", "hsm-soft-pin"} {
+		if got := mark(name); got != "" {
+			t.Errorf("Secret %s marked %q, want it unmarked", name, got)
+		}
 	}
 
-	failDelete = true
+	failMark = true
 	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("custom", nil), softProfile("soft", nil)}), http.StatusAccepted)
 	if got := getAppliance(t).Spec.Hsm; len(got) != 2 || got[1].Name != "soft" {
 		t.Errorf("spec.hsm %+v, want custom and soft", got)
 	}
-	if hsmSecret(t, "hsm-yubi-1-pin") == nil || !strings.Contains(h.logs.String(), "unreferenced hsm PIN Secrets not deleted") {
-		t.Error("want the failed deletion logged and the Secret left")
+	if mark("hsm-yubi-1-pin") != "" || !strings.Contains(h.logs.String(), "unreferenced hsm Secrets not marked") {
+		t.Error("want the failed marking logged and the Secret left unmarked")
 	}
 	if strings.Contains(h.logs.String(), hsmPINNext) {
 		t.Error("the log holds a PIN")
 	}
-	failDelete = false
+	failMark = false
 	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("custom", nil), softProfile("soft", nil)}), http.StatusAccepted)
-	if hsmSecret(t, "hsm-yubi-1-pin") != nil {
-		t.Error("the left-over PIN Secret was not swept by the next save")
+	if mark("hsm-yubi-1-pin") == "" {
+		t.Error("the Secret left unmarked was not marked by the next save")
 	}
-	if hsmSecret(t, "hsm-shared-pin") == nil || hsmSecret(t, "hsm-x-pin") == nil {
-		t.Error("a referenced or unmarked Secret was deleted")
+	if got := mark("hsm-ghost-pin"); got != ghost {
+		t.Errorf("the mark %q was moved to %q", ghost, got)
+	}
+	if mark("hsm-shared-pin") != "" || mark("hsm-x-pin") != "" {
+		t.Error("a referenced or unlabelled Secret was marked")
+	}
+}
+
+// TestHsmPutUnmarksAReusedSecret clears the mark of a PIN Secret a save references again with the same PIN, before it
+// saves the profiles, so that the HSM controller does not delete it.
+func TestHsmPutUnmarksAReusedSecret(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", ptr(hsmSoftPIN))}), http.StatusAccepted)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{}), http.StatusAccepted)
+	if secret := hsmSecret(t, "hsm-soft-pin"); secret == nil || secret.Annotations[hsm.UnreferencedAnnotation] == "" {
+		t.Fatal("the PIN Secret of the removed profile is not marked")
+	}
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", ptr(hsmSoftPIN))}), http.StatusAccepted)
+	if secret := hsmSecret(t, "hsm-soft-pin"); secret == nil || secret.Annotations[hsm.UnreferencedAnnotation] != "" {
+		t.Error("the PIN Secret the profile references again keeps its mark")
+	}
+}
+
+// TestHsmPutRecreatesASweptSecret creates a marked PIN Secret the save reuses when the HSM controller deletes it
+// between the read and the write, and the undo of a refused save deletes the Secret it created so.
+func TestHsmPutRecreatesASweptSecret(t *testing.T) {
+	sweep, removeNode := false, false
+	c := interceptor.NewClient(watchingClient(t), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if sweep && obj.GetName() == "hsm-soft-pin" {
+				sweep = false
+				if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: "hsm-soft-pin"}}); err != nil {
+					return err
+				}
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := c.Create(ctx, obj, opts...); err != nil || !removeNode || obj.GetName() != "hsm-yubi-1-pin" {
+				return err
+			}
+			a := getAppliance(t)
+			a.Spec.Cluster.Nodes = a.Spec.Cluster.Nodes[:1]
+			return c.Update(ctx, a)
+		},
+	})
+	h := newHarnessAs(t, c)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	a := getAppliance(t)
+	a.Spec.Cluster.Nodes = append(a.Spec.Cluster.Nodes, v1alpha1.ClusterNode{HostName: "node2.example.com"})
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", ptr(hsmSoftPIN))}), http.StatusAccepted)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{}), http.StatusAccepted)
+
+	sweep = true
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", ptr(hsmSoftPIN))}), http.StatusAccepted)
+	secret := hsmSecret(t, "hsm-soft-pin")
+	if secret == nil || string(secret.Data[hsm.PINKey]) != hsmSoftPIN || secret.Labels[hsm.PINLabel] != "true" || secret.Annotations[hsm.UnreferencedAnnotation] != "" {
+		t.Fatal("the swept PIN Secret was not created with the PIN and without the mark")
+	}
+
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{}), http.StatusAccepted)
+	sweep, removeNode = true, true
+	usb := usbProfile("yubi-1", ptr(hsmPIN))
+	usb.Node = ptr("node2.example.com")
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", ptr(hsmSoftPIN)), usb}), http.StatusBadRequest)
+	if hsmSecret(t, "hsm-soft-pin") != nil || hsmSecret(t, "hsm-yubi-1-pin") != nil {
+		t.Error("a PIN Secret the refused save created is kept")
+	}
+}
+
+// TestHsmPutRefusedWhileARestoreRuns refuses a save while a restore runs, which writes the profiles and their Secrets
+// itself: before any Secret is written, and when the restore starts after the Secrets were written, undoing them.
+func TestHsmPutRefusedWhileARestoreRuns(t *testing.T) {
+	startRestore := false
+	c := interceptor.NewClient(watchingClient(t), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := c.Create(ctx, obj, opts...); err != nil || !startRestore || obj.GetName() != "hsm-yubi-1-pin" {
+				return err
+			}
+			setStatus(t, func(st *v1alpha1.ApplianceStatus) {
+				st.Restore = &v1alpha1.RestoreStatus{Backup: restoreName, Step: v1alpha1.RestoreStepSecrets}
+			})
+			return nil
+		},
+	})
+	h := newHarnessAs(t, c)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+
+	startRestore = true
+	wantCode(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN))}), http.StatusConflict, "restore_running")
+	if hsmSecret(t, "hsm-yubi-1-pin") != nil {
+		t.Error("the PIN Secret of the refused save is kept")
+	}
+	startRestore = false
+	wantCode(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", ptr(hsmSoftPIN))}), http.StatusConflict, "restore_running")
+	if hsmSecret(t, "hsm-soft-pin") != nil {
+		t.Error("a save refused before its writes wrote a PIN Secret")
+	}
+	if got := getAppliance(t).Spec.Hsm; len(got) != 0 {
+		t.Errorf("spec.hsm %+v, want it unchanged", got)
+	}
+	setStatus(t, func(st *v1alpha1.ApplianceStatus) { st.Restore.Step = v1alpha1.RestoreStepDone })
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{softProfile("soft", ptr(hsmSoftPIN))}), http.StatusAccepted)
+}
+
+// TestHsmPutRefusedWhenASystemUpdateStartsMeanwhile refuses a new USB placement when a system update starts after
+// the Secrets were written, undoing them.
+func TestHsmPutRefusedWhenASystemUpdateStartsMeanwhile(t *testing.T) {
+	c := interceptor.NewClient(watchingClient(t), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := c.Create(ctx, obj, opts...); err != nil || obj.GetName() != "hsm-yubi-1-pin" {
+				return err
+			}
+			setStatus(t, func(st *v1alpha1.ApplianceStatus) {
+				st.Update = &v1alpha1.UpdateStatus{Kind: v1alpha1.UpdateKindSystem, From: "1.0.0", To: "1.1.0", Step: "backup", StartedAt: metav1.Now()}
+			})
+			return nil
+		},
+	})
+	h := newHarnessAs(t, c)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	wantCode(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN))}), http.StatusConflict, "update_running")
+	if hsmSecret(t, "hsm-yubi-1-pin") != nil {
+		t.Error("the PIN Secret of the refused save is kept")
+	}
+}
+
+// TestHsmReportsAFailedRead answers an error when the Appliance or a Secret of the profiles cannot be read.
+func TestHsmReportsAFailedRead(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN))}), http.StatusAccepted)
+	list, _ := hsmList(t, h, s)
+	working := h.srv.deps.Reader
+	t.Cleanup(func() { h.srv.deps.Reader = working })
+	for _, name := range []string{v1alpha1.ApplianceName, "hsm-yubi-1-pin"} {
+		h.srv.deps.Reader = failingGet{Client: testClient, name: name}
+		rec := h.request(http.MethodPut, pathHsm, HsmUpdate{Items: []HsmProfileUpdate{usbProfile("yubi-1", nil)}, Version: list.Version}, s)
+		wantStatus(t, rec, http.StatusInternalServerError)
 	}
 }
 
@@ -536,8 +716,8 @@ func TestHsmPutNeedsTheItemsAndTheVersion(t *testing.T) {
 		t.Errorf("version %s after a save without change, want %s", after.Version, before.Version)
 	}
 	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{}), http.StatusAccepted)
-	if got := getAppliance(t).Spec.Hsm; len(got) != 0 || hsmSecret(t, "hsm-soft-pin") != nil {
-		t.Errorf("spec.hsm %+v, want no profiles and no PIN Secret", got)
+	if got := getAppliance(t).Spec.Hsm; len(got) != 0 || hsmSecret(t, "hsm-soft-pin").Annotations[hsm.UnreferencedAnnotation] == "" {
+		t.Errorf("spec.hsm %+v, want no profiles and the PIN Secret marked unreferenced", got)
 	}
 }
 
@@ -619,5 +799,119 @@ func TestHsmPutUndoKeepsANewerWrite(t *testing.T) {
 		if secret := hsmSecret(t, name); secret == nil || string(secret.Data[hsm.PINKey]) != "newer" {
 			t.Errorf("secret %s: the undo overwrote or deleted a newer write", name)
 		}
+	}
+}
+
+// TestHsmVersionCoversThePINSecret fails the save of a client that read the version before another PIN entry, and
+// changes the version a PIN-only save answers.
+func TestHsmVersionCoversThePINSecret(t *testing.T) {
+	h := newHarness(t)
+	createAppliance(t, v1alpha1.SetupComplete)
+	s := h.signIn()
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN))}), http.StatusAccepted)
+
+	first, _ := hsmList(t, h, s)
+	save := func(pin string) *httptest.ResponseRecorder {
+		return h.request(http.MethodPut, pathHsm, HsmUpdate{Items: []HsmProfileUpdate{usbProfile("yubi-1", ptr(pin))}, Version: first.Version}, s)
+	}
+	wantStatus(t, save(hsmPINNext), http.StatusAccepted)
+	wantCode(t, save("0001hsm-PIN-the-third"), http.StatusConflict, "hsm_changed")
+	if second, _ := hsmList(t, h, s); second.Version == first.Version {
+		t.Error("the version did not change after a save that only set a PIN")
+	}
+	if secret := hsmSecret(t, "hsm-yubi-1-pin"); secret == nil || string(secret.Data[hsm.PINKey]) != hsmPINNext {
+		t.Error("the refused save changed the PIN")
+	}
+}
+
+// TestHsmListReadsEachSecretOnce answers the profiles and the version from one read of each Secret: a PIN written
+// while the list is read gives a version that the next save, made from that list, no longer matches.
+func TestHsmListReadsEachSecretOnce(t *testing.T) {
+	race := false
+	c := interceptor.NewClient(watchingClient(t), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil || !race || key.Name != "hsm-yubi-1-pin" {
+				return err
+			}
+			race = false
+			written := obj.DeepCopyObject().(*corev1.Secret)
+			written.Data = map[string][]byte{hsm.PINKey: []byte(hsmPINNext)}
+			return c.Update(ctx, written)
+		},
+	})
+	h := newHarnessAs(t, c)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN))}), http.StatusAccepted)
+
+	race = true
+	list, _ := hsmList(t, h, s)
+	save := HsmUpdate{Items: []HsmProfileUpdate{usbProfile("yubi-1", ptr("0001hsm-PIN-the-third"))}, Version: list.Version}
+	wantCode(t, h.request(http.MethodPut, pathHsm, save, s), http.StatusConflict, "hsm_changed")
+	if secret := hsmSecret(t, "hsm-yubi-1-pin"); secret == nil || string(secret.Data[hsm.PINKey]) != hsmPINNext {
+		t.Error("the save made from the list overwrote the PIN written meanwhile")
+	}
+}
+
+// TestHsmSerialRoundTrip stores the serial of a usb profile, returns it, and a new serial alone is a change.
+func TestHsmSerialRoundTrip(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	items := []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", ptr(hsmPIN)), serialProfile("yubi-2", "0012345679", ptr(hsmPINNext))}
+	wantStatus(t, putHsm(t, h, s, items), http.StatusAccepted)
+	if spec := getAppliance(t).Spec.Hsm; len(spec) != 2 || spec[0].Serial != "0012345678" || spec[1].Serial != "0012345679" {
+		t.Fatalf("spec.hsm %+v, want the serials", spec)
+	}
+	list, _ := hsmList(t, h, s)
+	if len(list.Items) != 2 || list.Items[0].Serial == nil || *list.Items[0].Serial != "0012345678" {
+		t.Fatalf("profiles %+v, want the serials returned", list.Items)
+	}
+
+	items[0].Pin, items[1].Pin = nil, nil
+	items[1].Serial = ptr("0012345670")
+	wantStatus(t, putHsm(t, h, s, items), http.StatusAccepted)
+	if e := h.entry(string(AuditEntryActionHsmSet)); e.Details["profiles"] != "yubi-2" {
+		t.Errorf("audit entry %+v, want only the profile whose serial changed", e)
+	}
+}
+
+// TestHsmPutKeepsAStoredPairWithoutSerials saves a node's two usb profiles stored without serials while they stay on
+// it unchanged, refuses a serial on one of them alone or another profile on the node, and takes both serials at once.
+func TestHsmPutKeepsAStoredPairWithoutSerials(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupComplete)
+	a := getAppliance(t)
+	a.Spec.Hsm = []v1alpha1.HsmProfile{
+		{Name: "yubi-1", Kind: v1alpha1.HsmKindUSB, Vendor: v1alpha1.HsmVendorYubiHSM, Node: testHsmNode, SecretRef: "hsm-yubi-1-pin"},
+		{Name: "yubi-2", Kind: v1alpha1.HsmKindUSB, Vendor: v1alpha1.HsmVendorYubiHSM, Node: testHsmNode, SecretRef: "hsm-yubi-2-pin"},
+	}
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN)), usbProfile("yubi-2", nil)}), http.StatusAccepted)
+
+	for _, tc := range []struct {
+		name  string
+		items []HsmProfileUpdate
+		field string
+	}{
+		{"one serial alone", []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", nil), usbProfile("yubi-2", nil)}, "items[1].serial"},
+		{"another profile on the node", []HsmProfileUpdate{
+			usbProfile("yubi-1", nil), usbProfile("yubi-2", nil), serialProfile("yubi-3", "0012345679", ptr(hsmPIN))}, "items[0].serial"},
+	} {
+		rec := putHsm(t, h, s, tc.items)
+		wantStatus(t, rec, http.StatusBadRequest)
+		var e Error
+		decode(t, rec, &e)
+		if e.Field == nil || *e.Field != tc.field {
+			t.Errorf("%s: answer %+v, want field %s", tc.name, e, tc.field)
+		}
+	}
+
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", nil), serialProfile("yubi-2", "0012345679", nil)}), http.StatusAccepted)
+	if spec := getAppliance(t).Spec.Hsm; len(spec) != 2 || spec[0].Serial != "0012345678" || spec[1].Serial != "0012345679" {
+		t.Fatalf("spec.hsm %+v, want both serials", spec)
 	}
 }

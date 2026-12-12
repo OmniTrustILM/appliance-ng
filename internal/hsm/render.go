@@ -30,8 +30,11 @@ const (
 	providerPort = 8080
 	// gracePeriod covers the provider's shutdown timeout.
 	gracePeriod int64 = 420
-	// yubiHSMResource is what the generic device plugin advertises for a YubiHSM 2.
-	yubiHSMResource corev1.ResourceName = "devic.es/yubihsm"
+	// yubiHSMDevice is the generic device plugin's device of any YubiHSM 2, and yubiHSMResource what it advertises
+	// under its domain.
+	deviceDomain                        = "devic.es/"
+	yubiHSMDevice                       = "yubihsm"
+	yubiHSMResource corev1.ResourceName = deviceDomain + yubiHSMDevice
 	// The broker listens on a port and answers its probes on the next one.
 	yubiHSMPort = 8059
 	softHSMPort = 8051
@@ -87,7 +90,7 @@ func Render(p v1alpha1.HsmProfile, images release.HsmImages, secret string) (oti
 		sidecar = broker(p.Vendor, image, port)
 		// Without Yubico's udev rule the device node belongs to root:root with mode 0664.
 		sidecar.SecurityContext.RunAsGroup = ptr.To[int64](0)
-		sidecar.Resources.Limits[yubiHSMResource] = resource.MustParse("1")
+		sidecar.Resources.Limits[usbResource(p)] = resource.MustParse("1")
 	case v1alpha1.HsmVendorSoftHSM:
 		port = softHSMPort
 		sidecar = broker(p.Vendor, image, port)
@@ -202,6 +205,18 @@ func nodeSelector(p v1alpha1.HsmProfile) map[string]string {
 		return map[string]string{v1alpha1.TagLabel(p.NodeTag): "true"}
 	}
 	return nil
+}
+
+// serialDevice is the generic device plugin's device of the YubiHSM 2 with serial.
+func serialDevice(serial string) string { return yubiHSMDevice + "-" + serial }
+
+// usbResource is what the generic device plugin advertises for the YubiHSM of p: the device of its serial, or of any
+// YubiHSM without one.
+func usbResource(p v1alpha1.HsmProfile) corev1.ResourceName {
+	if p.Serial == "" {
+		return yubiHSMResource
+	}
+	return corev1.ResourceName(deviceDomain + serialDevice(p.Serial))
 }
 
 // RenderNamespace returns the namespace of the HSM connectors, enforcing Pod Security restricted.

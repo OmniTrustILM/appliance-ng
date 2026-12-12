@@ -1,15 +1,22 @@
 package vendors_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm/vendors"
 )
+
+var update = flag.Bool("update", false, "write the golden file of the console vendor table")
 
 const (
 	esn   = "1234-ABCD-5678"
@@ -138,6 +145,27 @@ func TestVendorsListRequiredFilesAndSettings(t *testing.T) {
 			if f.Description == "" {
 				t.Errorf("%s: file %s has no description", tc.vendor, f.Name)
 			}
+		}
+	}
+}
+
+func TestMissingFile(t *testing.T) {
+	nshield, _ := vendors.Get("nshield")
+	for _, tc := range []struct {
+		files []string
+		want  string
+	}{
+		{[]string{"world", "module_1234-ABCD-5678", "cardlist"}, ""},
+		{[]string{"world", "module_0000-0000-0000"}, ""},
+		{[]string{"module_1234-ABCD-5678", "cardlist"}, "world"},
+		{[]string{"world", "cardlist", "module_"}, "module_<ESN>"},
+	} {
+		files := map[string][]byte{}
+		for _, name := range tc.files {
+			files[name] = []byte("x")
+		}
+		if got := nshield.MissingFile(files); got != tc.want {
+			t.Errorf("%v: missing %q, want %q", tc.files, got, tc.want)
 		}
 	}
 }
@@ -372,5 +400,69 @@ func TestCheckDialsNothing(t *testing.T) {
 	}
 	if len(d.dialled) != 0 {
 		t.Errorf("dialled %v", d.dialled)
+	}
+}
+
+// TestConsoleVendorTable keeps the console's copy of the vendor table in step: the golden file holds the names, files
+// and settings the console mirrors, for the vendors that take files or settings. Every other vendor takes neither, so
+// the console does not list it.
+func TestConsoleVendorTable(t *testing.T) {
+	mirrored := []string{"utimaco", "nshield"}
+	for _, name := range vendors.Names() {
+		v, _ := vendors.Get(name)
+		if !slices.Contains(mirrored, name) && (len(v.Files) > 0 || len(v.Settings) > 0) {
+			t.Errorf("vendor %s takes files or settings but is not in the console vendor table", name)
+		}
+	}
+	type file struct {
+		Name     string `json:"name"`
+		Prefix   string `json:"prefix,omitempty"`
+		Required bool   `json:"required"`
+	}
+	type setting struct {
+		Key      string `json:"key"`
+		Required bool   `json:"required"`
+	}
+	type entry struct {
+		Files    []file    `json:"files"`
+		Settings []setting `json:"settings"`
+	}
+	table := map[string]entry{}
+	for _, name := range mirrored {
+		v, err := vendors.Get(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := entry{Files: []file{}, Settings: []setting{}}
+		for _, f := range v.Files {
+			e.Files = append(e.Files, file{Name: f.Name, Prefix: f.Prefix, Required: f.Required})
+		}
+		for _, s := range v.Settings {
+			e.Settings = append(e.Settings, setting{Key: s.Key, Required: s.Required})
+		}
+		table[name] = e
+	}
+	// Map keys are marshalled in sorted order.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(table); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.Bytes()
+
+	golden := filepath.Join("..", "..", "..", "web", "src", "console", "hsm", "vendors.golden.json")
+	if *update {
+		if err := os.WriteFile(golden, got, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("the vendor table differs from %s; run go test ./internal/hsm/vendors -update and mirror the change in hsmVendors.ts", golden)
 	}
 }

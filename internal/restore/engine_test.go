@@ -814,6 +814,34 @@ func TestRestoreWritesILMSecretsIntoLiveObjects(t *testing.T) {
 	}
 }
 
+// TestRestoreCreatesASecretDeletedBeforeItsUpdate creates the backup's Secret when the live one, read before the
+// write, is deleted before it, without failing the step.
+func TestRestoreCreatesASecretDeletedBeforeItsUpdate(t *testing.T) {
+	f := newRestoreFixture(t, false)
+	var deleted atomic.Bool
+	c := interceptor.NewClient(testClient, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if s, ok := obj.(*corev1.Secret); ok && s.Namespace == "ilm" && s.Name == platform.KeycloakAdminSecret && !deleted.Swap(true) {
+				if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: s.Name}}); err != nil {
+					return err
+				}
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	f.start(t, f.engine(c), Options{ILMHostName: newILMHost})
+	f.wantDone(t)
+	if !deleted.Load() {
+		t.Fatal("the restore did not update the live Secret")
+	}
+	if strings.Contains(f.logs.String(), "restore step failed") {
+		t.Errorf("a step failed:\n%s", f.logs)
+	}
+	if got := getSecret(t, "ilm", platform.KeycloakAdminSecret); string(got.Data["password"]) != "backup-pw" || got.Labels["from"] != "backup" {
+		t.Errorf("secret = %+v, want the backup's created", got)
+	}
+}
+
 func TestFreshRestoreWritesTheRecipient(t *testing.T) {
 	f := newRestoreFixture(t, false)
 	f.start(t, f.engine(testClient), Options{ILMHostName: newILMHost})

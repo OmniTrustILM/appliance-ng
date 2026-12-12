@@ -51,6 +51,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -464,7 +465,8 @@ func (r *ApplianceReconciler) checkHeld(ctx context.Context, live *v1alpha1.Appl
 	return progress, true, err
 }
 
-// clusterAddons returns files with the add-ons placed on the voting nodes of a.
+// clusterAddons returns files with the add-ons placed on the voting nodes of a, and the device plugin offering the
+// device of each serial of a's USB HSM profiles.
 func (r *ApplianceReconciler) clusterAddons(ctx context.Context, a *v1alpha1.Appliance, files fs.FS) (fs.FS, error) {
 	nodes, err := peer.VotingNodes(ctx, r.Client, a)
 	if err != nil {
@@ -474,7 +476,7 @@ func (r *ApplianceReconciler) clusterAddons(ctx context.Context, a *v1alpha1.App
 	for _, n := range nodes {
 		voting = append(voting, n.Address)
 	}
-	return addons.Patched(files, addons.ClusterPatches(voting)), nil
+	return addons.Patched(files, append(addons.ClusterPatches(voting), hsm.DevicePluginPatches(a.Spec.Hsm)...)), nil
 }
 
 // errBundleMissing is the installed platform bundle whose files are not on the data volume.

@@ -711,3 +711,350 @@ func TestAnNShieldProfileKeepsItsKeyData(t *testing.T) {
 		t.Errorf("key data claim of the removed profile: %v, want it kept", err)
 	}
 }
+
+// hsmSecret creates the Secret name in the HSM namespace with labels, marked unreferenced at since unless it is zero.
+func (h *harness) hsmSecret(name string, labels map[string]string, since time.Time) {
+	h.t.Helper()
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: name, Labels: labels}, Data: map[string][]byte{"pin": []byte("1")}}
+	if !since.IsZero() {
+		s.Annotations = map[string]string{hsm.UnreferencedAnnotation: since.UTC().Format(time.RFC3339)}
+	}
+	if err := h.c.Create(context.Background(), s); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// secret reads the Secret name in the HSM namespace; nil when it does not exist.
+func (h *harness) secret(name string) *corev1.Secret {
+	h.t.Helper()
+	s := &corev1.Secret{}
+	err := h.c.Get(context.Background(), client.ObjectKey{Namespace: hsm.Namespace, Name: name}, s)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return s
+}
+
+// requeue runs a pass and returns when it asks for the next.
+func (h *harness) requeue() time.Duration {
+	h.t.Helper()
+	res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ApplianceName}})
+	if err != nil {
+		h.t.Fatalf("reconcile: %v", err)
+	}
+	return res.RequeueAfter
+}
+
+// TestSweepsAnUnreferencedSecretAfterTheGrace keeps a marked, unreferenced PIN or vendor files Secret while the pods of
+// its connector may still run, requeues for its deletion and deletes it after the grace. A Secret the API did not
+// write, or did not mark, stays.
+func TestSweepsAnUnreferencedSecretAfterTheGrace(t *testing.T) {
+	h := newHarness(t)
+	pin, files := map[string]string{hsm.PINLabel: "true"}, map[string]string{hsm.FilesLabel: "true"}
+	h.hsmSecret("hsm-old-pin", pin, h.now)
+	h.hsmSecret("hsm-old-f12345678", files, h.now.Add(time.Minute))
+	h.hsmSecret("hsm-stray-pin", pin, time.Time{})
+	h.hsmSecret("custom", nil, h.now)
+
+	h.now = h.now.Add(7*time.Minute + 40*time.Second)
+	if got := h.requeue(); got != 20*time.Second {
+		t.Errorf("requeue after %v, want 20s, when the first deletion is due", got)
+	}
+	if h.secret("hsm-old-pin") == nil || h.secret("hsm-old-f12345678") == nil {
+		t.Fatal("a Secret was deleted before the grace of the connector pods")
+	}
+
+	h.now = h.now.Add(20 * time.Second)
+	if got := h.requeue(); got != 30*time.Second {
+		t.Errorf("requeue after %v, want the poll period, sooner than the second deletion", got)
+	}
+	if h.secret("hsm-old-pin") != nil {
+		t.Error("the marked, unreferenced PIN Secret was not deleted after the grace")
+	}
+	if h.secret("hsm-old-f12345678") == nil {
+		t.Error("the files Secret was deleted before its own grace")
+	}
+
+	h.now = h.now.Add(time.Minute)
+	if got := h.requeue(); got != 30*time.Second {
+		t.Errorf("requeue after %v, want the poll period, with no deletion pending", got)
+	}
+	if h.secret("hsm-old-f12345678") != nil {
+		t.Error("the marked, unreferenced files Secret was not deleted after the grace")
+	}
+	if h.secret("hsm-stray-pin") == nil || h.secret("custom") == nil {
+		t.Error("an unmarked Secret or one the API did not write was deleted")
+	}
+}
+
+// TestAReferencedSecretLosesItsMark clears the mark of a Secret a profile references again, which then stays.
+func TestAReferencedSecretLosesItsMark(t *testing.T) {
+	soft := network("soft-1", "")
+	soft.SecretRef = "hsm-soft-1-pin"
+	h := newHarness(t, usb("yubi-1", "n1.example.com"), soft)
+	h.hsmSecret(soft.SecretRef, map[string]string{hsm.PINLabel: "true"}, h.now)
+
+	h.reconcile()
+	if s := h.secret(soft.SecretRef); s == nil || s.Annotations[hsm.UnreferencedAnnotation] != "" {
+		t.Fatalf("the referenced Secret %+v keeps its mark", s)
+	}
+	h.now = h.now.Add(time.Hour)
+	h.reconcile()
+	if h.secret(soft.SecretRef) == nil {
+		t.Error("the referenced Secret was deleted")
+	}
+}
+
+// TestNoSweepWhileARestoreRuns leaves the Secrets alone while a restore writes them and the profiles that reference
+// them.
+func TestNoSweepWhileARestoreRuns(t *testing.T) {
+	h := newHarness(t)
+	h.hsmSecret("hsm-old-pin", map[string]string{hsm.PINLabel: "true"}, h.now)
+	a := &v1alpha1.Appliance{}
+	if err := h.c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
+		t.Fatal(err)
+	}
+	a.Status.Restore = &v1alpha1.RestoreStatus{Backup: "b", Step: v1alpha1.RestoreStepSecrets}
+	if err := h.c.Status().Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Hour)
+	h.reconcile()
+	if h.secret("hsm-old-pin") == nil {
+		t.Error("a Secret was deleted while a restore runs")
+	}
+}
+
+// TestKeepsASecretALiveConsumerReferences keeps a due, marked Secret while a pod or a Deployment template in the HSM
+// namespace references it, requeues at the poll period and deletes it once they are gone.
+func TestKeepsASecretALiveConsumerReferences(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.hsmSecret("hsm-old-pin", map[string]string{hsm.PINLabel: "true"}, h.now)
+	h.hsmSecret("hsm-old-f12345678", map[string]string{hsm.FilesLabel: "true"}, h.now)
+	h.hsmSecret("hsm-projected-pin", map[string]string{hsm.PINLabel: "true"}, h.now)
+	h.hsmSecret("hsm-envfrom-pin", map[string]string{hsm.PINLabel: "true"}, h.now)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "hsm-old-0", Namespace: hsm.Namespace},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "broker", Env: []corev1.EnvVar{{Name: "PIN", ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "hsm-old-pin"}, Key: hsm.PINKey},
+			}}}}},
+			Volumes: []corev1.Volume{{Name: "projected", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "hsm-projected-pin"}}}},
+			}}}},
+		},
+	}
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "hsm-old", Namespace: hsm.Namespace},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "hsm-old"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "hsm-old"}},
+				Spec: corev1.PodSpec{
+					InitContainers: []corev1.Container{{Name: "init", EnvFrom: []corev1.EnvFromSource{{
+						SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "hsm-envfrom-pin"}},
+					}}}},
+					Containers: []corev1.Container{{Name: "broker"}},
+					Volumes: []corev1.Volume{{Name: "files", VolumeSource: corev1.VolumeSource{
+						Secret: &corev1.SecretVolumeSource{SecretName: "hsm-old-f12345678"},
+					}}},
+				},
+			},
+		},
+	}
+	for _, o := range []client.Object{pod, deploy} {
+		if err := h.c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.now = h.now.Add(time.Hour)
+	if got := h.requeue(); got != 30*time.Second {
+		t.Errorf("requeue after %v, want the poll period while the Secrets are in use", got)
+	}
+	consumed := []string{"hsm-old-pin", "hsm-old-f12345678", "hsm-projected-pin", "hsm-envfrom-pin"}
+	for _, name := range consumed {
+		if s := h.secret(name); s == nil || s.Annotations[hsm.UnreferencedAnnotation] == "" {
+			t.Errorf("secret %s = %+v, want it kept with its mark while a consumer references it", name, s)
+		}
+	}
+
+	for _, o := range []client.Object{pod, deploy} {
+		if err := h.c.Delete(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.reconcile()
+	for _, name := range consumed {
+		if h.secret(name) != nil {
+			t.Errorf("secret %s was kept after its consumers were gone", name)
+		}
+	}
+}
+
+// sweepErr runs a pass and returns its error.
+func (h *harness) sweepErr() error {
+	h.t.Helper()
+	_, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ApplianceName}})
+	return err
+}
+
+// TestMarkUnreferenced marks the unmarked PIN and vendor files Secrets no profile references, keeps an earlier mark
+// and leaves a referenced Secret unmarked.
+func TestMarkUnreferenced(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	pin := map[string]string{hsm.PINLabel: "true"}
+	soft := network("soft-1", "")
+	soft.SecretRef = "hsm-soft-1-pin"
+	h.hsmSecret(soft.SecretRef, pin, time.Time{})
+	h.hsmSecret("hsm-old-pin", pin, time.Time{})
+	h.hsmSecret("hsm-old-f12345678", map[string]string{hsm.FilesLabel: "true"}, h.now.Add(-time.Hour))
+
+	if err := hsm.MarkUnreferenced(ctx, h.c, h.c, []v1alpha1.HsmProfile{soft}, h.now); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		soft.SecretRef:      "",
+		"hsm-old-pin":       h.now.Format(time.RFC3339),
+		"hsm-old-f12345678": h.now.Add(-time.Hour).Format(time.RFC3339),
+	} {
+		if got := h.secret(name).Annotations[hsm.UnreferencedAnnotation]; got != want {
+			t.Errorf("mark of %s %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestMarkUnreferencedReportsItsFailures returns the failure to list the Secrets and to mark one.
+func TestMarkUnreferencedReportsItsFailures(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.hsmSecret("hsm-old-pin", map[string]string{hsm.PINLabel: "true"}, time.Time{})
+	failing := interceptor.NewClient(h.c.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("api server unavailable")
+		},
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+			return errors.New("api server unavailable")
+		},
+	})
+	if err := hsm.MarkUnreferenced(ctx, failing, h.c, nil, h.now); err == nil || !strings.Contains(err.Error(), "list secrets") {
+		t.Errorf("error %v, want the failed list", err)
+	}
+	if err := hsm.MarkUnreferenced(ctx, h.c, failing, nil, h.now); err == nil || !strings.Contains(err.Error(), "mark secret") {
+		t.Errorf("error %v, want the failed mark", err)
+	}
+}
+
+// TestASecretRewrittenSinceTheListSurvives leaves a Secret written between the list and the deletion for the next
+// pass.
+func TestASecretRewrittenSinceTheListSurvives(t *testing.T) {
+	h := newHarness(t)
+	h.hsmSecret("hsm-old-pin", map[string]string{hsm.PINLabel: "true"}, h.now)
+	h.r.APIReader = interceptor.NewClient(h.c.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := c.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			if _, ok := list.(*corev1.SecretList); ok {
+				s := h.secret("hsm-old-pin")
+				s.Data["pin"] = []byte("2")
+				return c.Update(ctx, s)
+			}
+			return nil
+		},
+	})
+	h.now = h.now.Add(time.Hour)
+	h.reconcile()
+	if h.secret("hsm-old-pin") == nil {
+		t.Error("a Secret written since the list was deleted")
+	}
+}
+
+// TestAnUnreadableMarkKeepsTheSecret leaves a Secret whose mark is not a time.
+func TestAnUnreadableMarkKeepsTheSecret(t *testing.T) {
+	h := newHarness(t)
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: "hsm-old-pin",
+		Labels: map[string]string{hsm.PINLabel: "true"}, Annotations: map[string]string{hsm.UnreferencedAnnotation: "yesterday"}}}
+	if err := h.c.Create(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Hour)
+	h.reconcile()
+	if h.secret("hsm-old-pin") == nil {
+		t.Error("a Secret with an unreadable mark was deleted")
+	}
+}
+
+// TestSweepReportsItsFailures returns the failure to list the Secrets, to read the Appliance, to list the pods or the
+// Deployments, to clear a mark and to delete a Secret.
+func TestSweepReportsItsFailures(t *testing.T) {
+	unavailable := errors.New("api server unavailable")
+	soft := network("soft-1", "")
+	soft.SecretRef = "hsm-soft-1-pin"
+	for _, tc := range []struct {
+		name          string
+		reader, write interceptor.Funcs
+		want          string
+	}{
+		{"list", interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.SecretList); ok {
+				return unavailable
+			}
+			return c.List(ctx, list, opts...)
+		}}, interceptor.Funcs{}, "list secrets"},
+		{"appliance", interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1alpha1.Appliance); ok {
+				return unavailable
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}}, interceptor.Funcs{}, "read the Appliance"},
+		{"pods", interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.PodList); ok {
+				return unavailable
+			}
+			return c.List(ctx, list, opts...)
+		}}, interceptor.Funcs{}, "list the pods in"},
+		{"deployments", interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*appsv1.DeploymentList); ok {
+				return unavailable
+			}
+			return c.List(ctx, list, opts...)
+		}}, interceptor.Funcs{}, "list the deployments in"},
+		{"unmark", interceptor.Funcs{}, interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if _, ok := obj.(*corev1.Secret); ok {
+				return unavailable
+			}
+			return c.Update(ctx, obj, opts...)
+		}}, "unmark secret"},
+		{"delete", interceptor.Funcs{}, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Secret); ok {
+				return unavailable
+			}
+			return c.Delete(ctx, obj, opts...)
+		}}, "delete secret"},
+	} {
+		h := newHarness(t, usb("yubi-1", "n1.example.com"), soft)
+		pin := map[string]string{hsm.PINLabel: "true"}
+		h.hsmSecret(soft.SecretRef, pin, h.now)
+		h.hsmSecret("hsm-old-pin", pin, h.now)
+		h.r.APIReader = interceptor.NewClient(h.c.(client.WithWatch), tc.reader)
+		h.r.Client = interceptor.NewClient(h.c.(client.WithWatch), tc.write)
+		h.now = h.now.Add(time.Hour)
+		if err := h.sweepErr(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestSerialDeviceMustBePresent: a profile with a serial needs the device of its serial, not just any YubiHSM.
+func TestSerialDeviceMustBePresent(t *testing.T) {
+	h := newHarness(t, serialUSB("yubi-1", "n1.example.com", "0012345678"))
+	if got := h.status("yubi-1"); got.Available || got.DevicePresent == nil || *got.DevicePresent {
+		t.Errorf("status %+v, want unavailable while its node advertises no device of its serial", got)
+	}
+}

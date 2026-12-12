@@ -131,6 +131,17 @@ func (v Vendor) RequiredFiles() []string {
 	return names
 }
 
+// MissingFile returns the name of the first required file that files lacks, for a spec with a Prefix a file with
+// it; empty when none is missing.
+func (v Vendor) MissingFile(files map[string][]byte) string {
+	for _, f := range v.Files {
+		if f.Required && !slices.ContainsFunc(sortedKeys(files), f.matches) {
+			return f.Name
+		}
+	}
+	return ""
+}
+
 // Setting returns the setting with the key, if the vendor takes it.
 func (v Vendor) Setting(key string) (Setting, bool) {
 	i := slices.IndexFunc(v.Settings, func(s Setting) bool { return s.Key == key })

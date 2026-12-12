@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -120,21 +121,28 @@ func applianceRequest(context.Context, client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: v1alpha1.ApplianceName}}}
 }
 
-// deviceChanged lets through the node updates that change the number of YubiHSMs the node advertises.
+// deviceChanged lets through the node updates that change the YubiHSMs the node advertises, of any device or by serial.
 type deviceChanged struct{ predicate.Funcs }
 
 func (deviceChanged) Update(e event.UpdateEvent) bool {
 	before, ok1 := e.ObjectOld.(*corev1.Node)
 	after, ok2 := e.ObjectNew.(*corev1.Node)
-	return !ok1 || !ok2 || devices(before) != devices(after)
+	return !ok1 || !ok2 || !maps.Equal(devices(before), devices(after))
 }
 
-func devices(n *corev1.Node) int64 {
-	q := n.Status.Allocatable[yubiHSMResource]
-	return q.Value()
+// devices is the number of each YubiHSM resource n advertises.
+func devices(n *corev1.Node) map[corev1.ResourceName]int64 {
+	out := map[corev1.ResourceName]int64{}
+	for name, q := range n.Status.Allocatable {
+		if strings.HasPrefix(string(name), string(yubiHSMResource)) {
+			out[name] = q.Value()
+		}
+	}
+	return out
 }
 
-// Reconcile applies the profiles' Connectors, recovers their pods and records their state.
+// Reconcile applies the profiles' Connectors, recovers their pods, records their state and sweeps the Secrets no
+// profile references any more.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	a := &v1alpha1.Appliance{}
 	if err := r.Client.Get(ctx, req.NamespacedName, a); err != nil {
@@ -171,10 +179,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.writeStatus(ctx, a.Spec.Hsm, statuses); err != nil {
 		errs = append(errs, err)
 	}
+	next, err := r.sweepSecrets(ctx)
+	if err != nil {
+		errs = append(errs, err)
+	}
 	if len(errs) > 0 {
 		return ctrl.Result{}, errors.Join(errs...)
 	}
-	return ctrl.Result{RequeueAfter: pollPeriod}, nil
+	return ctrl.Result{RequeueAfter: next}, nil
 }
 
 // recoveryOf returns the recovery state of the profile name. A new state starts from the status: from the last
@@ -386,7 +398,8 @@ func (r *Reconciler) observeNode(ctx context.Context, a *v1alpha1.Appliance, p v
 		return "", fmt.Errorf("read node %s: %w", name, err)
 	}
 	if p.Kind == v1alpha1.HsmKindUSB {
-		present := devices(kn) > 0
+		q := kn.Status.Allocatable[usbResource(p)]
+		present := q.Value() > 0
 		s.DevicePresent = &present
 		rec.observeDevice(present, now)
 	}

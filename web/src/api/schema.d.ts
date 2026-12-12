@@ -1086,14 +1086,19 @@ export interface paths {
         /**
          * Replace the HSM profiles
          * @description Replaces the HSM profiles. The PIN of a profile goes to the Secret `hsm-<name>-pin` in the namespace
-         *     `ilm-hsm`; a new profile needs `pin`, and an edit without it keeps the stored one. The PIN Secrets of removed
-         *     profiles are deleted. A usb profile takes the vendor `yubihsm` and names the node its device is plugged into;
+         *     `ilm-hsm`; a new profile needs `pin`, and an edit without it keeps the stored one. The PIN and vendor files
+         *     Secrets no profile references any more are deleted once the connector pods that mount them have stopped. A usb profile takes the vendor `yubihsm` and names the node its device is plugged into;
          *     a network profile takes the vendor `softhsm`, `utimaco` or `nshield` and names a tag some node carries, or
          *     none. A utimaco or nshield profile names its vendor sidecar `image` by digest, its `settings`, and its vendor
-         *     `files`, which go to a new Secret `hsm-<name>-f<hash of the files>` in `ilm-hsm` that the profile
+         *     `files`. On an edit that keeps the vendor, `files` are added to the stored files of the profile, replacing a
+         *     stored file of the same name, and the stored files named in `removeFiles` are removed; a name not stored is
+         *     ignored, and removing a required file that `files` does not supply again is answered with 400 and the field
+         *     `items[<i>].removeFiles`.
+         *     The resulting set goes to a new Secret `hsm-<name>-f<hash of the files>` in `ilm-hsm` that the profile
          *     references once the save is done, so that the files a profile runs are never overwritten and new files change
-         *     the `version`; a new such profile needs `files`, and an edit without them keeps the stored ones. A new or changed such profile, or one with new files, must pass the
-         *     file and setting checks of `POST /hsm/preflight`, which the save runs without dialling the HSMs; a failure is
+         *     the `version`; a new such profile needs `files`, and an edit without `files` and `removeFiles` keeps the stored
+         *     ones. A new or changed such profile, or one whose files change, must pass the file and setting checks of
+         *     `POST /hsm/preflight` on its resulting files, which the save runs without dialling the HSMs; a failure is
          *     answered with 400, the field `items[<i>].files` or `items[<i>].settings`, and the vendor's reason. A profile
          *     that breaks a rule is answered with 400 and the field, such as `items[0].node`; a new node tag of an nshield
          *     profile whose key data is bound to a node without that tag is answered with 400 and `items[<i>].nodeTag`,
@@ -1102,7 +1107,8 @@ export interface paths {
          *     again, which creates a new token without the keys of the old one. `items` replaces all profiles, so it must
          *     be present; an empty list removes them all. A `version` that no longer matches the stored profiles is
          *     answered with 409 and the code `hsm_changed`. While a system update runs, a save that places a usb profile on
-         *     a node it was not on is answered with 409 and the code `update_running`.
+         *     a node it was not on is answered with 409 and the code `update_running`. While a restore runs, a save is
+         *     answered with 409 and the code `restore_running`.
          */
         put: operations["putHsm"];
         post?: never;
@@ -1124,8 +1130,10 @@ export interface paths {
         /**
          * Check an HSM profile before saving it
          * @description Runs the pre-flight of one utimaco or nshield profile without saving anything: its files are those the
-         *     vendor takes, every required one present and well formed, and its settings valid. Without `files` the stored
-         *     files of the profile of that name are checked. The manager then dials each HSM endpoint for a few seconds;
+         *     vendor takes, every required one present and well formed, and its settings valid. The files checked are the
+         *     stored files of the profile of that name merged with `files` and `removeFiles` as `PUT /hsm` merges them,
+         *     and a required file removed is answered with 400 and the field `removeFiles`. The manager then dials each HSM
+         *     endpoint for a few seconds;
          *     one it cannot reach is a warning, since the broker's node may reach it on another path. The call is audited
          *     with the profile name and the result only. The answer gives the first failure as a field and the vendor's
          *     reason, which never quotes file content, and warnings that do not refuse a save, such as an image registry
@@ -3125,6 +3133,8 @@ export interface components {
             vendor: components["schemas"]["HsmVendor"];
             /** @description The host name of the node a usb device is plugged into. */
             node?: string;
+            /** @description The serial number of the usb device; absent when the profile takes any device of its node. */
+            serial?: string;
             /** @description The tag of the nodes the connector of a network profile runs on. */
             nodeTag?: string;
             /** @description The vendor sidecar image of a utimaco or nshield profile, `<registry>/<repository>[:tag]@sha256:<digest>`. */
@@ -3189,6 +3199,8 @@ export interface components {
             kind: components["schemas"]["HsmKind"];
             vendor: components["schemas"]["HsmVendor"];
             node?: string;
+            /** @description The serial number of a usb device, in digits; needed on every usb profile of a node with two or more once one of them has a serial or the save places a usb profile on that node. */
+            serial?: string;
             nodeTag?: string;
             /** @description The PIN; needed for a new profile, kept when absent on an edit. Never returned. */
             pin?: string;
@@ -3197,10 +3209,12 @@ export interface components {
             settings?: {
                 [key: string]: string;
             };
-            /** @description The vendor files of a utimaco or nshield profile, by file name, each base64 encoded; they replace the stored files. Needed for a new profile, kept when absent on an edit. Never returned. A request carries at most 2 MiB. */
+            /** @description The vendor files of a utimaco or nshield profile, by file name, each base64 encoded; on an edit that keeps the vendor they are added to the stored files and replace a stored file of the same name. Needed for a new profile or vendor. Never returned. A request carries at most 2 MiB. */
             files?: {
                 [key: string]: string;
             };
+            /** @description The names of stored vendor files of a utimaco or nshield profile to remove; a name not stored is ignored. A required file can only be removed when `files` supplies one again. */
+            removeFiles?: string[];
         };
         HsmUpdate: {
             /** @description The `version` of the profiles this change was made from. */

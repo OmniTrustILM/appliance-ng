@@ -281,3 +281,13 @@ func TestRenderPinsTheProviderDigest(t *testing.T) {
 		t.Errorf("image %+v, want %+v", c.Spec.Image, want)
 	}
 }
+
+// TestUSBProfileWithSerialTakesItsDevice: a profile with a serial asks for the device of that serial, any other for
+// any YubiHSM of its node.
+func TestUSBProfileWithSerialTakesItsDevice(t *testing.T) {
+	s := onlySidecar(t, render(t, serialUSB("yubi-1", "n1.example.com", "0012345678")))
+	want := corev1.ResourceList{"devic.es/yubihsm-0012345678": resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")}
+	if !reflect.DeepEqual(s.Resources.Limits, want) {
+		t.Errorf("limits %v, want %v", s.Resources.Limits, want)
+	}
+}

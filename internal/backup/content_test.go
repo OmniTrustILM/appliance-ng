@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -12,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 )
 
 func secret(t *testing.T, ns, name string, data map[string][]byte) *corev1.Secret {
@@ -178,6 +180,51 @@ func TestBackupFailsWithoutTheVendorFiles(t *testing.T) {
 	_, err := CollectSecrets(context.Background(), testClient, a, nil)
 	if err == nil || !strings.Contains(err.Error(), "ilm-hsm/hsm-gone-files") {
 		t.Fatalf("error = %v, want the missing vendor files Secret named", err)
+	}
+}
+
+// saveMidway is a reader that runs save once, before it reads the Secret name.
+type saveMidway struct {
+	client.Reader
+	name string
+	save func()
+}
+
+func (r *saveMidway) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key.Name == r.name && r.save != nil {
+		r.save()
+		r.save = nil
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// TestBackupSurvivesAnHsmSaveMidway: a save that replaces a profile's vendor files between the backup's read of the
+// spec and its read of the files Secret marks the old Secret instead of deleting it, so the backup still holds it.
+func TestBackupSurvivesAnHsmSaveMidway(t *testing.T) {
+	old := secret(t, "ilm-hsm", "hsm-cs-fold", map[string][]byte{"cs_pkcs11_R3.cfg": []byte("old")})
+	old.Labels = map[string]string{hsm.FilesLabel: "true"}
+	if err := testClient.Update(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	profile := v1alpha1.HsmProfile{Name: "cs", Kind: v1alpha1.HsmKindNetwork, Vendor: v1alpha1.HsmVendorUtimaco, FilesRef: old.Name}
+	a := &v1alpha1.Appliance{}
+	a.Spec.Hsm = []v1alpha1.HsmProfile{profile}
+	reader := &saveMidway{Reader: testClient, name: old.Name, save: func() {
+		next := secret(t, "ilm-hsm", "hsm-cs-fnew", map[string][]byte{"cs_pkcs11_R3.cfg": []byte("new")})
+		profile.FilesRef = next.Name
+		if err := hsm.MarkUnreferenced(context.Background(), testClient, testClient, []v1alpha1.HsmProfile{profile}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	got, err := CollectSecrets(context.Background(), reader, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ilm-hsm/hsm-cs-fold"}; !slices.Equal(names(got), want) || string(got[0].Data["cs_pkcs11_R3.cfg"]) != "old" {
+		t.Errorf("collected %v, want %v with the old files", names(got), want)
+	}
+	if reader.save != nil || got[0].Annotations[hsm.UnreferencedAnnotation] == "" {
+		t.Error("the save did not run between the reads")
 	}
 }
 

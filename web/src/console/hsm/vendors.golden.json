@@ -1,0 +1,51 @@
+{
+  "nshield": {
+    "files": [
+      {
+        "name": "world",
+        "required": true
+      },
+      {
+        "name": "module_<ESN>",
+        "prefix": "module_",
+        "required": true
+      },
+      {
+        "name": "softcard_<hash>",
+        "prefix": "softcard_",
+        "required": false
+      },
+      {
+        "name": "cardlist",
+        "required": false
+      }
+    ],
+    "settings": [
+      {
+        "key": "host",
+        "required": true
+      },
+      {
+        "key": "port",
+        "required": false
+      },
+      {
+        "key": "esn",
+        "required": true
+      },
+      {
+        "key": "knetiHash",
+        "required": true
+      }
+    ]
+  },
+  "utimaco": {
+    "files": [
+      {
+        "name": "cs_pkcs11_R3.cfg",
+        "required": true
+      }
+    ],
+    "settings": []
+  }
+}

@@ -269,6 +269,11 @@ type HsmProfile struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	Node string `json:"node,omitempty"`
+	// Serial is the serial number of a USB device, which tells it from the other devices on its node.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[0-9]*$`
+	Serial string `json:"serial,omitempty"`
 	// NodeTag is a tag of a node the connector of a network profile runs on.
 	// +optional
 	// +kubebuilder:validation:MaxLength=31
