@@ -32,7 +32,7 @@ function NodeState({ node }: Readonly<{ node: ClusterNode }>) {
 }
 
 /** Secure Boot as the node reports it; only an enforcing node reads "Enabled", and one that is not is flagged. */
-function SecureBoot({ node, signedRelease }: Readonly<{ node: ClusterNode; signedRelease: boolean }>) {
+function SecureBoot({ node }: Readonly<{ node: ClusterNode }>) {
   switch (node.secureBoot) {
     case 'enabled':
       return <Badge tone="ok">Enabled</Badge>;
@@ -40,7 +40,8 @@ function SecureBoot({ node, signedRelease }: Readonly<{ node: ClusterNode; signe
       return (
         <>
           <Badge tone="wait">Disabled</Badge>
-          {signedRelease
+          {/* Only Secure Boot media carry a PCR key, so it marks the image the node booted. */}
+          {node.pcrKeyFingerprint
             ? <div className="mt-1 text-[13px] text-warning">Secure Boot-capable image running with Secure Boot disabled</div>
             : <div className={NOTE}>Secure Boot is not enforced on this node.</div>}
         </>
@@ -119,7 +120,7 @@ function NodeRow({ cluster, node, locked, onAsk, onEditTags }: RowProps) {
       <td className={`${CELL} text-[13px]`}>
         {node.dataVolume ? `${formatBytes(node.dataVolume.freeBytes)} free of ${formatBytes(node.dataVolume.sizeBytes)}` : 'Unknown'}
       </td>
-      <td className={CELL}><SecureBoot node={node} signedRelease={!!cluster.signedRelease} /></td>
+      <td className={CELL}><SecureBoot node={node} /></td>
       <td className={CELL}><Encryption node={node} /></td>
       <td className={`${CELL} text-[13px]`}>
         <div className="font-mono">{node.tags.length > 0 ? node.tags.join(', ') : '—'}</div>

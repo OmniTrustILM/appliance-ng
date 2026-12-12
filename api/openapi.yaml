@@ -3787,9 +3787,6 @@ components:
         databasePrimary:
           type: string
           description: The host name of the node that runs the database primary; absent while it is not known.
-        signedRelease:
-          type: boolean
-          description: The release of the manager is Secure Boot-capable, so a node that reports Secure Boot disabled runs it unenforced.
         nodes:
           type: array
           description: The nodes of the cluster, the first node first.
@@ -3859,6 +3856,11 @@ components:
           description: >-
             The SHA-256 fingerprint of the Secure Boot signing key the node was installed or joined with, which its
             firmware enrolled; absent while it is not recorded.
+        pcrKeyFingerprint:
+          type: string
+          description: >-
+            The SHA-256 fingerprint of the PCR signing key in the image the node booted; absent for an image without
+            Secure Boot, or while it cannot be read.
         tags:
           type: array
           items:

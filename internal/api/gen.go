@@ -1982,6 +1982,9 @@ type ClusterNodeState struct {
 	Maintenance *bool  `json:"maintenance,omitempty"`
 	MemoryBytes *int64 `json:"memoryBytes,omitempty"`
 
+	// PcrKeyFingerprint The SHA-256 fingerprint of the PCR signing key in the image the node booted; absent for an image without Secure Boot, or while it cannot be read.
+	PcrKeyFingerprint *string `json:"pcrKeyFingerprint,omitempty"`
+
 	// Ready The node's Kubernetes Ready condition.
 	Ready bool                 `json:"ready"`
 	Role  ClusterNodeStateRole `json:"role"`
@@ -2045,9 +2048,6 @@ type ClusterState struct {
 
 	// Replacing The host name of the replaced voting node whose replacement has not joined yet; absent while no replacement is pending.
 	Replacing *string `json:"replacing,omitempty"`
-
-	// SignedRelease The release of the manager is Secure Boot-capable, so a node that reports Secure Boot disabled runs it unenforced.
-	SignedRelease *bool `json:"signedRelease,omitempty"`
 }
 
 // ComponentTagWarning defines model for ComponentTagWarning.
