@@ -93,7 +93,7 @@ func (s *Server) GetCluster(ctx context.Context, _ GetClusterRequestObject) (Get
 	out := ClusterState{
 		Address: clusterAddress(a.Spec.Cluster.Address), Holder: optional(st.AddressHolder),
 		ConsoleHolder: optional(st.ConsoleAddressHolder), AddressChange: addressChange(st.AddressChange),
-		Leader: optional(st.Leader), DatabasePrimary: optional(st.DatabasePrimary), SignedRelease: &st.SignedRelease, Join: nodeJoin(st.Join), Action: nodeAction(st.Action),
+		Leader: optional(st.Leader), DatabasePrimary: optional(st.DatabasePrimary), Join: nodeJoin(st.Join), Action: nodeAction(st.Action),
 		Replacing: optional(st.Replacing), Release: optional(a.Status.Versions.Appliance), Nodes: make([]ClusterNodeState, 0, len(a.Spec.Cluster.Nodes)),
 	}
 	for _, entry := range a.Spec.Cluster.Nodes {
@@ -135,7 +135,7 @@ func clusterNodeState(entry v1alpha1.ClusterNode, st *v1alpha1.ClusterStatus) Cl
 	out.CopyBehind, out.ConfigPending = n.CopyBehind, n.ConfigPending
 	out.SecureBoot = optional(n.SecureBoot)
 	out.Encryption = optional(n.Encryption)
-	out.SigningKeyFingerprint = optional(n.SigningKeyFingerprint)
+	out.SigningKeyFingerprint, out.PcrKeyFingerprint = optional(n.SigningKeyFingerprint), optional(n.PCRKeyFingerprint)
 	if n.CPUs > 0 {
 		cpus := int(n.CPUs)
 		out.Cpus = &cpus
