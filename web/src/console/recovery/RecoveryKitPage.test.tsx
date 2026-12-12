@@ -67,6 +67,21 @@ describe('RecoveryKitPage', () => {
     expect(expired.compareDocumentPosition(outOfDate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('judges the talosconfig expiry again when the kit is read again', async () => {
+    const notAfter = Date.now() + 60_000;
+    stubApi({
+      'GET /appliance/api/v1/recovery-kit': [200, { ...issued, talosconfigNotAfter: new Date(notAfter).toISOString() }],
+      'POST /appliance/api/v1/recovery-kit/confirm': [204],
+    });
+    renderPage();
+    await screen.findByRole('button', { name: 'I have stored the kit safely' });
+    expect(screen.queryByText(/talosconfig in this kit has expired/i)).not.toBeInTheDocument();
+
+    vi.spyOn(Date, 'now').mockReturnValue(notAfter + 1);
+    await userEvent.click(screen.getByRole('button', { name: 'I have stored the kit safely' }));
+    expect(await screen.findByText(/talosconfig in this kit has expired/i)).toBeInTheDocument();
+  });
+
   it('prompts for a new kit once a node joined and shows the kit out of date until the new one is confirmed', async () => {
     let state: object = { ...confirmed, outOfDate: true };
     const { sent } = stubApi({

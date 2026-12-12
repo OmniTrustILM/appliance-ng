@@ -25,11 +25,10 @@ const superseded =
  * elsewhere is not confirmed in its place. A kit downloaded here counts as confirmed only once the loaded state
  * names its issuance, so that a state that could not be read again does not pass for the new kit's.
  */
-function KitState({ kit, downloaded, onConfirmed }: Readonly<{ kit: Kit; downloaded?: string; onConfirmed: () => void }>) {
+function KitState({ kit, readAt, downloaded, onConfirmed }: Readonly<{ kit: Kit; readAt: number; downloaded?: string; onConfirmed: () => void }>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [loaded] = useState(kit.issuance);
-  const [now] = useState(Date.now);
   const confirmed = kit.confirmed && (downloaded === undefined || kit.issuance === downloaded);
 
   async function confirm() {
@@ -53,7 +52,7 @@ function KitState({ kit, downloaded, onConfirmed }: Readonly<{ kit: Kit; downloa
         </p>
       )}
       {kit.recipient && <p className="mt-1 break-all font-mono text-[13px] text-content-muted">Backup key {kit.recipient}</p>}
-      {kit.talosconfigNotAfter && new Date(kit.talosconfigNotAfter).getTime() <= now && (
+      {kit.talosconfigNotAfter && new Date(kit.talosconfigNotAfter).getTime() <= readAt && (
         <div className="mt-4">
           <Alert tone="warning">The talosconfig in this kit has expired. Issue the kit again below.</Alert>
         </div>
@@ -92,7 +91,7 @@ function KitState({ kit, downloaded, onConfirmed }: Readonly<{ kit: Kit; downloa
 
 /** Issues, re-issues, replaces and confirms the recovery kit; the kit is downloaded and never kept. */
 export function RecoveryKitPage() {
-  const { data: kit, error, reload } = useLoaded(loadKit);
+  const { data: kit, error, reload, readAt } = useLoaded(loadKit);
   const [issued, setIssued] = useState<string>();
   const [downloaded, setDownloaded] = useState<string>();
 
@@ -119,7 +118,7 @@ export function RecoveryKitPage() {
             <IssueForm onIssued={onIssued} />
           </>
         )}
-        {kit?.issued && <KitState kit={kit} downloaded={downloaded} onConfirmed={reload} />}
+        {kit?.issued && <KitState kit={kit} readAt={readAt} downloaded={downloaded} onConfirmed={reload} />}
       </Card>
 
       {kit?.issued && (
