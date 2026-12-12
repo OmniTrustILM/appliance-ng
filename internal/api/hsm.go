@@ -463,7 +463,7 @@ func (s *Server) PostHsmPreflight(ctx context.Context, req PostHsmPreflightReque
 	spec := a.Spec
 	spec.Hsm = []v1alpha1.HsmProfile{hsmProfile(a.Spec.Hsm, u)}
 	var invalid *hsm.InvalidProfile
-	if err := hsm.Validate(&spec); errors.As(err, &invalid) {
+	if err := hsm.Validate(&spec, a.Spec.Hsm); errors.As(err, &invalid) {
 		return PostHsmPreflight400JSONResponse{BadRequestJSONResponse: badRequestField(invalid.Field, fmt.Sprintf("HSM profile %s: %s.", invalid.Name, invalid.Reason))}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, hsmPreflightTimeout)
@@ -722,9 +722,10 @@ func hsmProfiles(spec v1alpha1.ApplianceSpec, items []HsmProfileUpdate) ([]v1alp
 		}
 		next = append(next, profile)
 	}
+	previous := spec.Hsm
 	spec.Hsm = next
 	var invalid *hsm.InvalidProfile
-	if err := hsm.Validate(&spec); errors.As(err, &invalid) {
+	if err := hsm.Validate(&spec, previous); errors.As(err, &invalid) {
 		return nil, &fieldError{fmt.Sprintf("items[%d].%s", invalid.Index, invalid.Field), fmt.Sprintf("HSM profile %s: %s.", invalid.Name, invalid.Reason)}
 	}
 	return next, nil
@@ -802,7 +803,7 @@ func (s *Server) writeHsmSecrets(ctx context.Context, items []HsmProfileUpdate) 
 
 // writeHsmSecret writes data to the Secret name, marked with label, and returns the write; nil when the Secret holds
 // data already. A Secret marked unreferenced loses its mark before a profile references it again, which keeps the HSM
-// controller from deleting it.
+// controller from deleting it; one the controller deleted before the write is created anew.
 func (s *Server) writeHsmSecret(ctx context.Context, name, label string, data map[string][]byte) (*writtenSecret, error) {
 	secret, err := s.hsmSecret(ctx, name)
 	if err != nil {
@@ -825,8 +826,11 @@ func (s *Server) writeHsmSecret(ctx context.Context, name, label string, data ma
 	secret.Labels[label] = "true"
 	if secret.ResourceVersion == "" {
 		err = s.deps.Client.Create(ctx, secret, client.FieldOwner(FieldManager))
-	} else {
-		err = s.deps.Client.Update(ctx, secret, client.FieldOwner(FieldManager))
+	} else if err = s.deps.Client.Update(ctx, secret, client.FieldOwner(FieldManager)); apierrors.IsNotFound(err) {
+		// The HSM controller deleted the marked Secret meanwhile: the save creates it, and its undo deletes it.
+		secret = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: name, Labels: secret.Labels}, Type: secret.Type, Data: data}
+		w.previous = nil
+		err = s.deps.Client.Create(ctx, secret, client.FieldOwner(FieldManager))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("write secret %s/%s: %w", hsm.Namespace, name, err)

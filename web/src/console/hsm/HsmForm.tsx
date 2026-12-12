@@ -147,8 +147,10 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const nodeNames = nodes.map((n) => n.hostName);
   const missingNode = node && !nodeNames.includes(node);
   const tags = tagChoices(nodes, nodeTag);
-  // Two YubiHSMs on one node are told apart by their serial numbers.
-  const needsSerial = usb && profiles.some((p) => p.kind === 'usb' && p.node === node && p.name !== editing?.name);
+  // Two YubiHSMs on one node are told apart by their serial numbers. A profile that stays on its node keeps going
+  // without one, so that the serials of a stored pair can be added one edit at a time.
+  const placed = editing?.kind === 'usb' && editing.node === node;
+  const needsSerial = usb && !placed && profiles.some((p) => p.kind === 'usb' && p.node === node && p.name !== editing?.name);
   const vendor: HsmProfile['vendor'] = usb ? 'yubihsm' : networkVendor;
   const { keepsPin, fixedPin } = pinRules(editing, kind, vendor);
   const needsPin = !keepsPin;
@@ -284,7 +286,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
       {usb && (
         <Field label="Serial number" name="serial" value={serial} onChange={(event) => setSerial(event.target.value)}
           error={fieldErrors.serial} autoComplete="off" spellCheck={false}
-          hint="The serial number of the YubiHSM, in digits, as the device reports it over USB; needed when the node has another USB HSM." />
+          hint="The serial number of the YubiHSM, in digits, as the device reports it over USB; needed when the profile goes to a node that has another USB HSM." />
       )}
       {vendorProfile && (
         <VendorFields vendor={vendor} image={image} settings={settings} chosen={chosen} stored={stored}

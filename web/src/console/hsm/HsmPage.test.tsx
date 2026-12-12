@@ -91,7 +91,7 @@ describe('HsmPage', () => {
     expect(submit).toBeEnabled();
     await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
     expect(submit).toBeDisabled();
-    expect(screen.getByText(/needed when the node has another USB HSM/i)).toBeInTheDocument();
+    expect(screen.getByText(/needed when the profile goes to a node that has another USB HSM/i)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('Serial number'), ' 0012345679 ');
     await userEvent.click(submit);
     await vi.waitFor(() => expect(sent[`PUT ${HSM}`]).toEqual([{
@@ -101,6 +101,40 @@ describe('HsmPage', () => {
       ],
       version: 'v1',
     }]));
+  });
+
+  it('saves an edit of a USB profile that shares its node with another one without serials, with or without a serial', async () => {
+    const pair = [yubi, { ...yubi, name: 'yubi-2' }];
+    const { sent } = stubApi({ [`GET ${HSM}`]: list(pair), 'GET /appliance/api/v1/cluster': [200, cluster], [`PUT ${HSM}`]: [202] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
+    const save = screen.getByRole('button', { name: 'Save the profile' });
+    expect(save).toBeEnabled();
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm2.example.com');
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
+    expect(save).toBeEnabled();
+    await userEvent.type(screen.getByLabelText('Serial number'), '0012345678');
+    await userEvent.click(save);
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{
+      items: [
+        { name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', serial: '0012345678' },
+        { name: 'yubi-2', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com' },
+      ],
+      version: 'v1',
+    }]);
+  });
+
+  it('needs the serial number of a USB profile moved to a node that has another USB profile', async () => {
+    stubApi({ [`GET ${HSM}`]: list([yubi, { ...yubi, name: 'yubi-2', node: 'ilm2.example.com' }]), 'GET /appliance/api/v1/cluster': [200, cluster] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-2' }));
+    const save = screen.getByRole('button', { name: 'Save the profile' });
+    expect(save).toBeEnabled();
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
+    expect(save).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Serial number'), '0012345679');
+    expect(save).toBeEnabled();
   });
 
   it('adds a network profile as a test token, optionally on the nodes with a tag', async () => {

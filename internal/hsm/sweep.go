@@ -77,27 +77,38 @@ func secretsInUse(ctx context.Context, reader client.Reader) (map[string]bool, e
 // addSecretNames adds to names the Secrets that spec mounts as a volume or reads into the environment of a container.
 func addSecretNames(names map[string]bool, spec *corev1.PodSpec) {
 	for _, v := range spec.Volumes {
-		if v.Secret != nil {
-			names[v.Secret.SecretName] = true
-		}
-		if v.Projected != nil {
-			for _, src := range v.Projected.Sources {
-				if src.Secret != nil {
-					names[src.Secret.Name] = true
-				}
-			}
-		}
+		addVolumeSecretNames(names, v)
 	}
 	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
-		for _, e := range c.Env {
-			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
-				names[e.ValueFrom.SecretKeyRef.Name] = true
-			}
+		addEnvSecretNames(names, c)
+	}
+}
+
+// addVolumeSecretNames adds to names the Secrets that v mounts, directly or projected.
+func addVolumeSecretNames(names map[string]bool, v corev1.Volume) {
+	if v.Secret != nil {
+		names[v.Secret.SecretName] = true
+	}
+	if v.Projected == nil {
+		return
+	}
+	for _, src := range v.Projected.Sources {
+		if src.Secret != nil {
+			names[src.Secret.Name] = true
 		}
-		for _, e := range c.EnvFrom {
-			if e.SecretRef != nil {
-				names[e.SecretRef.Name] = true
-			}
+	}
+}
+
+// addEnvSecretNames adds to names the Secrets that c reads into its environment.
+func addEnvSecretNames(names map[string]bool, c corev1.Container) {
+	for _, e := range c.Env {
+		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+			names[e.ValueFrom.SecretKeyRef.Name] = true
+		}
+	}
+	for _, e := range c.EnvFrom {
+		if e.SecretRef != nil {
+			names[e.SecretRef.Name] = true
 		}
 	}
 }

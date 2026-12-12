@@ -3,6 +3,7 @@ package hsm_test
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func network(name, tag string) v1alpha1.HsmProfile {
 }
 
 func TestUSBProfileNamesExistingNode(t *testing.T) {
-	if err := hsm.Validate(spec(usb("a", "n1.example.com"))); err != nil {
+	if err := hsm.Validate(spec(usb("a", "n1.example.com")), nil); err != nil {
 		t.Fatalf("valid profile refused: %v", err)
 	}
 	for name, p := range map[string]v1alpha1.HsmProfile{
@@ -38,7 +39,7 @@ func TestUSBProfileNamesExistingNode(t *testing.T) {
 		"with tag":     {Name: "a", Kind: "usb", Vendor: "yubihsm", Node: "n1.example.com", NodeTag: "hsm"},
 		"wrong vendor": {Name: "a", Kind: "usb", Vendor: "softhsm", Node: "n1.example.com"},
 	} {
-		if err := hsm.Validate(spec(p)); err == nil {
+		if err := hsm.Validate(spec(p), nil); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
@@ -46,7 +47,7 @@ func TestUSBProfileNamesExistingNode(t *testing.T) {
 
 func TestNetworkProfileTagMustExist(t *testing.T) {
 	for _, tag := range []string{"", "hsm"} {
-		if err := hsm.Validate(spec(network("a", tag))); err != nil {
+		if err := hsm.Validate(spec(network("a", tag)), nil); err != nil {
 			t.Errorf("tag %q: %v", tag, err)
 		}
 	}
@@ -56,14 +57,14 @@ func TestNetworkProfileTagMustExist(t *testing.T) {
 		"wrong vendor": {Name: "a", Kind: "network", Vendor: "yubihsm"},
 		"unknown kind": {Name: "a", Kind: "serial", Vendor: "softhsm"},
 	} {
-		if err := hsm.Validate(spec(p)); err == nil {
+		if err := hsm.Validate(spec(p), nil); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
 }
 
 func TestDuplicateNamesRefused(t *testing.T) {
-	err := hsm.Validate(spec(usb("a", "n1.example.com"), network("a", "")))
+	err := hsm.Validate(spec(usb("a", "n1.example.com"), network("a", "")), nil)
 	if err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("want a duplicate name error, got %v", err)
 	}
@@ -79,11 +80,11 @@ func TestSpecCarriesNoSecretValues(t *testing.T) {
 	}
 	p := network("a", "")
 	p.SecretRef = "1234 5678"
-	if err := hsm.Validate(spec(p)); err == nil {
+	if err := hsm.Validate(spec(p), nil); err == nil {
 		t.Error("a secretRef that is not a Secret name was accepted")
 	}
 	p.SecretRef = "hsm-a-pin"
-	if err := hsm.Validate(spec(p)); err != nil {
+	if err := hsm.Validate(spec(p), nil); err != nil {
 		t.Errorf("a Secret name was refused: %v", err)
 	}
 }
@@ -104,7 +105,7 @@ func TestValidateNamesTheProfileAndField(t *testing.T) {
 		{"unknown kind", []v1alpha1.HsmProfile{{Name: "a", Kind: "serial", Vendor: "softhsm"}}, 0, "kind"},
 	} {
 		var invalid *hsm.InvalidProfile
-		err := hsm.Validate(spec(tc.profiles...))
+		err := hsm.Validate(spec(tc.profiles...), nil)
 		if !errors.As(err, &invalid) || invalid.Index != tc.index || invalid.Field != tc.field || invalid.Reason == "" {
 			t.Errorf("%s: error %#v, want profile %d field %s", tc.name, err, tc.index, tc.field)
 		}
@@ -114,11 +115,11 @@ func TestValidateNamesTheProfileAndField(t *testing.T) {
 func TestProviderReservedNamesRefused(t *testing.T) {
 	for _, name := range []string{"liveness", "readiness"} {
 		var invalid *hsm.InvalidProfile
-		if err := hsm.Validate(spec(network(name, ""))); !errors.As(err, &invalid) || invalid.Field != "name" {
+		if err := hsm.Validate(spec(network(name, "")), nil); !errors.As(err, &invalid) || invalid.Field != "name" {
 			t.Errorf("profile %s: error %v, want the name refused", name, err)
 		}
 	}
-	if err := hsm.Validate(spec(network("liveness-1", ""))); err != nil {
+	if err := hsm.Validate(spec(network("liveness-1", "")), nil); err != nil {
 		t.Errorf("a name starting with a reserved one was refused: %v", err)
 	}
 }
@@ -137,12 +138,12 @@ func vendorProfile(vendor string) v1alpha1.HsmProfile {
 
 func TestNetworkVendorProfiles(t *testing.T) {
 	for _, vendor := range []string{v1alpha1.HsmVendorUtimaco, v1alpha1.HsmVendorNShield} {
-		if err := hsm.Validate(spec(vendorProfile(vendor))); err != nil {
+		if err := hsm.Validate(spec(vendorProfile(vendor)), nil); err != nil {
 			t.Errorf("%s: valid profile refused: %v", vendor, err)
 		}
 		untagged := vendorProfile(vendor)
 		untagged.Image = "registry.example.com/sidecar" + digest
-		if err := hsm.Validate(spec(untagged)); err != nil {
+		if err := hsm.Validate(spec(untagged), nil); err != nil {
 			t.Errorf("%s: image without a tag refused: %v", vendor, err)
 		}
 	}
@@ -168,7 +169,7 @@ func TestNetworkVendorProfiles(t *testing.T) {
 		p := vendorProfile(tc.vendor)
 		tc.change(&p)
 		var invalid *hsm.InvalidProfile
-		if err := hsm.Validate(spec(p)); !errors.As(err, &invalid) || invalid.Field != tc.field {
+		if err := hsm.Validate(spec(p), nil); !errors.As(err, &invalid) || invalid.Field != tc.field {
 			t.Errorf("%s: error %v, want the field %s refused", tc.name, err, tc.field)
 		}
 	}
@@ -184,7 +185,7 @@ func TestReleasePinnedVendorsTakeNoVendorFields(t *testing.T) {
 			p := base
 			change(&p)
 			var invalid *hsm.InvalidProfile
-			if err := hsm.Validate(spec(p)); !errors.As(err, &invalid) || invalid.Field != field {
+			if err := hsm.Validate(spec(p), nil); !errors.As(err, &invalid) || invalid.Field != field {
 				t.Errorf("%s with %s: error %v, want the field refused", base.Vendor, field, err)
 			}
 		}
@@ -195,6 +196,35 @@ func serialUSB(name, node, serial string) v1alpha1.HsmProfile {
 	p := usb(name, node)
 	p.Serial = serial
 	return p
+}
+
+func TestUSBSerialsOfStoredProfiles(t *testing.T) {
+	pair := []v1alpha1.HsmProfile{usb("a", "n1.example.com"), usb("b", "n1.example.com")}
+	for _, tc := range []struct {
+		name     string
+		profiles []v1alpha1.HsmProfile
+		index    int
+	}{
+		{"stored pair without serials, unchanged", pair, -1},
+		{"stored pair, one gets a serial", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012345678"), usb("b", "n1.example.com")}, -1},
+		{"stored pair, another profile on its node without serials", append(slices.Clone(pair), serialUSB("c", "n1.example.com", "0012345679")), 0},
+		{"stored pair, one replaced by a new profile", []v1alpha1.HsmProfile{usb("a", "n1.example.com"), usb("c", "n1.example.com")}, 0},
+		{"stored pair, a new pair on another node", append(slices.Clone(pair), usb("c", "n2.example.com"), usb("d", "n2.example.com")), 2},
+		{"stored pair, duplicate serial", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n1.example.com", "0012345678")}, 0},
+		{"stored pair, serial with a dash", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012-345678"), usb("b", "n1.example.com")}, 0},
+	} {
+		err := hsm.Validate(spec(tc.profiles...), pair)
+		if tc.index < 0 {
+			if err != nil {
+				t.Errorf("%s: valid profiles refused: %v", tc.name, err)
+			}
+			continue
+		}
+		var invalid *hsm.InvalidProfile
+		if !errors.As(err, &invalid) || invalid.Index != tc.index || invalid.Field != "serial" {
+			t.Errorf("%s: error %#v, want profile %d field serial", tc.name, err, tc.index)
+		}
+	}
 }
 
 func TestUSBSerials(t *testing.T) {
@@ -223,7 +253,7 @@ func TestUSBSerials(t *testing.T) {
 		{"serial too long", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", strings.Repeat("1", 33))}, 0, "serial"},
 		{"network with serial", []v1alpha1.HsmProfile{{Name: "a", Kind: "network", Vendor: "softhsm", Serial: "0012345678"}}, 0, "serial"},
 	} {
-		err := hsm.Validate(spec(tc.profiles...))
+		err := hsm.Validate(spec(tc.profiles...), nil)
 		if tc.index < 0 {
 			if err != nil {
 				t.Errorf("%s: valid profiles refused: %v", tc.name, err)
