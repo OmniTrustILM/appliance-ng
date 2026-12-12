@@ -255,7 +255,7 @@ func TestHsmPreflight(t *testing.T) {
 	broken := utimacoProfile("cs", 1)
 	broken.Files = &map[string][]byte{"cs_pkcs11_R3.cfg": []byte("[Global]\n" + vendorCanary + "\n")}
 	out, raw = preflight(t, h, s, broken)
-	if out.Ok || out.Field == nil || *out.Field != Files || strings.Contains(raw, vendorCanary) {
+	if out.Ok || out.Field == nil || *out.Field != HsmPreflightFieldFiles || strings.Contains(raw, vendorCanary) {
 		t.Errorf("pre-flight %s, want the files at fault without their content", raw)
 	}
 	// Each pre-flight is audited with the profile name and the result, never the files or the settings.
@@ -282,7 +282,7 @@ func TestHsmPreflight(t *testing.T) {
 	if out, _ := preflight(t, h, s, withoutFiles(cs)); !out.Ok {
 		t.Errorf("pre-flight %+v of the stored files, want it passed", out)
 	}
-	if out, _ := preflight(t, h, s, withoutFiles(utimacoProfile("other", 1))); out.Ok || out.Field == nil || *out.Field != Files {
+	if out, _ := preflight(t, h, s, withoutFiles(utimacoProfile("other", 1))); out.Ok || out.Field == nil || *out.Field != HsmPreflightFieldFiles {
 		t.Errorf("pre-flight %+v of a new profile without files, want the files missing", out)
 	}
 

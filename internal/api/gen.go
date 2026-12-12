@@ -730,16 +730,16 @@ func (e HsmKind) Valid() bool {
 
 // Defines values for HsmPreflightResultField.
 const (
-	Files    HsmPreflightResultField = "files"
-	Settings HsmPreflightResultField = "settings"
+	HsmPreflightFieldFiles    HsmPreflightResultField = "files"
+	HsmPreflightFieldSettings HsmPreflightResultField = "settings"
 )
 
 // Valid indicates whether the value is a known member of the HsmPreflightResultField enum.
 func (e HsmPreflightResultField) Valid() bool {
 	switch e {
-	case Files:
+	case HsmPreflightFieldFiles:
 		return true
-	case Settings:
+	case HsmPreflightFieldSettings:
 		return true
 	default:
 		return false

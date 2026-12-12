@@ -5215,6 +5215,7 @@ components:
         field:
           type: string
           enum: [files, settings]
+          x-enum-varnames: [HsmPreflightFieldFiles, HsmPreflightFieldSettings]
           description: What the first failed check concerns; absent when every check passed.
         name:
           type: string

@@ -127,11 +127,19 @@ func validateUSB(spec *v1alpha1.ApplianceSpec, previous []v1alpha1.HsmProfile, p
 		return "serial", "serial must be at most 32 digits"
 	case p.Serial == "" && needsSerial(spec, previous, p):
 		return "serial", "every usb profile of a node with two or more needs its device's serial once one has a serial or a profile is added"
-	case p.Serial != "" && countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Serial == p.Serial }) > 1:
+	case p.Serial != "" && countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Serial != "" && sameSerial(q.Serial, p.Serial) }) > 1:
 		return "serial", "duplicate serial"
 	}
 	return "", ""
 }
+
+// sameSerial tells whether a and b name one device: a YubiHSM's serial reads the same with or without leading zeros.
+func sameSerial(a, b string) bool {
+	return trimZeros(a) == trimZeros(b)
+}
+
+// trimZeros is the serial without its leading zeros, empty for an all-zero serial.
+func trimZeros(serial string) string { return strings.TrimLeft(serial, "0") }
 
 // needsSerial tells whether the usb profile p shares its node with another usb profile and must name its device: when
 // a usb profile of that node has a serial, or spec places a usb profile on that node that previous does not.
