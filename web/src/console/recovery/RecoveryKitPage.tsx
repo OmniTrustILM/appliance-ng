@@ -29,6 +29,7 @@ function KitState({ kit, downloaded, onConfirmed }: Readonly<{ kit: Kit; downloa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [loaded] = useState(kit.issuance);
+  const [now] = useState(Date.now);
   const confirmed = kit.confirmed && (downloaded === undefined || kit.issuance === downloaded);
 
   async function confirm() {
@@ -52,6 +53,11 @@ function KitState({ kit, downloaded, onConfirmed }: Readonly<{ kit: Kit; downloa
         </p>
       )}
       {kit.recipient && <p className="mt-1 break-all font-mono text-[13px] text-content-muted">Backup key {kit.recipient}</p>}
+      {kit.talosconfigNotAfter && new Date(kit.talosconfigNotAfter).getTime() <= now && (
+        <div className="mt-4">
+          <Alert tone="warning">The talosconfig in this kit has expired. Issue the kit again below.</Alert>
+        </div>
+      )}
       {kit.reissueRecommended && (
         <div className="mt-4">
           <Alert tone="warning">

@@ -2363,6 +2363,8 @@ export interface components {
             leader?: string;
             /** @description The host name of the node that runs the database primary; absent while it is not known. */
             databasePrimary?: string;
+            /** @description The release of the manager is Secure Boot-capable, so a node that reports Secure Boot disabled runs it unenforced. */
+            signedRelease?: boolean;
             /** @description The nodes of the cluster, the first node first. */
             nodes: components["schemas"]["ClusterNodeState"][];
             join?: components["schemas"]["NodeJoin"];

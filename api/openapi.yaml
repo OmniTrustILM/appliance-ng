@@ -3787,6 +3787,9 @@ components:
         databasePrimary:
           type: string
           description: The host name of the node that runs the database primary; absent while it is not known.
+        signedRelease:
+          type: boolean
+          description: The release of the manager is Secure Boot-capable, so a node that reports Secure Boot disabled runs it unenforced.
         nodes:
           type: array
           description: The nodes of the cluster, the first node first.

@@ -241,6 +241,7 @@ func applyClusterObservation(a *v1alpha1.Appliance, obs clusterObservation) {
 		}
 	}
 	st.Nodes, st.Leader, st.DatabasePrimary = nodes, obs.leader, obs.primary
+	st.SignedRelease = obs.signingKey != ""
 	status, reason, message := clusterHealth(a.Spec.Cluster.Nodes, nodes)
 	setCondition(a, v1alpha1.ConditionClusterHealthy, status, reason, message)
 }

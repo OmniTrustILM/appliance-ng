@@ -478,8 +478,9 @@ func TestGetCluster(t *testing.T) {
 	s := h.signIn()
 	a := createAppliance(t, v1alpha1.SetupComplete)
 	if state := getCluster(t, h, s); len(state.Nodes) != 1 || state.Nodes[0].HostName != "appliance.example.com" ||
-		state.Nodes[0].Role != ClusterNodeStateRoleVoting || state.Nodes[0].Ready || state.Join != nil || state.Health != nil || state.Address != nil {
-		t.Errorf("state %+v, want the first node only, not observed yet", state)
+		state.Nodes[0].Role != ClusterNodeStateRoleVoting || state.Nodes[0].Ready || state.Join != nil || state.Health != nil || state.Address != nil ||
+		state.SignedRelease == nil || *state.SignedRelease {
+		t.Errorf("state %+v, want the first node only, not observed yet, on an unsigned release", state)
 	}
 
 	a.Spec.Cluster.Address.Virtual, a.Spec.Cluster.Address.Console = "192.0.2.100", "192.0.2.101"
@@ -495,7 +496,7 @@ func TestGetCluster(t *testing.T) {
 			Message: "copies behind: ilm2.example.com", LastTransitionTime: started,
 		}}
 		st.Cluster = &v1alpha1.ClusterStatus{
-			AddressHolder: "appliance.example.com", ConsoleAddressHolder: "ilm2.example.com", Leader: "appliance.example.com", DatabasePrimary: "ilm2.example.com",
+			AddressHolder: "appliance.example.com", ConsoleAddressHolder: "ilm2.example.com", Leader: "appliance.example.com", DatabasePrimary: "ilm2.example.com", SignedRelease: true,
 			Replacing: "ilm4.example.com",
 			Nodes: []v1alpha1.NodeStatus{
 				{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleWorker, Address: "192.0.2.12", Ready: true, Talos: "v1.14.5",
@@ -512,7 +513,7 @@ func TestGetCluster(t *testing.T) {
 	})
 	state := getCluster(t, h, s)
 	if deref(state.Address.Virtual) != "192.0.2.100" || deref(state.Address.Console) != "192.0.2.101" || deref(state.Holder) != "appliance.example.com" ||
-		deref(state.ConsoleHolder) != "ilm2.example.com" || deref(state.Leader) != "appliance.example.com" || deref(state.DatabasePrimary) != "ilm2.example.com" {
+		deref(state.ConsoleHolder) != "ilm2.example.com" || deref(state.Leader) != "appliance.example.com" || deref(state.DatabasePrimary) != "ilm2.example.com" || state.SignedRelease == nil || !*state.SignedRelease {
 		t.Errorf("state %+v, want the address and the shared roles", state)
 	}
 	if got := state.Nodes; len(got) != 2 || got[0].HostName != "appliance.example.com" || got[1].HostName != "ilm2.example.com" {

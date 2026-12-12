@@ -2045,6 +2045,9 @@ type ClusterState struct {
 
 	// Replacing The host name of the replaced voting node whose replacement has not joined yet; absent while no replacement is pending.
 	Replacing *string `json:"replacing,omitempty"`
+
+	// SignedRelease The release of the manager is Secure Boot-capable, so a node that reports Secure Boot disabled runs it unenforced.
+	SignedRelease *bool `json:"signedRelease,omitempty"`
 }
 
 // ComponentTagWarning defines model for ComponentTagWarning.

@@ -1336,6 +1336,11 @@ spec:
                       Replacing is the host name of a voting node a replace took out of the cluster nodes, until a voting node joins
                       in its place; the platform keeps the sizing of the replaced node until then.
                     type: string
+                  signedRelease:
+                    description: |-
+                      SignedRelease is whether the manager's release is Secure Boot-capable: it names a signing key, so a node that
+                      reports Secure Boot disabled runs it unenforced.
+                    type: boolean
                 type: object
               conditions:
                 items:

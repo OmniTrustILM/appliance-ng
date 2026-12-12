@@ -93,7 +93,7 @@ func (s *Server) GetCluster(ctx context.Context, _ GetClusterRequestObject) (Get
 	out := ClusterState{
 		Address: clusterAddress(a.Spec.Cluster.Address), Holder: optional(st.AddressHolder),
 		ConsoleHolder: optional(st.ConsoleAddressHolder), AddressChange: addressChange(st.AddressChange),
-		Leader: optional(st.Leader), DatabasePrimary: optional(st.DatabasePrimary), Join: nodeJoin(st.Join), Action: nodeAction(st.Action),
+		Leader: optional(st.Leader), DatabasePrimary: optional(st.DatabasePrimary), SignedRelease: &st.SignedRelease, Join: nodeJoin(st.Join), Action: nodeAction(st.Action),
 		Replacing: optional(st.Replacing), Release: optional(a.Status.Versions.Appliance), Nodes: make([]ClusterNodeState, 0, len(a.Spec.Cluster.Nodes)),
 	}
 	for _, entry := range a.Spec.Cluster.Nodes {
