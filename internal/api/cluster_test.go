@@ -478,9 +478,8 @@ func TestGetCluster(t *testing.T) {
 	s := h.signIn()
 	a := createAppliance(t, v1alpha1.SetupComplete)
 	if state := getCluster(t, h, s); len(state.Nodes) != 1 || state.Nodes[0].HostName != "appliance.example.com" ||
-		state.Nodes[0].Role != ClusterNodeStateRoleVoting || state.Nodes[0].Ready || state.Join != nil || state.Health != nil || state.Address != nil ||
-		state.SignedRelease == nil || *state.SignedRelease {
-		t.Errorf("state %+v, want the first node only, not observed yet, on an unsigned release", state)
+		state.Nodes[0].Role != ClusterNodeStateRoleVoting || state.Nodes[0].Ready || state.Join != nil || state.Health != nil || state.Address != nil {
+		t.Errorf("state %+v, want the first node only, not observed yet", state)
 	}
 
 	a.Spec.Cluster.Address.Virtual, a.Spec.Cluster.Address.Console = "192.0.2.100", "192.0.2.101"
@@ -496,13 +495,14 @@ func TestGetCluster(t *testing.T) {
 			Message: "copies behind: ilm2.example.com", LastTransitionTime: started,
 		}}
 		st.Cluster = &v1alpha1.ClusterStatus{
-			AddressHolder: "appliance.example.com", ConsoleAddressHolder: "ilm2.example.com", Leader: "appliance.example.com", DatabasePrimary: "ilm2.example.com", SignedRelease: true,
+			AddressHolder: "appliance.example.com", ConsoleAddressHolder: "ilm2.example.com", Leader: "appliance.example.com", DatabasePrimary: "ilm2.example.com",
 			Replacing: "ilm4.example.com",
 			Nodes: []v1alpha1.NodeStatus{
+				{HostName: "appliance.example.com", Ready: true},
 				{HostName: "ilm2.example.com", Role: v1alpha1.NodeRoleWorker, Address: "192.0.2.12", Ready: true, Talos: "v1.14.5",
 					Kubernetes: "v1.37.1", CPUs: 4, MemoryBytes: 8 << 30, DataVolume: &v1alpha1.VolumeStatus{SizeBytes: 100, FreeBytes: 50},
 					Tags: []string{"hsm"}, CopyBehind: true, ConfigPending: true, SecureBoot: "disabled", Encryption: "node-key",
-					SigningKeyFingerprint: "AA:BB"},
+					SigningKeyFingerprint: "AA:BB", PCRKeyFingerprint: "CC:DD"},
 				{HostName: "gone.example.com", Ready: true},
 			},
 			Join: &v1alpha1.NodeJoin{StartedAt: started, StartedBy: testUser, Nodes: []v1alpha1.JoiningNode{{
@@ -513,17 +513,20 @@ func TestGetCluster(t *testing.T) {
 	})
 	state := getCluster(t, h, s)
 	if deref(state.Address.Virtual) != "192.0.2.100" || deref(state.Address.Console) != "192.0.2.101" || deref(state.Holder) != "appliance.example.com" ||
-		deref(state.ConsoleHolder) != "ilm2.example.com" || deref(state.Leader) != "appliance.example.com" || deref(state.DatabasePrimary) != "ilm2.example.com" || state.SignedRelease == nil || !*state.SignedRelease {
+		deref(state.ConsoleHolder) != "ilm2.example.com" || deref(state.Leader) != "appliance.example.com" || deref(state.DatabasePrimary) != "ilm2.example.com" {
 		t.Errorf("state %+v, want the address and the shared roles", state)
 	}
 	if got := state.Nodes; len(got) != 2 || got[0].HostName != "appliance.example.com" || got[1].HostName != "ilm2.example.com" {
 		t.Fatalf("nodes %+v, want the nodes of the spec in its order", got)
 	}
+	if first := state.Nodes[0]; !first.Ready || first.PcrKeyFingerprint != nil {
+		t.Errorf("first node %+v, want it observed without a PCR key", first)
+	}
 	n := state.Nodes[1]
 	if n.Role != ClusterNodeStateRoleWorker || !n.Ready || n.EtcdHealthy || deref(n.Talos) != "v1.14.5" || deref(n.Kubernetes) != "v1.37.1" ||
 		n.Cpus == nil || *n.Cpus != 4 || n.MemoryBytes == nil || *n.MemoryBytes != 8<<30 || n.DataVolume == nil || n.DataVolume.FreeBytes != 50 ||
 		!slices.Equal(n.Tags, []string{"hsm"}) || !n.CopyBehind || !n.ConfigPending || deref(n.Address) != "192.0.2.12" ||
-		deref(n.SecureBoot) != "disabled" || deref(n.Encryption) != "node-key" || deref(n.SigningKeyFingerprint) != "AA:BB" {
+		deref(n.SecureBoot) != "disabled" || deref(n.Encryption) != "node-key" || deref(n.SigningKeyFingerprint) != "AA:BB" || deref(n.PcrKeyFingerprint) != "CC:DD" {
 		t.Errorf("node %+v", n)
 	}
 	j := state.Join
