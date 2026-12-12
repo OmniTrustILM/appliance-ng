@@ -43,8 +43,8 @@ func (e *InvalidProfile) Error() string {
 // Validate reports, as an *InvalidProfile, the first rule the profiles of spec break: names are unique, the vendor
 // fits the kind, a USB profile names a node of the cluster and no tag, a network profile names a tag some node
 // carries, or none, a serial, which only a USB profile takes, names one device only and is set on each USB profile of
-// a node with two or more when spec places a USB profile on it that previous, the stored profiles, does not, the
-// secretRef is a Secret name rather than a PIN, and no name is one the provider reserves. A
+// a node with two or more once one of them has a serial or spec places a USB profile on it that previous, the stored
+// profiles, does not, the secretRef is a Secret name rather than a PIN, and no name is one the provider reserves. A
 // profile of a vendor the release pins (yubihsm, softhsm) takes no image, settings or filesRef; any other names its
 // sidecar image by digest, and only settings its vendor takes, with valid values.
 func Validate(spec *v1alpha1.ApplianceSpec, previous []v1alpha1.HsmProfile) error {
@@ -126,7 +126,7 @@ func validateUSB(spec *v1alpha1.ApplianceSpec, previous []v1alpha1.HsmProfile, p
 	case p.Serial != "" && !serialPattern.MatchString(p.Serial):
 		return "serial", "serial must be at most 32 digits"
 	case p.Serial == "" && needsSerial(spec, previous, p):
-		return "serial", "a node with two or more usb profiles needs the serial of each device"
+		return "serial", "every usb profile of a node with two or more needs its device's serial once one has a serial or a profile is added"
 	case p.Serial != "" && countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Serial == p.Serial }) > 1:
 		return "serial", "duplicate serial"
 	}
@@ -134,15 +134,13 @@ func validateUSB(spec *v1alpha1.ApplianceSpec, previous []v1alpha1.HsmProfile, p
 }
 
 // needsSerial tells whether the usb profile p shares its node with another usb profile and must name its device: when
-// spec places a usb profile on that node that previous does not, or p had a serial there before.
+// a usb profile of that node has a serial, or spec places a usb profile on that node that previous does not.
 func needsSerial(spec *v1alpha1.ApplianceSpec, previous []v1alpha1.HsmProfile, p v1alpha1.HsmProfile) bool {
 	if countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Node == p.Node }) < 2 {
 		return false
 	}
-	hadSerial := slices.ContainsFunc(previous, func(r v1alpha1.HsmProfile) bool {
-		return r.Kind == v1alpha1.HsmKindUSB && r.Name == p.Name && r.Node == p.Node && r.Serial != ""
-	})
-	return hadSerial || placesNewUSB(spec, previous, p.Node)
+	anySerial := countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Node == p.Node && q.Serial != "" }) > 0
+	return anySerial || placesNewUSB(spec, previous, p.Node)
 }
 
 // placesNewUSB tells whether spec places a usb profile on node that previous does not place on it.

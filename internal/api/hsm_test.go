@@ -848,8 +848,7 @@ func TestHsmSerialRoundTrip(t *testing.T) {
 }
 
 // TestHsmPutKeepsAStoredPairWithoutSerials saves a node's two usb profiles stored without serials while they stay on
-// it, so that their serials can be added one edit at a time, and refuses another profile on the node until each has
-// one.
+// it unchanged, refuses a serial on one of them alone or another profile on the node, and takes both serials at once.
 func TestHsmPutKeepsAStoredPairWithoutSerials(t *testing.T) {
 	h := newHarness(t)
 	s := h.signIn()
@@ -863,16 +862,27 @@ func TestHsmPutKeepsAStoredPairWithoutSerials(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{usbProfile("yubi-1", ptr(hsmPIN)), usbProfile("yubi-2", nil)}), http.StatusAccepted)
-	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", nil), usbProfile("yubi-2", nil)}), http.StatusAccepted)
-	if spec := getAppliance(t).Spec.Hsm; len(spec) != 2 || spec[0].Serial != "0012345678" || spec[1].Serial != "" {
-		t.Fatalf("spec.hsm %+v, want the serial of yubi-1 only", spec)
+
+	for _, tc := range []struct {
+		name  string
+		items []HsmProfileUpdate
+		field string
+	}{
+		{"one serial alone", []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", nil), usbProfile("yubi-2", nil)}, "items[1].serial"},
+		{"another profile on the node", []HsmProfileUpdate{
+			usbProfile("yubi-1", nil), usbProfile("yubi-2", nil), serialProfile("yubi-3", "0012345679", ptr(hsmPIN))}, "items[0].serial"},
+	} {
+		rec := putHsm(t, h, s, tc.items)
+		wantStatus(t, rec, http.StatusBadRequest)
+		var e Error
+		decode(t, rec, &e)
+		if e.Field == nil || *e.Field != tc.field {
+			t.Errorf("%s: answer %+v, want field %s", tc.name, e, tc.field)
+		}
 	}
 
-	rec := putHsm(t, h, s, []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", nil), usbProfile("yubi-2", nil), serialProfile("yubi-3", "0012345679", ptr(hsmPIN))})
-	wantStatus(t, rec, http.StatusBadRequest)
-	var e Error
-	decode(t, rec, &e)
-	if e.Field == nil || *e.Field != "items[1].serial" {
-		t.Errorf("answer %+v, want field items[1].serial", e)
+	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{serialProfile("yubi-1", "0012345678", nil), serialProfile("yubi-2", "0012345679", nil)}), http.StatusAccepted)
+	if spec := getAppliance(t).Spec.Hsm; len(spec) != 2 || spec[0].Serial != "0012345678" || spec[1].Serial != "0012345679" {
+		t.Fatalf("spec.hsm %+v, want both serials", spec)
 	}
 }

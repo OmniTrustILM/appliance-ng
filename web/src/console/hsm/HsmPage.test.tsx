@@ -103,26 +103,77 @@ describe('HsmPage', () => {
     }]));
   });
 
-  it('saves an edit of a USB profile that shares its node with another one without serials, with or without a serial', async () => {
+  it('saves an edit of one of a stored pair of USB profiles without serials unchanged', async () => {
     const pair = [yubi, { ...yubi, name: 'yubi-2' }];
     const { sent } = stubApi({ [`GET ${HSM}`]: list(pair), 'GET /appliance/api/v1/cluster': [200, cluster], [`PUT ${HSM}`]: [202] });
     render(<HsmPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
     const save = screen.getByRole('button', { name: 'Save the profile' });
-    expect(save).toBeEnabled();
     await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm2.example.com');
     await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
     expect(save).toBeEnabled();
+    expect(screen.queryByLabelText('Serial number of yubi-2')).not.toBeInTheDocument();
+    await userEvent.click(save);
+    await screen.findByRole('heading', { name: 'Add an HSM profile' });
+    expect(sent[`PUT ${HSM}`]).toEqual([{
+      items: [
+        { name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com' },
+        { name: 'yubi-2', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com' },
+      ],
+      version: 'v1',
+    }]);
+  });
+
+  it('needs the serials of both of a stored pair once one gets a serial', async () => {
+    const pair = [yubi, { ...yubi, name: 'yubi-2' }];
+    const { sent } = stubApi({ [`GET ${HSM}`]: list(pair), 'GET /appliance/api/v1/cluster': [200, cluster], [`PUT ${HSM}`]: [202] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
+    const save = screen.getByRole('button', { name: 'Save the profile' });
     await userEvent.type(screen.getByLabelText('Serial number'), '0012345678');
+    expect(save).toBeDisabled();
+    const other = screen.getByLabelText('Serial number of yubi-2');
+    expect(other).toBeRequired();
+    await userEvent.type(other, '0012-345679');
+    expect(save).toBeDisabled();
+    await userEvent.clear(other);
+    await userEvent.type(other, ' 0012345679 ');
+    expect(save).toBeEnabled();
     await userEvent.click(save);
     await screen.findByRole('heading', { name: 'Add an HSM profile' });
     expect(sent[`PUT ${HSM}`]).toEqual([{
       items: [
         { name: 'yubi-1', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', serial: '0012345678' },
-        { name: 'yubi-2', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com' },
+        { name: 'yubi-2', kind: 'usb', vendor: 'yubihsm', node: 'ilm1.example.com', serial: '0012345679' },
       ],
       version: 'v1',
     }]);
+  });
+
+  it('keeps the serial of a USB profile that shares its node with another one with a serial', async () => {
+    const pair = [{ ...yubi, serial: '0012345678' }, { ...yubi, name: 'yubi-2', serial: '0012345679' }];
+    stubApi({ [`GET ${HSM}`]: list(pair), 'GET /appliance/api/v1/cluster': [200, cluster] });
+    render(<HsmPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit yubi-1' }));
+    const save = screen.getByRole('button', { name: 'Save the profile' });
+    expect(save).toBeEnabled();
+    await userEvent.clear(screen.getByLabelText('Serial number'));
+    expect(save).toBeDisabled();
+    expect(screen.queryByLabelText('Serial number of yubi-2')).not.toBeInTheDocument();
+  });
+
+  it('needs the serials of a new USB profile and of the profile without a serial on its node', async () => {
+    stubApi({ [`GET ${HSM}`]: list([yubi]), 'GET /appliance/api/v1/cluster': [200, cluster] });
+    render(<HsmPage />);
+    await screen.findByText('yubi-1');
+    const submit = screen.getByRole('button', { name: 'Add the profile' });
+    await userEvent.type(screen.getByLabelText('Name'), 'yubi-2');
+    await userEvent.type(screen.getByLabelText('PIN'), '0001password');
+    await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
+    await userEvent.type(screen.getByLabelText('Serial number'), '0012345679');
+    expect(submit).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Serial number of yubi-1'), '0012345678');
+    expect(submit).toBeEnabled();
   });
 
   it('needs the serial number of a USB profile moved to a node that has another USB profile', async () => {
@@ -134,6 +185,8 @@ describe('HsmPage', () => {
     await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
     expect(save).toBeDisabled();
     await userEvent.type(screen.getByLabelText('Serial number'), '0012345679');
+    expect(save).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Serial number of yubi-1'), '0012345678');
     expect(save).toBeEnabled();
   });
 

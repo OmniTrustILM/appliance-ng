@@ -3199,7 +3199,7 @@ export interface components {
             kind: components["schemas"]["HsmKind"];
             vendor: components["schemas"]["HsmVendor"];
             node?: string;
-            /** @description The serial number of a usb device, in digits; needed on every usb profile of a node with two or more when the save places a usb profile on that node, and on a profile there that has one already. */
+            /** @description The serial number of a usb device, in digits; needed on every usb profile of a node with two or more once one of them has a serial or the save places a usb profile on that node. */
             serial?: string;
             nodeTag?: string;
             /** @description The PIN; needed for a new profile, kept when absent on an edit. Never returned. */

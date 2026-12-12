@@ -2305,7 +2305,7 @@ type HsmProfileUpdate struct {
 	// RemoveFiles The names of stored vendor files of a utimaco or nshield profile to remove; a name not stored is ignored. A required file can only be removed when `files` supplies one again.
 	RemoveFiles *[]string `json:"removeFiles,omitempty"`
 
-	// Serial The serial number of a usb device, in digits; needed on every usb profile of a node with two or more when the save places a usb profile on that node, and on a profile there that has one already.
+	// Serial The serial number of a usb device, in digits; needed on every usb profile of a node with two or more once one of them has a serial or the save places a usb profile on that node.
 	Serial   *string            `json:"serial,omitempty"`
 	Settings *map[string]string `json:"settings,omitempty"`
 	Vendor   HsmVendor          `json:"vendor"`

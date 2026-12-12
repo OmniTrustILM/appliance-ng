@@ -206,7 +206,11 @@ func TestUSBSerialsOfStoredProfiles(t *testing.T) {
 		index    int
 	}{
 		{"stored pair without serials, unchanged", pair, -1},
-		{"stored pair, one gets a serial", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012345678"), usb("b", "n1.example.com")}, -1},
+		{"stored pair, one gets a serial", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012345678"), usb("b", "n1.example.com")}, 1},
+		{"stored pair, both get serials", []v1alpha1.HsmProfile{
+			serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n1.example.com", "0012345679")}, -1},
+		{"stored pair, a new profile on its node with all serials", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012345678"),
+			serialUSB("b", "n1.example.com", "0012345679"), serialUSB("c", "n1.example.com", "0012345680")}, -1},
 		{"stored pair, another profile on its node without serials", append(slices.Clone(pair), serialUSB("c", "n1.example.com", "0012345679")), 0},
 		{"stored pair, one replaced by a new profile", []v1alpha1.HsmProfile{usb("a", "n1.example.com"), usb("c", "n1.example.com")}, 0},
 		{"stored pair, a new pair on another node", append(slices.Clone(pair), usb("c", "n2.example.com"), usb("d", "n2.example.com")), 2},
@@ -236,6 +240,9 @@ func TestUSBSerialStaysOnceSet(t *testing.T) {
 	}{
 		{"pair with serials, unchanged", stored, -1},
 		{"pair with serials, one serial cleared", []v1alpha1.HsmProfile{usb("a", "n1.example.com"), stored[1]}, 0},
+		{"pair with serials, both serials cleared", []v1alpha1.HsmProfile{usb("a", "n1.example.com"), usb("b", "n1.example.com")}, -1},
+		{"pair with serials, both cleared and a new profile on its node", []v1alpha1.HsmProfile{
+			usb("a", "n1.example.com"), usb("b", "n1.example.com"), usb("c", "n1.example.com")}, 0},
 		{"single profile, serial cleared", []v1alpha1.HsmProfile{usb("a", "n1.example.com")}, -1},
 	} {
 		err := hsm.Validate(spec(tc.profiles...), stored)

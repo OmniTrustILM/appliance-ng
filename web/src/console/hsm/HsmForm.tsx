@@ -116,9 +116,41 @@ function formProfile(v: Readonly<{ name: string; kind: Kind; vendor: HsmProfile[
   } as HsmProfile;
 }
 
+const serialPattern = /^\d{1,32}$/;
+
+/**
+ * Two YubiHSMs on one node are told apart by their serial numbers: once one USB profile of a node has a serial, or a
+ * profile is new on it, each USB profile there needs one. A stored pair without serials keeps going unchanged, so
+ * that an edit can add the serials of both at once. Gives whether this profile needs a serial and the other USB
+ * profiles of its node that need one entered.
+ */
+function serialRule(profiles: readonly HsmProfile[], editing: HsmProfile | undefined, usb: boolean, node: string, serial: string) {
+  const others = usb ? profiles.filter((p) => p.kind === 'usb' && p.node === node && p.name !== editing?.name) : [];
+  const placed = editing?.kind === 'usb' && editing.node === node;
+  const applies = others.length > 0 && (!placed || Boolean(serial.trim() || editing?.serial) || others.some((p) => p.serial));
+  return { needsSerial: applies, unnamed: applies ? others.filter((p) => !p.serial) : [] };
+}
+
+/** Whether a serial the save needs, this profile's or another's, is missing or not digits. */
+function lacksSerials(needsSerial: boolean, serial: string, others: readonly string[]) {
+  return (needsSerial && !serialPattern.test(serial.trim())) || others.some((s) => !serialPattern.test(s.trim()));
+}
+
+/** The serials entered for the other profiles of the node, by profile name. */
+function serialsOf(unnamed: readonly HsmProfile[], entered: ReadonlyMap<string, string>) {
+  return new Map(unnamed.map((p) => [p.name, entered.get(p.name)?.trim() ?? '']));
+}
+
+/** The list a save sends: `changed` in place of the edited profile or added, the others with the serials entered for them. */
+function savedItems(profiles: readonly HsmProfile[], editing: string | undefined, changed: components['schemas']['HsmProfileUpdate'], serials: ReadonlyMap<string, string>) {
+  const others = profiles.map((p) => toUpdate({ ...p, serial: serials.get(p.name) ?? p.serial }));
+  if (editing === undefined) return [...others, changed];
+  return others.map((p) => (p.name === editing ? changed : p));
+}
+
 /** Whether the form misses a value the save needs. */
-function incomplete(v: Readonly<{ name: string; usb: boolean; node: string; needsSerial: boolean; serial: string; needsPin: boolean; pin: string; needsVendorInput: boolean; losesKeys: boolean; keysLost: boolean }>) {
-  return !v.name.trim() || (v.usb && !v.node) || (v.needsSerial && !v.serial.trim()) || (v.needsPin && !v.pin) || v.needsVendorInput || (v.losesKeys && !v.keysLost);
+function incomplete(v: Readonly<{ name: string; usb: boolean; node: string; missingSerial: boolean; needsPin: boolean; pin: string; needsVendorInput: boolean; losesKeys: boolean; keysLost: boolean }>) {
+  return !v.name.trim() || (v.usb && !v.node) || v.missingSerial || (v.needsPin && !v.pin) || v.needsVendorInput || (v.losesKeys && !v.keysLost);
 }
 
 /** Adds an HSM profile or, when `editing`, changes one; the PIN is never shown, and an empty one keeps the stored PIN. */
@@ -136,6 +168,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const [removed, setRemoved] = useState<string[]>([]);
   const [node, setNode] = useState(initial.node);
   const [serial, setSerial] = useState(initial.serial);
+  const [otherSerials, setOtherSerials] = useState<ReadonlyMap<string, string>>(new Map());
   const [nodeTag, setNodeTag] = useState(initial.nodeTag);
   const [pin, setPin] = useState('');
   const [keysLost, setKeysLost] = useState(false);
@@ -147,10 +180,8 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
   const nodeNames = nodes.map((n) => n.hostName);
   const missingNode = node && !nodeNames.includes(node);
   const tags = tagChoices(nodes, nodeTag);
-  // Two YubiHSMs on one node are told apart by their serial numbers. A profile that stays on its node keeps going
-  // without one, so that the serials of a stored pair can be added one edit at a time.
-  const placed = editing?.kind === 'usb' && editing.node === node;
-  const needsSerial = usb && !placed && profiles.some((p) => p.kind === 'usb' && p.node === node && p.name !== editing?.name);
+  const { needsSerial, unnamed } = serialRule(profiles, editing, usb, node, serial);
+  const missingSerial = lacksSerials(needsSerial, serial, unnamed.map((p) => otherSerials.get(p.name) ?? ''));
   const vendor: HsmProfile['vendor'] = usb ? 'yubihsm' : networkVendor;
   const { keepsPin, fixedPin } = pinRules(editing, kind, vendor);
   const needsPin = !keepsPin;
@@ -219,9 +250,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
     const changed = { ...toUpdate(profile), ...(pin && !fixedPin && { pin }), ...(files && { files }), ...(removeFiles.length > 0 && { removeFiles }) };
     const warnings = vendorProfile && needsPreflight(profile, Boolean(files) || removeFiles.length > 0) ? await preflight(changed) : [];
     if (!warnings) return setBusy(false);
-    const items = editing
-      ? profiles.map((p) => (p.name === editing.name ? changed : toUpdate(p)))
-      : [...profiles.map(toUpdate), changed];
+    const items = savedItems(profiles, editing?.name, changed, serialsOf(unnamed, otherSerials));
     const result = await attempt(() => api.PUT('/hsm', { body: { items, version } }));
     setBusy(false);
     if (!result) return setError(unreachable);
@@ -288,6 +317,11 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
           error={fieldErrors.serial} autoComplete="off" spellCheck={false}
           hint="The serial number of the YubiHSM, in digits, as the device reports it over USB; needed when the profile goes to a node that has another USB HSM." />
       )}
+      {unnamed.map((p) => (
+        <Field key={p.name} label={`Serial number of ${p.name}`} name={`serial-${p.name}`} value={otherSerials.get(p.name) ?? ''} required
+          onChange={(event) => setOtherSerials((current) => new Map(current).set(p.name, event.target.value))} autoComplete="off" spellCheck={false}
+          hint="Each USB profile of the node needs the serial number of its device." />
+      ))}
       {vendorProfile && (
         <VendorFields vendor={vendor} image={image} settings={settings} chosen={chosen} stored={stored}
           removed={removed} onRemove={(file, remove) => setRemoved((current) => (remove ? [...current, file] : current.filter((n) => n !== file)))}
@@ -309,7 +343,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
           checked={keysLost} onChange={(event) => setKeysLost(event.target.checked)} />
       )}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button type="submit" busy={busy} disabled={incomplete({ name, usb, node, needsSerial, serial, needsPin, pin, needsVendorInput, losesKeys, keysLost })}>
+        <Button type="submit" busy={busy} disabled={incomplete({ name, usb, node, missingSerial, needsPin, pin, needsVendorInput, losesKeys, keysLost })}>
           {editing ? 'Save the profile' : 'Add the profile'}
         </Button>
         {editing && <Button variant="secondary" onClick={onCancel}>Cancel</Button>}
