@@ -822,6 +822,10 @@ type ClusterStatus struct {
 	// DatabasePrimary is the node that runs the PostgreSQL primary.
 	// +optional
 	DatabasePrimary string `json:"databasePrimary,omitempty"`
+	// SignedRelease is whether the manager's release is Secure Boot-capable: it names a signing key, so a node that
+	// reports Secure Boot disabled runs it unenforced.
+	// +optional
+	SignedRelease bool `json:"signedRelease,omitempty"`
 }
 
 // AddressInUse returns the cluster address clients are given: the address of the latest change once it is done, until

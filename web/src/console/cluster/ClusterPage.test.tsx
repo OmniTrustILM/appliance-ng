@@ -110,6 +110,22 @@ describe('ClusterPage', () => {
     expect(rows[1]).not.toHaveTextContent(/Secure Boot is not enforced on this node/i);
   });
 
+  it('warns that a Secure Boot-capable image runs with Secure Boot disabled only on a signed release', async () => {
+    const disabled = { ...first, secureBoot: 'disabled' };
+    const warning = /Secure Boot-capable image running with Secure Boot disabled/i;
+    stubApi({ [CLUSTER]: [200, cluster({ nodes: [disabled], signedRelease: true })] });
+    const { unmount } = renderPage();
+    const row = (await screen.findAllByRole('row'))[1];
+    expect(row).toHaveTextContent(warning);
+    expect(row).not.toHaveTextContent(/Secure Boot is not enforced on this node/i);
+    unmount();
+    stubApi({ [CLUSTER]: [200, cluster({ nodes: [disabled], signedRelease: false })] });
+    renderPage();
+    const plain = (await screen.findAllByRole('row'))[1];
+    expect(plain).toHaveTextContent(/Secure Boot is not enforced on this node/i);
+    expect(plain).not.toHaveTextContent(warning);
+  });
+
   it('shows how each node encrypts its volumes and flags one that a copy of its disk opens', async () => {
     const nodeKey = { ...first, hostName: 'ilm2.example.com', encryption: 'node-key' };
     const none = { ...first, hostName: 'ilm3.example.com', encryption: 'none' };

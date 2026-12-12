@@ -261,6 +261,13 @@ describe('DashboardPage', () => {
     expect(await screen.findByText(/talosconfig in the recovery kit has expired/i)).toBeInTheDocument();
   });
 
+  it('reports the expired talosconfig before an out-of-date kit', async () => {
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, recoveryKit: { issued: true, confirmed: false, outOfDate: true, talosconfigNotAfter: '2020-01-01T00:00:00Z' } }] });
+    renderPage();
+    expect(await screen.findByText(/talosconfig in the recovery kit has expired/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Recovery kit out of date/)).not.toBeInTheDocument();
+  });
+
   it('does not warn about a recovery kit valid for longer than 30 days', async () => {
     const later = new Date(Date.now() + 200 * 24 * 60 * 60 * 1000).toISOString();
     stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, recoveryKit: { issued: true, confirmed: true, talosconfigNotAfter: later } }] });

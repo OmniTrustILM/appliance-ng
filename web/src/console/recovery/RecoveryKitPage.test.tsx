@@ -47,6 +47,41 @@ describe('RecoveryKitPage', () => {
     expect(await screen.findByText(/cluster address or the voting nodes changed since this kit was issued/i)).toBeInTheDocument();
   });
 
+  it('shows the expired talosconfig above the out-of-date kit', async () => {
+    stubApi({ 'GET /appliance/api/v1/recovery-kit': [200, { ...confirmed, outOfDate: true, talosconfigNotAfter: '2020-01-01T00:00:00Z' }] });
+    renderPage();
+    const expired = await screen.findByText(/talosconfig in this kit has expired/i);
+    const outOfDate = screen.getByText(/Recovery kit out of date/);
+    expect(expired.compareDocumentPosition(outOfDate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows the expired talosconfig above the reissue and out-of-date notices', async () => {
+    stubApi({
+      'GET /appliance/api/v1/recovery-kit': [200, { ...confirmed, reissueRecommended: true, outOfDate: true, talosconfigNotAfter: '2020-01-01T00:00:00Z' }],
+    });
+    renderPage();
+    const expired = await screen.findByText(/talosconfig in this kit has expired/i);
+    const reissue = screen.getByText(/cluster address or the voting nodes changed/i);
+    const outOfDate = screen.getByText(/Recovery kit out of date/);
+    expect(expired.compareDocumentPosition(reissue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(expired.compareDocumentPosition(outOfDate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('judges the talosconfig expiry again when the kit is read again', async () => {
+    const notAfter = Date.now() + 60_000;
+    stubApi({
+      'GET /appliance/api/v1/recovery-kit': [200, { ...issued, talosconfigNotAfter: new Date(notAfter).toISOString() }],
+      'POST /appliance/api/v1/recovery-kit/confirm': [204],
+    });
+    renderPage();
+    await screen.findByRole('button', { name: 'I have stored the kit safely' });
+    expect(screen.queryByText(/talosconfig in this kit has expired/i)).not.toBeInTheDocument();
+
+    vi.spyOn(Date, 'now').mockReturnValue(notAfter + 1);
+    await userEvent.click(screen.getByRole('button', { name: 'I have stored the kit safely' }));
+    expect(await screen.findByText(/talosconfig in this kit has expired/i)).toBeInTheDocument();
+  });
+
   it('prompts for a new kit once a node joined and shows the kit out of date until the new one is confirmed', async () => {
     let state: object = { ...confirmed, outOfDate: true };
     const { sent } = stubApi({
