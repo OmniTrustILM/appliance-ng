@@ -31,11 +31,14 @@ jobs:
   # Builds the amd64 images once, and from a second build of this commit stamped 0.0.0-test the appliance the system
   # update test starts from; the test jobs download them. Pull request runs only go on when the pull request has the
   # label: the label just added, or already there when a push arrives.
+  # Fork pull requests and runs started by Dependabot get no Actions secrets, so the registry login of the image builds
+  # would fail: they skip the builds, and with them the test jobs.
   build:
     if: >-
       !inputs.caller-images && (github.event_name != 'pull_request'
-      || (github.event.action == 'labeled' && github.event.label.name == 'long-tests')
-      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))
+      || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      && ((github.event.action == 'labeled' && github.event.label.name == 'long-tests')
+      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))))
     permissions:
       contents: read
     uses: ./.github/workflows/images.yaml
@@ -55,8 +58,9 @@ jobs:
   build-secureboot:
     if: >-
       !inputs.caller-images && (github.event_name != 'pull_request'
-      || (github.event.action == 'labeled' && github.event.label.name == 'long-tests')
-      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))
+      || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      && ((github.event.action == 'labeled' && github.event.label.name == 'long-tests')
+      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))))
     permissions:
       contents: read
     uses: ./.github/workflows/images.yaml
@@ -75,8 +79,9 @@ jobs:
   build-old-ilm-secureboot:
     if: >-
       !inputs.caller-images && (github.event_name != 'pull_request'
-      || (github.event.action == 'labeled' && github.event.label.name == 'long-tests')
-      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))
+      || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      && ((github.event.action == 'labeled' && github.event.label.name == 'long-tests')
+      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))))
     permissions:
       contents: read
     uses: ./.github/workflows/images.yaml
@@ -96,8 +101,9 @@ jobs:
   build-old-ilm:
     if: >-
       !inputs.caller-images && (github.event_name != 'pull_request'
-      || (github.event.action == 'labeled' && github.event.label.name == 'long-tests')
-      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))
+      || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      && ((github.event.action == 'labeled' && github.event.label.name == 'long-tests')
+      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'long-tests')))))
     permissions:
       contents: read
     uses: ./.github/workflows/images.yaml
@@ -150,30 +156,7 @@ jobs:
         run: rm -rf -- out/amd64/bundles
 
       - name: Install the boot test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf
-          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
-          dir="$(mktemp -d)"
-          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
-          base="https://github.com/siderolabs/talos/releases/download/$version"
-          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
-          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
-          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
-          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
-          talosctl version --client --short
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          if [ ! -w /dev/kvm ]; then
-            echo "::error::/dev/kvm is missing or not writable on this runner."
-            ls -l /dev/kvm || true
-            exit 1
-          fi
+        uses: ./.github/actions/boot-test-tools
 
       - name: Bundle load test
         run: |
@@ -227,30 +210,7 @@ jobs:
         run: rm -rf -- out/amd64/bundles
 
       - name: Install the boot test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf
-          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
-          dir="$(mktemp -d)"
-          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
-          base="https://github.com/siderolabs/talos/releases/download/$version"
-          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
-          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
-          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
-          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
-          talosctl version --client --short
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          if [ ! -w /dev/kvm ]; then
-            echo "::error::/dev/kvm is missing or not writable on this runner."
-            ls -l /dev/kvm || true
-            exit 1
-          fi
+        uses: ./.github/actions/boot-test-tools
 
       - name: Platform update test
         run: |
@@ -295,30 +255,7 @@ jobs:
           path: out/amd64
 
       - name: Install the boot test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf
-          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
-          dir="$(mktemp -d)"
-          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
-          base="https://github.com/siderolabs/talos/releases/download/$version"
-          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
-          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
-          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
-          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
-          talosctl version --client --short
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          if [ ! -w /dev/kvm ]; then
-            echo "::error::/dev/kvm is missing or not writable on this runner."
-            ls -l /dev/kvm || true
-            exit 1
-          fi
+        uses: ./.github/actions/boot-test-tools
 
       - name: System update test
         run: |
@@ -368,30 +305,9 @@ jobs:
           path: out/amd64
 
       - name: Install the boot test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf swtpm
-          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
-          dir="$(mktemp -d)"
-          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
-          base="https://github.com/siderolabs/talos/releases/download/$version"
-          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
-          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
-          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
-          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
-          talosctl version --client --short
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          if [ ! -w /dev/kvm ]; then
-            echo "::error::/dev/kvm is missing or not writable on this runner."
-            ls -l /dev/kvm || true
-            exit 1
-          fi
+        uses: ./.github/actions/boot-test-tools
+        with:
+          swtpm: true
 
       - name: System update test on Secure Boot
         env:
@@ -479,30 +395,9 @@ jobs:
         run: rm -rf -- out/amd64/bundles
 
       - name: Install the boot test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf swtpm
-          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
-          dir="$(mktemp -d)"
-          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
-          base="https://github.com/siderolabs/talos/releases/download/$version"
-          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
-          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
-          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
-          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
-          talosctl version --client --short
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          if [ ! -w /dev/kvm ]; then
-            echo "::error::/dev/kvm is missing or not writable on this runner."
-            ls -l /dev/kvm || true
-            exit 1
-          fi
+        uses: ./.github/actions/boot-test-tools
+        with:
+          swtpm: true
 
       - name: Install the browser test
         if: matrix.e2e
@@ -564,30 +459,7 @@ jobs:
           path: out/amd64
 
       - name: Install the boot test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf
-          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
-          dir="$(mktemp -d)"
-          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
-          base="https://github.com/siderolabs/talos/releases/download/$version"
-          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
-          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
-          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
-          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
-          talosctl version --client --short
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          if [ ! -w /dev/kvm ]; then
-            echo "::error::/dev/kvm is missing or not writable on this runner."
-            ls -l /dev/kvm || true
-            exit 1
-          fi
+        uses: ./.github/actions/boot-test-tools
 
       - name: Install the browser test
         working-directory: test/e2e
@@ -641,30 +513,7 @@ jobs:
           path: out/amd64
 
       - name: Install the boot test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf
-          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
-          dir="$(mktemp -d)"
-          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
-          base="https://github.com/siderolabs/talos/releases/download/$version"
-          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
-          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
-          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
-          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
-          talosctl version --client --short
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          if [ ! -w /dev/kvm ]; then
-            echo "::error::/dev/kvm is missing or not writable on this runner."
-            ls -l /dev/kvm || true
-            exit 1
-          fi
+        uses: ./.github/actions/boot-test-tools
 
       - name: HSM test
         run: |
@@ -736,30 +585,9 @@ jobs:
           path: out/amd64
 
       - name: Install the boot test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 ovmf swtpm
-          fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
-          dir="$(mktemp -d)"
-          version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
-          base="https://github.com/siderolabs/talos/releases/download/$version"
-          fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
-          fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
-          (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
-          sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
-          talosctl version --client --short
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          if [ ! -w /dev/kvm ]; then
-            echo "::error::/dev/kvm is missing or not writable on this runner."
-            ls -l /dev/kvm || true
-            exit 1
-          fi
+        uses: ./.github/actions/boot-test-tools
+        with:
+          swtpm: true
 
       - name: Cluster test
         env:

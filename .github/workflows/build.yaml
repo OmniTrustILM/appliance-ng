@@ -14,31 +14,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Pull request code never runs with a token that can write packages.
+  # Pull request code never runs with a token that can write packages. Fork pull requests and runs started by
+  # Dependabot get no Actions secrets, so the registry login would fail: they skip the image jobs and only ci.yaml runs.
   pr:
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     permissions:
       contents: read
     uses: ./.github/workflows/images.yaml
     with:
       publish: false
       boot: quick
-    secrets:
-      CONTAINER_REGISTRY_USERNAME: ${{ secrets.CONTAINER_REGISTRY_USERNAME }}
-      CONTAINER_REGISTRY_PASSWORD: ${{ secrets.CONTAINER_REGISTRY_PASSWORD }}
-
-  # The same images signed with a throw-away Secure Boot key, booted under firmware that enforces Secure Boot, and an
-  # ISO that the firmware must refuse; amd64 only, as no arm64 firmware was verified to enforce it.
-  secureboot:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/images.yaml
-    with:
-      publish: false
-      boot: quick
-      secureboot: true
-      arches: '["amd64"]'
     secrets:
       CONTAINER_REGISTRY_USERNAME: ${{ secrets.CONTAINER_REGISTRY_USERNAME }}
       CONTAINER_REGISTRY_PASSWORD: ${{ secrets.CONTAINER_REGISTRY_PASSWORD }}

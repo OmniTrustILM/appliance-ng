@@ -1,0 +1,43 @@
+name: Boot test tools
+description: Installs QEMU, OVMF, optionally swtpm, and the talosctl release pinned in release.yaml, and makes /dev/kvm writable.
+inputs:
+  swtpm:
+    description: Install swtpm for the boot tests that give a node a TPM.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Install the boot test tools
+      shell: bash
+      env:
+        SWTPM: ${{ inputs.swtpm }}
+      run: |
+        packages=(qemu-utils qemu-system-x86 ovmf)
+        if [ "$SWTPM" = "true" ]; then
+          packages+=(swtpm)
+        fi
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        fetch() { local output="$1" url="$2"; curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"; }
+        dir="$(mktemp -d)"
+        version="$(go run github.com/mikefarah/yq/v4@v4.54.1 '.talos.version' release.yaml)"
+        base="https://github.com/siderolabs/talos/releases/download/$version"
+        fetch "$dir/talosctl-linux-amd64" "$base/talosctl-linux-amd64"
+        fetch "$dir/sha256sum.txt" "$base/sha256sum.txt"
+        (cd "$dir" && grep ' talosctl-linux-amd64$' sha256sum.txt | sha256sum --check --strict)
+        sudo install -m 0755 "$dir/talosctl-linux-amd64" /usr/local/bin/talosctl
+        talosctl version --client --short
+
+    - name: Enable KVM
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+        sudo udevadm settle
+        if [ ! -w /dev/kvm ]; then
+          echo "::error::/dev/kvm is missing or not writable on this runner."
+          ls -l /dev/kvm || true
+          exit 1
+        fi

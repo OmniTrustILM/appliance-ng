@@ -1,0 +1,42 @@
+name: Secure Boot
+
+# The images signed with a throw-away Secure Boot key, booted under firmware that enforces Secure Boot, and an ISO that
+# the firmware must refuse; amd64 only, as no arm64 firmware was verified to enforce it. It runs on main, when someone
+# starts the workflow, and when the pull request carries the secureboot label. Fork pull requests and runs started by
+# Dependabot get no Actions secrets, so the registry login would fail: they skip the build.
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+  pull_request:
+    types: [ labeled, synchronize ]
+
+permissions:
+  contents: read
+
+# A push cancels the stale run of the same pull request, but never a build of main. Labelling a pull request with some
+# other label gets its own group, so that its skipped run cannot cancel a running one.
+concurrency:
+  group: secureboot-${{ github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'secureboot' && github.run_id || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Pull request runs only go on when the pull request has the label: the label just added, or already there when a
+  # push arrives.
+  secureboot:
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      && ((github.event.action == 'labeled' && github.event.label.name == 'secureboot')
+      || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'secureboot'))))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/images.yaml
+    with:
+      publish: false
+      boot: quick
+      secureboot: true
+      arches: '["amd64"]'
+    secrets:
+      CONTAINER_REGISTRY_USERNAME: ${{ secrets.CONTAINER_REGISTRY_USERNAME }}
+      CONTAINER_REGISTRY_PASSWORD: ${{ secrets.CONTAINER_REGISTRY_PASSWORD }}
