@@ -828,6 +828,74 @@ func TestNoSweepWhileARestoreRuns(t *testing.T) {
 	}
 }
 
+// TestKeepsASecretALiveConsumerReferences keeps a due, marked Secret while a pod or a Deployment template in the HSM
+// namespace references it, requeues at the poll period and deletes it once they are gone.
+func TestKeepsASecretALiveConsumerReferences(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.hsmSecret("hsm-old-pin", map[string]string{hsm.PINLabel: "true"}, h.now)
+	h.hsmSecret("hsm-old-f12345678", map[string]string{hsm.FilesLabel: "true"}, h.now)
+	h.hsmSecret("hsm-projected-pin", map[string]string{hsm.PINLabel: "true"}, h.now)
+	h.hsmSecret("hsm-envfrom-pin", map[string]string{hsm.PINLabel: "true"}, h.now)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "hsm-old-0", Namespace: hsm.Namespace},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "broker", Env: []corev1.EnvVar{{Name: "PIN", ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "hsm-old-pin"}, Key: hsm.PINKey},
+			}}}}},
+			Volumes: []corev1.Volume{{Name: "projected", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "hsm-projected-pin"}}}},
+			}}}},
+		},
+	}
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "hsm-old", Namespace: hsm.Namespace},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "hsm-old"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "hsm-old"}},
+				Spec: corev1.PodSpec{
+					InitContainers: []corev1.Container{{Name: "init", EnvFrom: []corev1.EnvFromSource{{
+						SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "hsm-envfrom-pin"}},
+					}}}},
+					Containers: []corev1.Container{{Name: "broker"}},
+					Volumes: []corev1.Volume{{Name: "files", VolumeSource: corev1.VolumeSource{
+						Secret: &corev1.SecretVolumeSource{SecretName: "hsm-old-f12345678"},
+					}}},
+				},
+			},
+		},
+	}
+	for _, o := range []client.Object{pod, deploy} {
+		if err := h.c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.now = h.now.Add(time.Hour)
+	if got := h.requeue(); got != 30*time.Second {
+		t.Errorf("requeue after %v, want the poll period while the Secrets are in use", got)
+	}
+	consumed := []string{"hsm-old-pin", "hsm-old-f12345678", "hsm-projected-pin", "hsm-envfrom-pin"}
+	for _, name := range consumed {
+		if s := h.secret(name); s == nil || s.Annotations[hsm.UnreferencedAnnotation] == "" {
+			t.Errorf("secret %s = %+v, want it kept with its mark while a consumer references it", name, s)
+		}
+	}
+
+	for _, o := range []client.Object{pod, deploy} {
+		if err := h.c.Delete(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.reconcile()
+	for _, name := range consumed {
+		if h.secret(name) != nil {
+			t.Errorf("secret %s was kept after its consumers were gone", name)
+		}
+	}
+}
+
 // sweepErr runs a pass and returns its error.
 func (h *harness) sweepErr() error {
 	h.t.Helper()
@@ -922,8 +990,8 @@ func TestAnUnreadableMarkKeepsTheSecret(t *testing.T) {
 	}
 }
 
-// TestSweepReportsItsFailures returns the failure to list the Secrets, to read the Appliance, to clear a mark and to
-// delete a Secret.
+// TestSweepReportsItsFailures returns the failure to list the Secrets, to read the Appliance, to list the pods or the
+// Deployments, to clear a mark and to delete a Secret.
 func TestSweepReportsItsFailures(t *testing.T) {
 	unavailable := errors.New("api server unavailable")
 	soft := network("soft-1", "")
@@ -945,6 +1013,18 @@ func TestSweepReportsItsFailures(t *testing.T) {
 			}
 			return c.Get(ctx, key, obj, opts...)
 		}}, interceptor.Funcs{}, "read the Appliance"},
+		{"pods", interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.PodList); ok {
+				return unavailable
+			}
+			return c.List(ctx, list, opts...)
+		}}, interceptor.Funcs{}, "list the pods in"},
+		{"deployments", interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*appsv1.DeploymentList); ok {
+				return unavailable
+			}
+			return c.List(ctx, list, opts...)
+		}}, interceptor.Funcs{}, "list the deployments in"},
 		{"unmark", interceptor.Funcs{}, interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if _, ok := obj.(*corev1.Secret); ok {
 				return unavailable

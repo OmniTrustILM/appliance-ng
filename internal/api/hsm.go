@@ -349,32 +349,42 @@ func (s *Server) mergeHsmFiles(ctx context.Context, stored []v1alpha1.HsmProfile
 		if !takesVendorFiles(u.Vendor) || (u.Files == nil && u.RemoveFiles == nil) {
 			continue
 		}
-		files, err := s.storedHsmFiles(ctx, stored, u)
-		if err != nil {
-			return nil, nil, err
+		m, failed, err := s.mergeHsmProfileFiles(ctx, stored, i, u)
+		if err != nil || failed != nil {
+			return nil, failed, err
 		}
-		storedFiles := len(files) > 0
-		if u.Files == nil && !storedFiles {
-			merged[i].RemoveFiles = nil
-			continue
-		}
-		if u.RemoveFiles != nil {
-			for _, name := range *u.RemoveFiles {
-				delete(files, name)
-			}
-		}
-		maps.Copy(files, derefMap(u.Files))
-		v, err := vendors.Get(string(u.Vendor))
-		if err != nil {
-			return nil, nil, err
-		}
-		if missing := v.MissingFile(files); missing != "" && u.RemoveFiles != nil && storedFiles {
-			return nil, &fieldError{fmt.Sprintf("items[%d].removeFiles", i), fmt.Sprintf(
-				"HSM profile %s: %s is required. Upload a new one to remove the stored one.", u.Name, missing)}, nil
-		}
-		merged[i].Files, merged[i].RemoveFiles = &files, nil
+		merged[i] = m
 	}
 	return merged, nil, nil
+}
+
+// mergeHsmProfileFiles returns u, the item i, with its files merged as mergeHsmFiles describes.
+func (s *Server) mergeHsmProfileFiles(ctx context.Context, stored []v1alpha1.HsmProfile, i int, u HsmProfileUpdate) (HsmProfileUpdate, *fieldError, error) {
+	files, err := s.storedHsmFiles(ctx, stored, u)
+	if err != nil {
+		return u, nil, err
+	}
+	storedFiles := len(files) > 0
+	if u.Files == nil && !storedFiles {
+		u.RemoveFiles = nil
+		return u, nil, nil
+	}
+	if u.RemoveFiles != nil {
+		for _, name := range *u.RemoveFiles {
+			delete(files, name)
+		}
+	}
+	maps.Copy(files, derefMap(u.Files))
+	v, err := vendors.Get(string(u.Vendor))
+	if err != nil {
+		return u, nil, err
+	}
+	if missing := v.MissingFile(files); missing != "" && u.RemoveFiles != nil && storedFiles {
+		return u, &fieldError{fmt.Sprintf("items[%d].removeFiles", i), fmt.Sprintf(
+			"HSM profile %s: %s is required. Upload a new one to remove the stored one.", u.Name, missing)}, nil
+	}
+	u.Files, u.RemoveFiles = &files, nil
+	return u, nil, nil
 }
 
 // storedHsmFiles is a copy of the files of the stored profile of u's name; empty without the profile or its files

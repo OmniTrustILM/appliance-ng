@@ -326,7 +326,7 @@ func (e *Engine) writeSecrets(ctx context.Context, secrets []corev1.Secret) erro
 
 // writeSecret writes the backup's Secret into the live object: its data and type replace the live ones, its labels
 // and annotations are merged in, and the live identity and owner references stay, which the operators that own
-// such Secrets rely on. A Secret that does not exist is created.
+// such Secrets rely on. A Secret that does not exist, or is deleted after it is read, is created.
 func (e *Engine) writeSecret(ctx context.Context, s *corev1.Secret) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		live, err := e.liveSecret(ctx, s.Namespace, s.Name)
@@ -342,7 +342,11 @@ func (e *Engine) writeSecret(ctx context.Context, s *corev1.Secret) error {
 		}
 		live.Labels = merged(live.Labels, s.Labels)
 		live.Annotations = merged(live.Annotations, s.Annotations)
-		if err := e.deps.Client.Update(ctx, live, client.FieldOwner(kube.ManagerFieldManager)); err != nil {
+		err = e.deps.Client.Update(ctx, live, client.FieldOwner(kube.ManagerFieldManager))
+		if apierrors.IsNotFound(err) {
+			return e.createSecret(ctx, s)
+		}
+		if err != nil {
 			return fmt.Errorf("update secret %s/%s: %w", s.Namespace, s.Name, err)
 		}
 		return nil

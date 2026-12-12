@@ -102,6 +102,25 @@ function pinRules(editing: HsmProfile | undefined, kind: Kind, vendor: HsmProfil
   return { keepsPin, fixedPin: keepsPin && vendor === 'softhsm' };
 }
 
+/** The profile the form's values describe, without its PIN and files; settings are the filled ones. */
+function formProfile(v: Readonly<{ name: string; kind: Kind; vendor: HsmProfile['vendor']; node: string; serial: string; nodeTag: string; image: string; settings: Record<string, string> }>) {
+  const usb = v.kind === 'usb';
+  return {
+    name: v.name.trim(),
+    kind: v.kind,
+    vendor: v.vendor,
+    ...(usb && v.node && { node: v.node }),
+    ...(usb && v.serial.trim() && { serial: v.serial.trim() }),
+    ...(!usb && v.nodeTag && { nodeTag: v.nodeTag }),
+    ...(isVendorProfile(v.vendor) && { image: v.image.trim(), settings: v.settings }),
+  } as HsmProfile;
+}
+
+/** Whether the form misses a value the save needs. */
+function incomplete(v: Readonly<{ name: string; usb: boolean; node: string; needsSerial: boolean; serial: string; needsPin: boolean; pin: string; needsVendorInput: boolean; losesKeys: boolean; keysLost: boolean }>) {
+  return !v.name.trim() || (v.usb && !v.node) || (v.needsSerial && !v.serial.trim()) || (v.needsPin && !v.pin) || v.needsVendorInput || (v.losesKeys && !v.keysLost);
+}
+
 /** Adds an HSM profile or, when `editing`, changes one; the PIN is never shown, and an empty one keeps the stored PIN. */
 export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes, onSaved, onCancel }: HsmFormProps) {
   // The list the form was opened on: a save over a list changed since is refused, not merged.
@@ -187,15 +206,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
     setBusy(true);
     setError(undefined);
     setFieldErrors({});
-    const profile = {
-      name: name.trim(),
-      kind,
-      vendor,
-      ...(usb && node && { node }),
-      ...(usb && serial.trim() && { serial: serial.trim() }),
-      ...(!usb && nodeTag && { nodeTag }),
-      ...(vendorProfile && { image: image.trim(), settings: filledSettings() }),
-    } as HsmProfile;
+    const profile = formProfile({ name, kind, vendor, node, serial, nodeTag, image, settings: filledSettings() });
     let files: Awaited<ReturnType<typeof readFiles>>;
     try {
       files = vendorProfile ? await readFiles() : undefined;
@@ -296,7 +307,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
           checked={keysLost} onChange={(event) => setKeysLost(event.target.checked)} />
       )}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button type="submit" busy={busy} disabled={!name.trim() || (usb && !node) || (needsSerial && !serial.trim()) || (needsPin && !pin) || needsVendorInput || (losesKeys && !keysLost)}>
+        <Button type="submit" busy={busy} disabled={incomplete({ name, usb, node, needsSerial, serial, needsPin, pin, needsVendorInput, losesKeys, keysLost })}>
           {editing ? 'Save the profile' : 'Add the profile'}
         </Button>
         {editing && <Button variant="secondary" onClick={onCancel}>Cancel</Button>}
