@@ -125,12 +125,24 @@ func validateUSB(spec *v1alpha1.ApplianceSpec, previous []v1alpha1.HsmProfile, p
 		return "node", fmt.Sprintf("node %q is not in the cluster", p.Node)
 	case p.Serial != "" && !serialPattern.MatchString(p.Serial):
 		return "serial", "serial must be at most 32 digits"
-	case p.Serial == "" && countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Node == p.Node }) > 1 && placesNewUSB(spec, previous, p.Node):
+	case p.Serial == "" && needsSerial(spec, previous, p):
 		return "serial", "a node with two or more usb profiles needs the serial of each device"
 	case p.Serial != "" && countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Serial == p.Serial }) > 1:
 		return "serial", "duplicate serial"
 	}
 	return "", ""
+}
+
+// needsSerial tells whether the usb profile p shares its node with another usb profile and must name its device: when
+// spec places a usb profile on that node that previous does not, or p had a serial there before.
+func needsSerial(spec *v1alpha1.ApplianceSpec, previous []v1alpha1.HsmProfile, p v1alpha1.HsmProfile) bool {
+	if countUSB(spec, func(q v1alpha1.HsmProfile) bool { return q.Node == p.Node }) < 2 {
+		return false
+	}
+	hadSerial := slices.ContainsFunc(previous, func(r v1alpha1.HsmProfile) bool {
+		return r.Kind == v1alpha1.HsmKindUSB && r.Name == p.Name && r.Node == p.Node && r.Serial != ""
+	})
+	return hadSerial || placesNewUSB(spec, previous, p.Node)
 }
 
 // placesNewUSB tells whether spec places a usb profile on node that previous does not place on it.

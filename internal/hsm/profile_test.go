@@ -227,6 +227,31 @@ func TestUSBSerialsOfStoredProfiles(t *testing.T) {
 	}
 }
 
+func TestUSBSerialStaysOnceSet(t *testing.T) {
+	stored := []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n1.example.com", "0012345679")}
+	for _, tc := range []struct {
+		name     string
+		profiles []v1alpha1.HsmProfile
+		index    int
+	}{
+		{"pair with serials, unchanged", stored, -1},
+		{"pair with serials, one serial cleared", []v1alpha1.HsmProfile{usb("a", "n1.example.com"), stored[1]}, 0},
+		{"single profile, serial cleared", []v1alpha1.HsmProfile{usb("a", "n1.example.com")}, -1},
+	} {
+		err := hsm.Validate(spec(tc.profiles...), stored)
+		if tc.index < 0 {
+			if err != nil {
+				t.Errorf("%s: valid profiles refused: %v", tc.name, err)
+			}
+			continue
+		}
+		var invalid *hsm.InvalidProfile
+		if !errors.As(err, &invalid) || invalid.Index != tc.index || invalid.Field != "serial" {
+			t.Errorf("%s: error %#v, want profile %d field serial", tc.name, err, tc.index)
+		}
+	}
+}
+
 func TestUSBSerials(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
