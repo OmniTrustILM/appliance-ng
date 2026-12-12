@@ -315,7 +315,7 @@ export function HsmForm({ profiles: shown, version: shownVersion, editing, nodes
       {usb && (
         <Field label="Serial number" name="serial" value={serial} onChange={(event) => setSerial(event.target.value)}
           error={fieldErrors.serial} autoComplete="off" spellCheck={false}
-          hint="The serial number of the YubiHSM, in digits, as the device reports it over USB; needed on every USB HSM of a node that has two, once one has a serial or a profile is added to the node." />
+          hint="The serial number of the YubiHSM, in digits, as the device reports it over USB; needed on every USB HSM of a node that has two or more, once one has a serial or a profile is added to the node." />
       )}
       {unnamed.map((p) => (
         <Field key={p.name} label={`Serial number of ${p.name}`} name={`serial-${p.name}`} value={otherSerials.get(p.name) ?? ''} required

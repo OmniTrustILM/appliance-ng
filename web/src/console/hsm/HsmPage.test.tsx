@@ -91,7 +91,7 @@ describe('HsmPage', () => {
     expect(submit).toBeEnabled();
     await userEvent.selectOptions(screen.getByLabelText('Node'), 'ilm1.example.com');
     expect(submit).toBeDisabled();
-    expect(screen.getByText(/needed on every USB HSM of a node that has two/i)).toBeInTheDocument();
+    expect(screen.getByText(/needed on every USB HSM of a node that has two or more/i)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('Serial number'), ' 0012345679 ');
     await userEvent.click(submit);
     await vi.waitFor(() => expect(sent[`PUT ${HSM}`]).toEqual([{
