@@ -124,8 +124,7 @@ jobs:
           name: release-notes
           path: notes.md
           if-no-files-found: error
-          # The release-signing approval may take up to 30 days; the builds and the long tests follow it.
-          retention-days: 35
+          retention-days: 3
 
   images:
     needs: check
@@ -137,7 +136,6 @@ jobs:
     with:
       publish: true
       bundles: true
-      release-signing: true
     secrets:
       CONTAINER_REGISTRY_USERNAME: ${{ secrets.CONTAINER_REGISTRY_USERNAME }}
       CONTAINER_REGISTRY_PASSWORD: ${{ secrets.CONTAINER_REGISTRY_PASSWORD }}

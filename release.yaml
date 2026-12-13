@@ -4,9 +4,6 @@ talos:
   version: v1.14.5
   kubernetes: v1.37.1
   imager: ghcr.io/siderolabs/imager:v1.14.5@sha256:ef33373986bb0765132f0558ea43c9f8fee2c3839f1d1a4232693b77092d7350
-secureBoot:
-  signingKeyFingerprint: 30:67:91:C4:7D:85:89:D6:0E:83:EA:FA:44:24:E4:5E:7C:80:5A:83:A3:36:AE:98:5F:FE:2F:57:E3:37:BB:58
-  pcrKeyFingerprint: A7:A1:FA:6A:85:21:28:C6:16:E6:4D:5A:50:B9:C0:7E:08:3C:43:34:BB:AC:5A:B2:FD:6B:A1:C3:C8:22:13:2C
 platform:
   ilmVersion: 2.21.0
   hostName: ilm.appliance.internal
