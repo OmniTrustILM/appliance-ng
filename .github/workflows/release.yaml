@@ -124,8 +124,8 @@ jobs:
           name: release-notes
           path: notes.md
           if-no-files-found: error
-          # The release-signing approval may take up to 30 days.
-          retention-days: 30
+          # The release-signing approval may take up to 30 days; the builds and the long tests follow it.
+          retention-days: 35
 
   images:
     needs: check
