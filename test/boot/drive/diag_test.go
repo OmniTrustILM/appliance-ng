@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
@@ -33,6 +34,7 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
+	"github.com/OmniTrustILM/appliance-ng/internal/setup"
 )
 
 // adminCredentialChain returns an administrator CA and a client certificate it issued, with the client's key.
@@ -374,5 +376,47 @@ func TestDiagWritesTheViewKubeconfigAndRefusesABrokenOne(t *testing.T) {
 	}
 	if info, statErr := os.Stat(o.out); statErr != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("kubeconfig file = %v, %v, want mode 0600", info, statErr)
+	}
+}
+
+// TestDiagReachesAConsoleThatServesTheSetupCertificate checks that diag works before setup is complete, when the
+// console still serves the setup certificate of --ca-file.
+func TestDiagReachesAConsoleThatServesTheSetupCertificate(t *testing.T) {
+	const nodeIP = "10.0.2.15"
+	_, rootPEM, _ := builtinCA(t, testHostName)
+	self, _, err := setup.SelfSigned([]string{nodeIP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /appliance/api/v1/ca.pem", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(rootPEM) })
+	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("POST /appliance/api/v1/session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"csrfToken":"t"}`))
+	})
+	issued := false
+	mux.HandleFunc("POST /appliance/api/v1/access/kubeconfig", func(w http.ResponseWriter, _ *http.Request) {
+		issued = true
+		_, _ = w.Write([]byte("token: " + testKubeSecret))
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{self}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	caFile := filepath.Join(dir, "setup.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: self.Certificate[0]}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := options{url: srv.URL, user: "admin", password: "p", hostName: testHostName, caFile: caFile, serverName: nodeIP,
+		seedFile: filepath.Join(dir, "seed"), out: filepath.Join(dir, "view.kubeconfig"), dir: filepath.Join(dir, "diag")}
+	if err := writeSeed(o.seedFile, "JBSWY3DPEHPK3PXP", time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	captureStdout(t, func() { _ = diag(ctx, o) })
+	if !issued {
+		t.Error("diag issued no kubeconfig from a console that serves the setup certificate")
 	}
 }

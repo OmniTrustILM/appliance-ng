@@ -127,11 +127,11 @@ func (h *errorHistory) print() {
 	}
 }
 
-// diag signs in, issues a one-hour view kubeconfig into o.out and saves into o.dir what the edge's client-certificate
+// diag signs in, before setup is complete too when given --ca-file, issues a one-hour view kubeconfig into o.out and saves into o.dir what the edge's client-certificate
 // check depends on: the TLSOption, the administrator Certificates and the logs of Traefik, cert-manager and the ILM
 // operator. It reads no Secret and prints no file's content.
 func diag(ctx context.Context, o options) error {
-	c, err := managerClient(ctx, o)
+	c, err := setupClient(ctx, o)
 	if err != nil {
 		return err
 	}

@@ -324,9 +324,11 @@ leaked() {
 diagnose_registration() {
   registering=""
   log "capturing the registration state into $registration_dir"
-  "$drive" diag --url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file" \
-    --host-name "$host" --kube-addr "$KUBE_API" --out "$view_kubeconfig" --dir "$registration_dir" >&2 ||
-    log "could not capture the whole registration state"
+  local args=(--url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file"
+    --host-name "$host" --kube-addr "$KUBE_API" --out "$view_kubeconfig" --dir "$registration_dir"
+    --ca-file "$setup_cert")
+  if [[ "$CLUSTER" == 1 ]]; then args+=(--server-name "$SEGMENT_NET.11"); fi
+  "$drive" diag "${args[@]}" >&2 || log "could not capture the whole registration state"
   rm -f "$view_kubeconfig"
   serials+=("$registration_dir"/*)
 }
