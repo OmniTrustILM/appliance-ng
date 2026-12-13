@@ -138,7 +138,7 @@ func requiredBundles(m *Manifest, usage map[string][]string) (map[string]require
 	// The managed Keycloak runs the server the bill of materials pins, whichever Keycloak Operator add-on ships.
 	if b, ok := bom.BundleFor(m.Platform.ILMVersion); ok && b.KeycloakVersion != "" {
 		if ref := keycloakRepository + ":" + b.KeycloakVersion; !listed[tagRef(ref)] {
-			errs = append(errs, fmt.Errorf("Keycloak image %s of the bill of materials of ILM %s is not listed in the manifest", ref, m.Platform.ILMVersion))
+			errs = append(errs, fmt.Errorf("the Keycloak image %s of the bill of materials of ILM %s is not listed in the manifest", ref, m.Platform.ILMVersion))
 		}
 	}
 	return required, errs
