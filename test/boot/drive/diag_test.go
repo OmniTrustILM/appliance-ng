@@ -265,10 +265,8 @@ func TestCollectRegistrationReadsNoSecret(t *testing.T) {
 			"metadata": map[string]any{"name": name, "namespace": platform.Namespace}}}
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{tlsOptions: "TLSOptionList", certificates: "CertificateList",
-			platforms: "PlatformList"},
+		map[schema.GroupVersionResource]string{tlsOptions: "TLSOptionList", certificates: "CertificateList"},
 		object("traefik.io/v1alpha1", "TLSOption", platform.TLSOptionName),
-		object("otilm.com/v1alpha1", "Platform", platform.Name),
 		object("cert-manager.io/v1", "Certificate", "admin-ca-certificate"),
 		object("cert-manager.io/v1", "Certificate", "admin-certificate"))
 	dir := filepath.Join(t.TempDir(), "registration")
@@ -279,7 +277,7 @@ func TestCollectRegistrationReadsNoSecret(t *testing.T) {
 	}
 	for _, name := range []string{"tlsoption-ilm-mtls.json", "certificate-admin-ca-certificate.json",
 		"certificate-admin-certificate.json", "traefik.traefik-1.main.log", "cert-manager.cert-manager-1.main.log",
-		platform.OperatorNamespace + ".operator-1.main.log", "platform-" + platform.Name + ".json", "pods.json"} {
+		platform.OperatorNamespace + ".operator-1.main.log", "pods.json"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("collectRegistration wrote no %s: %v", name, err)
 		}
@@ -297,26 +295,35 @@ func TestPodSummaryNamesWhyAContainerWaits(t *testing.T) {
 			Name: "core", RestartCount: 3,
 			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "not found"}},
 		}}}}
+	failed := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: "migrate-1"},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
+			Name:                 "migrate",
+			State:                corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 2}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}},
+		}}}}
 	dir := t.TempDir()
-	if err := savePods(context.Background(), fake.NewClientset(waiting), filepath.Join(dir, "pods.json")); err != nil {
+	if err := savePods(context.Background(), fake.NewClientset(waiting, failed), filepath.Join(dir, "pods.json")); err != nil {
 		t.Fatalf("savePods = %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "pods.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"core-1", "Pending", "ImagePullBackOff", "not found", `"restarts": 3`} {
+	for _, want := range []string{"core-1", "Pending", "ImagePullBackOff", "not found", `"restarts": 3`,
+		"migrate-1", "Error (exit 2)"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("pods.json names no %q:\n%s", want, data)
 		}
+	}
+	if strings.Contains(string(data), "OOMKilled") {
+		t.Errorf("pods.json reports the previous exit over the current one:\n%s", data)
 	}
 }
 
 func TestCollectRegistrationGoesOnAfterARefusal(t *testing.T) {
 	cs := fake.NewClientset()
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{tlsOptions: "TLSOptionList", certificates: "CertificateList",
-			platforms: "PlatformList"})
+		map[schema.GroupVersionResource]string{tlsOptions: "TLSOptionList", certificates: "CertificateList"})
 	dyn.PrependReactor("get", "tlsoptions", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("tlsoptions is forbidden")
 	})

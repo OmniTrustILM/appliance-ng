@@ -318,9 +318,9 @@ leaked() {
   return "$found"
 }
 
-# diagnose_registration: saves into registration_dir the TLSOption of the ILM edge, the administrator Certificates, the
-# Platform, a summary of every pod and the logs of Traefik, cert-manager and the ILM operator, with a view kubeconfig
-# drive issues, which is deleted again. It runs once; the files join the leak check.
+# diagnose_registration: saves into registration_dir the TLSOption of the ILM edge, the administrator Certificates, a
+# summary of every pod and the logs of Traefik, cert-manager and the ILM operator, with a view kubeconfig drive issues,
+# which is deleted again. It runs once; the files join the leak check.
 diagnose_registration() {
   registering=""
   log "capturing the registration state into $registration_dir"

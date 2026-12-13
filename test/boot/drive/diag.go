@@ -41,7 +41,6 @@ const (
 var (
 	tlsOptions   = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "tlsoptions"}
 	certificates = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
-	platforms    = schema.GroupVersionResource{Group: "otilm.com", Version: "v1alpha1", Resource: "platforms"}
 	// adminCertificateNames are the Certificates of the administrator CA and of the administrator's certificate.
 	adminCertificateNames = []string{"admin-ca-certificate", "admin-certificate"}
 	// diagNamespaces are those of Traefik, cert-manager and the ILM operator, whose pods' logs diag keeps.
@@ -169,8 +168,8 @@ func (c *client) viewKubeconfig(ctx context.Context, out string) ([]byte, error)
 	return kubeconfig, writeSecret(out, kubeconfig)
 }
 
-// collectRegistration writes the TLSOption of the edge, the administrator Certificates, the Platform, a summary of every
-// pod and the logs of the pods in diagNamespaces into dir. It goes on after a failure and returns them all.
+// collectRegistration writes the TLSOption of the edge, the administrator Certificates, a summary of every pod and the
+// logs of the pods in diagNamespaces into dir. It goes on after a failure and returns them all.
 func collectRegistration(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Interface, dir string) error {
 	step("registration diagnostics")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -180,8 +179,7 @@ func collectRegistration(ctx context.Context, cs kubernetes.Interface, dyn dynam
 	for _, name := range adminCertificateNames {
 		errs = append(errs, saveObject(ctx, dyn, certificates, name, filepath.Join(dir, "certificate-"+name+".json")))
 	}
-	errs = append(errs, saveObject(ctx, dyn, platforms, platform.Name, filepath.Join(dir, "platform-"+platform.Name+".json")),
-		savePods(ctx, cs, filepath.Join(dir, "pods.json")))
+	errs = append(errs, savePods(ctx, cs, filepath.Join(dir, "pods.json")))
 	for _, ns := range diagNamespaces {
 		errs = append(errs, saveLogs(ctx, cs, ns, dir))
 	}
@@ -234,7 +232,11 @@ func savePods(ctx context.Context, cs kubernetes.Interface, path string) error {
 			if w := c.State.Waiting; w != nil {
 				container.Waiting = strings.TrimSpace(w.Reason + ": " + w.Message)
 			}
-			if t := c.LastTerminationState.Terminated; t != nil {
+			t := c.State.Terminated
+			if t == nil {
+				t = c.LastTerminationState.Terminated
+			}
+			if t != nil {
 				container.Stopped = fmt.Sprintf("%s (exit %d)", t.Reason, t.ExitCode)
 			}
 			s.Containers = append(s.Containers, container)
