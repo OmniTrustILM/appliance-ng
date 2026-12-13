@@ -28,7 +28,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 )
 
-// cmdDiag gathers the state behind a failed connector registration.
+// cmdDiag gathers the state behind a failed connector registration or a platform that never becomes ready.
 const cmdDiag = "diag"
 
 const (
@@ -45,6 +45,9 @@ var (
 	adminCertificateNames = []string{"admin-ca-certificate", "admin-certificate"}
 	// diagNamespaces are those of Traefik, cert-manager and the ILM operator, whose pods' logs diag keeps.
 	diagNamespaces = []string{"traefik", "cert-manager", platform.OperatorNamespace}
+	// keycloakPodPrefix starts the names of the managed Keycloak's pods, the only ILM pods whose logs diag keeps: the
+	// others may print credentials the leak check of the boot test does not know.
+	keycloakPodPrefix = platform.Name + "-keycloak-"
 )
 
 // acceptableCAs prints the CAs a server accepts client certificates from, once for each distinct set.
@@ -127,11 +130,11 @@ func (h *errorHistory) print() {
 	}
 }
 
-// diag signs in, issues a one-hour view kubeconfig into o.out and saves into o.dir what the edge's client-certificate
+// diag signs in, before setup is complete too when given --ca-file, issues a one-hour view kubeconfig into o.out and saves into o.dir what the edge's client-certificate
 // check depends on: the TLSOption, the administrator Certificates and the logs of Traefik, cert-manager and the ILM
 // operator. It reads no Secret and prints no file's content.
 func diag(ctx context.Context, o options) error {
-	c, err := managerClient(ctx, o)
+	c, err := setupClient(ctx, o)
 	if err != nil {
 		return err
 	}
@@ -168,8 +171,8 @@ func (c *client) viewKubeconfig(ctx context.Context, out string) ([]byte, error)
 	return kubeconfig, writeSecret(out, kubeconfig)
 }
 
-// collectRegistration writes the TLSOption of the edge, the administrator Certificates and the logs of the pods in
-// diagNamespaces into dir. It goes on after a failure and returns them all.
+// collectRegistration writes the TLSOption of the edge, the administrator Certificates, a summary of every pod and the
+// logs of the pods in diagNamespaces and of Keycloak into dir. It goes on after a failure and returns them all.
 func collectRegistration(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Interface, dir string) error {
 	step("registration diagnostics")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -179,9 +182,11 @@ func collectRegistration(ctx context.Context, cs kubernetes.Interface, dyn dynam
 	for _, name := range adminCertificateNames {
 		errs = append(errs, saveObject(ctx, dyn, certificates, name, filepath.Join(dir, "certificate-"+name+".json")))
 	}
+	errs = append(errs, savePods(ctx, cs, filepath.Join(dir, "pods.json")))
 	for _, ns := range diagNamespaces {
-		errs = append(errs, saveLogs(ctx, cs, ns, dir))
+		errs = append(errs, saveLogs(ctx, cs, ns, dir, ""))
 	}
+	errs = append(errs, saveLogs(ctx, cs, platform.Namespace, dir, keycloakPodPrefix))
 	fmt.Printf("drive: registration diagnostics in %s\n", dir)
 	return errors.Join(errs...)
 }
@@ -200,14 +205,66 @@ func saveObject(ctx context.Context, dyn dynamic.Interface, resource schema.Grou
 	return os.WriteFile(path, data, 0o600)
 }
 
-// saveLogs writes the log of every container of the pods in ns into dir, one file each.
-func saveLogs(ctx context.Context, cs kubernetes.Interface, ns, dir string) error {
+// podSummary is what a pod's status says about why it is not running.
+type podSummary struct {
+	Namespace  string             `json:"namespace"`
+	Name       string             `json:"name"`
+	Phase      corev1.PodPhase    `json:"phase"`
+	Reason     string             `json:"reason,omitempty"`
+	Containers []containerSummary `json:"containers,omitempty"`
+}
+
+type containerSummary struct {
+	Name     string `json:"name"`
+	Ready    bool   `json:"ready"`
+	Restarts int32  `json:"restarts"`
+	Waiting  string `json:"waiting,omitempty"`
+	Stopped  string `json:"stopped,omitempty"`
+}
+
+// savePods writes to path the phase of every pod in every namespace and the state of its containers.
+func savePods(ctx context.Context, cs kubernetes.Interface, path string) error {
+	pods, err := cs.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("list the pods: %w", err)
+	}
+	summaries := make([]podSummary, 0, len(pods.Items))
+	for _, pod := range pods.Items {
+		s := podSummary{Namespace: pod.Namespace, Name: pod.Name, Phase: pod.Status.Phase, Reason: pod.Status.Reason}
+		for _, c := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
+			container := containerSummary{Name: c.Name, Ready: c.Ready, Restarts: c.RestartCount}
+			if w := c.State.Waiting; w != nil {
+				container.Waiting = strings.TrimSpace(w.Reason + ": " + w.Message)
+			}
+			t := c.State.Terminated
+			if t == nil {
+				t = c.LastTerminationState.Terminated
+			}
+			if t != nil {
+				container.Stopped = fmt.Sprintf("%s (exit %d)", t.Reason, t.ExitCode)
+			}
+			s.Containers = append(s.Containers, container)
+		}
+		summaries = append(summaries, s)
+	}
+	data, err := json.MarshalIndent(summaries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// saveLogs writes the log of every container of the pods in ns whose names start with prefix into dir, one file each.
+func saveLogs(ctx context.Context, cs kubernetes.Interface, ns, dir, prefix string) error {
 	pods, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("list the pods in %s: %w", ns, err)
 	}
 	var errs []error
 	for _, pod := range pods.Items {
+		if !strings.HasPrefix(pod.Name, prefix) {
+			continue
+		}
 		for _, container := range pod.Spec.Containers {
 			path := filepath.Join(dir, ns+"."+pod.Name+"."+container.Name+".log")
 			errs = append(errs, saveLog(ctx, cs, pod, container.Name, path))

@@ -1,6 +1,6 @@
 # Reference hardware specification
 
-This document says what a physical server needs to run the ILM appliance. The appliance is Talos Linux v1.14.5 with
+This document says what a physical server needs to run the ILM appliance. The appliance is Talos Linux v1.14.8 with
 Kubernetes v1.37.1 ([release.yaml](../../release.yaml)), installed from a Secure Boot ISO. It runs as one node or as a
 cluster of up to seven nodes, of which up to three are voting nodes.
 

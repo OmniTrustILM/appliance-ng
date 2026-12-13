@@ -265,7 +265,7 @@ utimaco_cfg="$dir/cs_pkcs11_R3.cfg"
 registry_password_file="$dir/registry.password"
 restored_kit_file="$restore_dir/recovery-kit.tar.age"
 # A failed connector registration keeps the edge's state in registration_dir, read with view_kubeconfig.
-registration_dir="$dir/registration" view_kubeconfig="$dir/view.kubeconfig" registering=""
+registration_dir="$dir/registration" view_kubeconfig="$dir/view.kubeconfig" registering="" restoring=""
 client_secret_file="$restore_dir/oidc-client.secret"
 backup_file=""
 # serve-targets keeps the SFTP and S3 files and the CA of the S3 server's certificate in targets_dir.
@@ -318,23 +318,25 @@ leaked() {
   return "$found"
 }
 
-# diagnose_registration: saves into registration_dir the TLSOption of the ILM edge, the administrator Certificates and
-# the logs of Traefik, cert-manager and the ILM operator, with a view kubeconfig drive issues, which is deleted again.
-# It runs once; the files join the leak check.
+# diagnose_registration: saves into registration_dir the TLSOption of the ILM edge, the administrator Certificates, a
+# summary of every pod and the logs of Traefik, cert-manager and the ILM operator, with a view kubeconfig drive issues,
+# which is deleted again. It runs once; the files join the leak check.
 diagnose_registration() {
   registering=""
   log "capturing the registration state into $registration_dir"
-  "$drive" diag --url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file" \
-    --host-name "$host" --kube-addr "$KUBE_API" --out "$view_kubeconfig" --dir "$registration_dir" >&2 ||
-    log "could not capture the whole registration state"
+  local args=(--url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file"
+    --host-name "$host" --kube-addr "$KUBE_API" --out "$view_kubeconfig" --dir "$registration_dir"
+    --ca-file "$setup_cert")
+  if [[ "$CLUSTER" == 1 ]]; then args+=(--server-name "$SEGMENT_NET.11"); fi
+  "$drive" diag "${args[@]}" >&2 || log "could not capture the whole registration state"
   rm -f "$view_kubeconfig"
   serials+=("$registration_dir"/*)
 }
 
 # fail never prints or keeps a serial log that holds key material: the log is uploaded by CI. A failure from the
-# connector registration check on, before the kit is issued, first captures the registration state.
+# connector registration check on, before the kit is issued, or during a restore first captures the cluster state.
 fail() {
-  if [[ -n "$registering" && ! -s "$kit_file" ]]; then diagnose_registration; fi
+  if [[ -n "$registering" && ! -s "$kit_file" || -n "$restoring" ]]; then restoring="" && diagnose_registration; fi
   if leaked; then
     rm -f "${serials[@]}"
     echo "--- serial log contains key material; log removed ---" >&2
@@ -580,7 +582,9 @@ wizard_part2() { wizard part2; }
 
 # restore_backup restores the first VM's backup onto the second one, which waits for it.
 restore_backup() {
+  restoring=1
   drive_wizard restore
+  restoring=""
 }
 
 # until_ready <seconds> <setup> <manager>: polls the VM's /status until it is ready within the seconds, running the
@@ -614,7 +618,11 @@ until_ready() {
     elif ! $reached && [[ "$elapsed" -ge "$STATUS_TIMEOUT" ]]; then
       fail "status not reachable within ${STATUS_TIMEOUT}s"
     fi
-    [[ "$elapsed" -lt "$timeout" ]] || fail "not ready within ${timeout}s"
+    if [[ "$elapsed" -ge "$timeout" ]]; then
+      # Once wizard part 2 has made the administrator, the console can issue the kubeconfig the capture reads with.
+      if $managed; then diagnose_registration; fi
+      fail "not ready within ${timeout}s"
+    fi
     sleep 5
   done
   ready=$((SECONDS - start))

@@ -1,7 +1,7 @@
 # Shared settings for the image build scripts; sourced, not run.
 #
 # Environment: ARCH (amd64 or arm64, default arm64) and REGISTRY (default localhost:5005,
-# a local registry:2 container). Images are named $REGISTRY/<name>:<version>-<arch>.
+# a local registry:3 container). Images are named $REGISTRY/<name>:<version>-<arch>.
 # SECUREBOOT_KEY_DIR, an absolute path, makes the installer, the ISO and the disk image Secure Boot media signed with
 # the keys in that directory: uki-signing-key.pem, uki-signing-cert.pem and pcr-signing-key.pem. Their file names get
 # the suffix -secureboot. Left unset, the media are unsigned.

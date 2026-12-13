@@ -442,11 +442,11 @@ node; the confirmation says so.
 
 ## Build
 
-Prerequisites: Docker with buildx, Go, `qemu-img`, `zstd`, `jq`, `crane` and `talosctl` v1.14.5, the Talos version in
+Prerequisites: Docker with buildx, Go, `qemu-img`, `zstd`, `jq`, `crane` and `talosctl` v1.14.8, the Talos version in
 `release.yaml`. A local registry holds the intermediate images:
 
 ```bash
-docker run -d --name appliance-registry -p 5005:5000 registry:2
+docker run -d --name appliance-registry -p 5005:5000 registry:3
 make images ARCH=arm64        # or ARCH=amd64; REGISTRY defaults to localhost:5005
 ```
 
@@ -547,7 +547,7 @@ and a server-side dry run of the add-on manifests on a kind cluster.
 (`ubuntu-latest`) and arm64 (`ubuntu-24.04-arm`), and boot-tests the amd64 ISO with KVM and `E2E=1`; for that it
 installs only the locked `test/e2e` dependencies and Chromium. The arm64 runner has no KVM, so arm64 is boot-tested
 locally on macOS. The build itself is the reusable workflow `.github/workflows/images.yaml`, called by two jobs:
-`pr` runs with a read-only token against a `registry:2` container inside the job and never logs in to GHCR, and
+`pr` runs with a read-only token against a `registry:3` container inside the job and never logs in to GHCR, and
 `publish` (pushes to `main` and manual runs on `main`) has `packages: write`, pushes the intermediate images to
 `ghcr.io/omnitrustilm/appliance-ng` and keeps the ISO, qcow2 and `SHA256SUMS` as artifacts for three days. The build
 needs at least 40 GB of free disk after the runner clean-up and fails with a clear message otherwise.

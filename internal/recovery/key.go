@@ -33,7 +33,7 @@ var ErrNoRecipient = errors.New("no recovery kit was issued")
 
 // GenerateKey returns a new backup key pair.
 func GenerateKey() (*age.X25519Identity, error) {
-	key, err := age.GenerateX25519Identity()
+	key, err := age.GenerateX25519Identity() //nolint:staticcheck // backups and recovery keys use the X25519 format
 	if err != nil {
 		return nil, fmt.Errorf("generate the backup key: %w", err)
 	}

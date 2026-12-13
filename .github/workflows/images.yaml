@@ -94,12 +94,12 @@ jobs:
       REGISTRY: ${{ inputs.publish && 'ghcr.io/omnitrustilm/appliance-ng' || 'localhost:5005' }}
     services:
       registry:
-        image: registry:2
+        image: registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2
         ports:
           - 5005:5000
     steps:
       # A system update test from a tag builds that tag.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ (inputs.system-update-from == '' || inputs.system-update-from == 'test') && 1 || 0 }}
@@ -107,12 +107,12 @@ jobs:
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
 
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       # build/manager.sh builds the console, which the manager embeds.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -344,7 +344,7 @@ jobs:
 
       - name: Upload failure logs
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: failure-logs-${{ matrix.arch }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: |
@@ -352,13 +352,14 @@ jobs:
             out/boot-test-tpm.log
             out/boot-test-wrongkey.log
             out/*/imager-*.log
+            out/boot/*/registration/
           if-no-files-found: ignore
           retention-days: 3
 
       # The digests the build pushed, so that a release bundles exactly these images even when the tags move on.
       - name: Upload the pushed digests
         if: inputs.publish
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digests-${{ matrix.arch }}
           path: |
@@ -369,7 +370,7 @@ jobs:
 
       - name: Upload images
         if: inputs.publish || inputs.keep-images
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: images-${{ matrix.arch }}${{ inputs.ilm-version != '' && '-old-ilm' || '' }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: |
@@ -381,7 +382,7 @@ jobs:
 
       - name: Upload the boot test's platform bundle
         if: inputs.bundle-test-key && inputs.ilm-version == ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bundle-test-${{ matrix.arch }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: out/${{ matrix.arch }}/platform-test.tar
@@ -390,7 +391,7 @@ jobs:
 
       - name: Upload the system update test's appliance and bundle
         if: inputs.bundle-test-key && inputs.system-update-from != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: system-update-${{ matrix.arch }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: |
@@ -401,7 +402,7 @@ jobs:
 
       - name: Upload the platform update test's bundle
         if: inputs.bundle-test-key && inputs.ilm-version != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: platform-update-${{ matrix.arch }}${{ inputs.secureboot && '-secureboot' || '' }}
           path: out/${{ matrix.arch }}/platform-update.tar

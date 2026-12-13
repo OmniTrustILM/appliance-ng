@@ -22,7 +22,7 @@ import (
 
 func newIdentity(t *testing.T) *age.X25519Identity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateX25519Identity() //nolint:staticcheck // backups and recovery keys use the X25519 format
 	if err != nil {
 		t.Fatal(err)
 	}

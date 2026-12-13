@@ -94,7 +94,9 @@ func TestPeerLookupsUseCache(t *testing.T) {
 	go func() { done <- mgr.Start(mctx) }()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
 	})
 	leader := peer.LeaderAddress(mgr.GetCache(), "lookup-b")
 	voters := peer.VotingAddresses(mgr.GetCache())

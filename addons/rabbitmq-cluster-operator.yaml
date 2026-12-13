@@ -5509,6 +5509,11 @@ spec:
                     - namespace
                     type: object
                 type: object
+              deprecatedFeaturesUsed:
+                description: DeprecatedFeaturesUsed exposes whether there are deprecated features in-use in a RabbitMQ server.
+                items:
+                  type: string
+                type: array
               observedGeneration:
                 description: |-
                   observedGeneration is the most recent successful generation observed for this RabbitmqCluster. It corresponds to the
@@ -5674,6 +5679,7 @@ rules:
   - rabbitmqclusters/status
   verbs:
   - get
+  - patch
   - update
 - apiGroups:
   - rbac.authorization.k8s.io
@@ -5791,7 +5797,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
-        image: ghcr.io/rabbitmq/cluster-operator:2.21.0
+        image: ghcr.io/rabbitmq/cluster-operator:2.21.1
         livenessProbe:
           httpGet:
             path: /healthz

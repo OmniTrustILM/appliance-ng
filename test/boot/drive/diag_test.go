@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
@@ -33,6 +34,7 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
+	"github.com/OmniTrustILM/appliance-ng/internal/setup"
 )
 
 // adminCredentialChain returns an administrator CA and a client certificate it issued, with the client's key.
@@ -258,7 +260,8 @@ func TestCollectRegistrationReadsNoSecret(t *testing.T) {
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
 	}
 	cs := fake.NewClientset(pod("traefik", "traefik-1"), pod("cert-manager", "cert-manager-1"),
-		pod(platform.OperatorNamespace, "operator-1"),
+		pod(platform.OperatorNamespace, "operator-1"), pod(platform.Namespace, "core-1"),
+		pod(platform.Namespace, platform.Name+"-keycloak-0"),
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: platform.AdminCASecret}})
 	object := func(apiVersion, kind, name string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind,
@@ -277,15 +280,50 @@ func TestCollectRegistrationReadsNoSecret(t *testing.T) {
 	}
 	for _, name := range []string{"tlsoption-ilm-mtls.json", "certificate-admin-ca-certificate.json",
 		"certificate-admin-certificate.json", "traefik.traefik-1.main.log", "cert-manager.cert-manager-1.main.log",
-		platform.OperatorNamespace + ".operator-1.main.log"} {
+		platform.OperatorNamespace + ".operator-1.main.log", "pods.json",
+		platform.Namespace + "." + platform.Name + "-keycloak-0.main.log"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("collectRegistration wrote no %s: %v", name, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, platform.Namespace+".core-1.main.log")); err == nil {
+		t.Error("collectRegistration kept the log of an ILM pod other than Keycloak")
 	}
 	for _, a := range append(cs.Actions(), dyn.Actions()...) {
 		if a.GetResource().Resource == "secrets" {
 			t.Errorf("collectRegistration read a Secret: %v", a)
 		}
+	}
+}
+
+func TestPodSummaryNamesWhyAContainerWaits(t *testing.T) {
+	waiting := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: "core-1"},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "core", RestartCount: 3,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "not found"}},
+		}}}}
+	failed := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: "migrate-1"},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
+			Name:                 "migrate",
+			State:                corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 2}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}},
+		}}}}
+	dir := t.TempDir()
+	if err := savePods(context.Background(), fake.NewClientset(waiting, failed), filepath.Join(dir, "pods.json")); err != nil {
+		t.Fatalf("savePods = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "pods.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"core-1", "Pending", "ImagePullBackOff", "not found", `"restarts": 3`,
+		"migrate-1", "Error (exit 2)"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("pods.json names no %q:\n%s", want, data)
+		}
+	}
+	if strings.Contains(string(data), "OOMKilled") {
+		t.Errorf("pods.json reports the previous exit over the current one:\n%s", data)
 	}
 }
 
@@ -343,5 +381,47 @@ func TestDiagWritesTheViewKubeconfigAndRefusesABrokenOne(t *testing.T) {
 	}
 	if info, statErr := os.Stat(o.out); statErr != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("kubeconfig file = %v, %v, want mode 0600", info, statErr)
+	}
+}
+
+// TestDiagReachesAConsoleThatServesTheSetupCertificate checks that diag works before setup is complete, when the
+// console still serves the setup certificate of --ca-file.
+func TestDiagReachesAConsoleThatServesTheSetupCertificate(t *testing.T) {
+	const nodeIP = "10.0.2.15"
+	_, rootPEM, _ := builtinCA(t, testHostName)
+	self, _, err := setup.SelfSigned([]string{nodeIP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /appliance/api/v1/ca.pem", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(rootPEM) })
+	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("POST /appliance/api/v1/session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"csrfToken":"t"}`))
+	})
+	issued := false
+	mux.HandleFunc("POST /appliance/api/v1/access/kubeconfig", func(w http.ResponseWriter, _ *http.Request) {
+		issued = true
+		_, _ = w.Write([]byte("token: " + testKubeSecret))
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{self}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	caFile := filepath.Join(dir, "setup.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: self.Certificate[0]}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := options{url: srv.URL, user: "admin", password: "p", hostName: testHostName, caFile: caFile, serverName: nodeIP,
+		seedFile: filepath.Join(dir, "seed"), out: filepath.Join(dir, "view.kubeconfig"), dir: filepath.Join(dir, "diag")}
+	if err := writeSeed(o.seedFile, "JBSWY3DPEHPK3PXP", time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	captureStdout(t, func() { _ = diag(ctx, o) })
+	if !issued {
+		t.Error("diag issued no kubeconfig from a console that serves the setup certificate")
 	}
 }
