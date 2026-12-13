@@ -318,9 +318,9 @@ leaked() {
   return "$found"
 }
 
-# diagnose_registration: saves into registration_dir the TLSOption of the ILM edge, the administrator Certificates and
-# the logs of Traefik, cert-manager and the ILM operator, with a view kubeconfig drive issues, which is deleted again.
-# It runs once; the files join the leak check.
+# diagnose_registration: saves into registration_dir the TLSOption of the ILM edge, the administrator Certificates, the
+# Platform, a summary of every pod and the logs of Traefik, cert-manager and the ILM operator, with a view kubeconfig
+# drive issues, which is deleted again. It runs once; the files join the leak check.
 diagnose_registration() {
   registering=""
   log "capturing the registration state into $registration_dir"
@@ -614,7 +614,11 @@ until_ready() {
     elif ! $reached && [[ "$elapsed" -ge "$STATUS_TIMEOUT" ]]; then
       fail "status not reachable within ${STATUS_TIMEOUT}s"
     fi
-    [[ "$elapsed" -lt "$timeout" ]] || fail "not ready within ${timeout}s"
+    if [[ "$elapsed" -ge "$timeout" ]]; then
+      # Once wizard part 2 has made the administrator, the console can issue the kubeconfig the capture reads with.
+      if $managed; then diagnose_registration; fi
+      fail "not ready within ${timeout}s"
+    fi
     sleep 5
   done
   ready=$((SECONDS - start))

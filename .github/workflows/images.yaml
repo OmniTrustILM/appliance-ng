@@ -352,6 +352,7 @@ jobs:
             out/boot-test-tpm.log
             out/boot-test-wrongkey.log
             out/*/imager-*.log
+            out/boot/*/registration/
           if-no-files-found: ignore
           retention-days: 3
 
