@@ -104,6 +104,7 @@ images:
   - { ref: "docker.io/library/busybox:latest", digest: "sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4", bundle: system }
 # Images of the HSM connectors the manager renders: the PKCS#11 provider and, by HSM vendor, its broker sidecar.
 hsm:
+  brokerLicense: Apache-2.0
   provider: hub.omnitrustregistry.com/ilm-private/pkcs11-cryptography-provider:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:313c2b810d645b0db86bc7c0c9eb9c73403bf5e46b730e5aff3d740e1e86136c
   sidecars:
     yubihsm: hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-yubihsm:develop-aaf14266347bd7ded070d0da02ed555f5dffc4ba@sha256:997e48cd69e48da55f6a4dd6ee164549154e21cead894af6c2d40bd006c4c742

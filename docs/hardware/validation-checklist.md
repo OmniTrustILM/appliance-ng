@@ -49,9 +49,9 @@ Releases carry no ISO ([README](../../README.md#vm-images)): build it from the r
 on a machine with the prerequisites of [Build](../../README.md#build), plus Node.js 24 or newer with npm
 ([web/package.json](../../web/package.json)), `osslsigncode` ([build/installer.sh](../../build/installer.sh)) and
 credentials for the private ILM registry, whose HSM connector images the image cache holds
-([.github/workflows/images.yaml](../../.github/workflows/images.yaml)). Without these, ask the release signer for the
-media. The Secure Boot media are signed with the keys in `SECUREBOOT_KEY_DIR` ([build/lib.sh](../../build/lib.sh)).
-For a test, make throw-away keys with `talosctl`, as CI does; for a production server use the release signing key.
+([.github/workflows/images.yaml](../../.github/workflows/images.yaml)). The Secure Boot media are signed with the keys
+in `SECUREBOOT_KEY_DIR` ([build/lib.sh](../../build/lib.sh)). Releases are not signed for Secure Boot yet, so these
+media are for tests only: make throw-away keys with `talosctl`, as CI does.
 
 ```bash
 docker run -d --name appliance-registry -p 5005:5000 registry:2
@@ -90,8 +90,7 @@ KIND=system COSIGN_PASSWORD='' test/boot/bundle.sh amd64 "$BUNDLE_KEY/cosign.key
 ```
 
 Expected: `out/install/ilm-appliance-0.0.0-test-amd64-secureboot.iso` (install every node from it) and
-`out/amd64/system-update.tar` (item 10 uploads it) exist, and `git status` shows `release.yaml` unchanged. With media
-signed by the release signing key, the system bundle of a newer release matches instead.
+`out/amd64/system-update.tar` (item 10 uploads it) exist, and `git status` shows `release.yaml` unchanged.
 
 ### A test VM (for the "On a VM" parts)
 

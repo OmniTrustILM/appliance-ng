@@ -554,10 +554,11 @@ needs at least 40 GB of free disk after the runner clean-up and fails with a cle
 
 ## Releases
 
-Tags are `X.Y.Z`, without a `v`. The maintainer sets `version` in `release.yaml`, commits
-`release-notes/X.Y.Z.md` and cuts the tag by hand from `main`. The tag runs `.github/workflows/release.yaml`. It
-publishes the images, runs the long tests it can and, once they pass, pushes the system and platform bundles of each
-architecture to `ghcr.io/omnitrustilm/appliance-ng/{system,platform}:X.Y.Z-<arch>`, signs them, attaches an SPDX SBOM
+Tags are `X.Y.Z`, without a `v`. The maintainer sets `version` in `release.yaml`, labels the merged pull requests
+and cuts the tag by hand from `main`. GitHub generates the release notes from the labels with `.github/release.yml`
+(synced from the organization); a committed `release-notes/X.Y.Z.md` replaces them. The bundles carry the same notes.
+The tag runs `.github/workflows/release.yaml`. It publishes the images, runs the long tests it can and, once they
+pass, pushes the system and platform bundles of each architecture to `ghcr.io/omnitrustilm/appliance-ng/{system,platform}:X.Y.Z-<arch>`, signs them, attaches an SPDX SBOM
 of each as an attestation and creates a draft GitHub release with the notes, the SBOMs and `cosign.pub`. The maintainer
 publishes the draft. The system bundle carries the installer and manager images the run built. Signatures
 are made with the key behind `cosign.pub` and are not written to a public transparency log. A manual run with

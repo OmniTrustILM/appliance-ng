@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -355,7 +356,7 @@ func TestSFTPThroughTheProxy(t *testing.T) {
 	roundTrip(t, target, -1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.hosts) == 0 || p.hosts[0] != "sftp.example.test:2222" || p.header[0] != "Basic dXNlcjpwdw==" {
+	if len(p.hosts) == 0 || p.hosts[0] != "sftp.example.test:2222" || p.header[0] != "Basic "+base64.StdEncoding.EncodeToString([]byte("user:pw")) {
 		t.Errorf("tunnels %v with %v", p.hosts, p.header)
 	}
 
