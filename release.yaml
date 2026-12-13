@@ -20,7 +20,7 @@ addons:
   - { name: cloudnative-pg, file: cnpg.yaml, version: "1.29.3", source: "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.29.3/cnpg-1.29.3.yaml", sha256: "b6c2afe80d6e2103df28be49f6b72de87a27164081c95b8c2c496bab96b700fc" }
   - { name: rabbitmq-cluster-operator, file: rabbitmq-cluster-operator.yaml, version: "v2.21.1", source: "https://github.com/rabbitmq/cluster-operator/releases/download/v2.21.1/cluster-operator.yml", sha256: "d859369dc044d765f316fe50dbc45368ef99a99bc4d1268ae6187d7a98b319bd" }
   - { name: rabbitmq-topology-operator, file: rabbitmq-topology-operator.yaml, version: "v1.19.3", source: "https://github.com/rabbitmq/messaging-topology-operator/releases/download/v1.19.3/messaging-topology-operator-with-certmanager.yaml", sha256: "9711dd3f4b1634b9ad097432acd332868a95b280450fe420329ab9a502e67c0c" }
-  - { name: keycloak-operator, file: keycloak-operator.yaml, version: "26.8.2", source: "https://github.com/keycloak/keycloak-k8s-resources/kubernetes/cluster-wide?ref=26.8.2", sha256: "55bef47c1692fcc00f608f12f8a421abf260f3ae17783a2afe8a1a09ff601754" }
+  - { name: keycloak-operator, file: keycloak-operator.yaml, version: "26.8.1", source: "https://github.com/keycloak/keycloak-k8s-resources/kubernetes/cluster-wide?ref=26.8.1", sha256: "5fe38cf41cb497881af5e6e7d6eb53745bf52877ca210146ef82f8f66df12650" }
   - { name: traefik, file: traefik-crds.yaml, version: "42.3.2", source: "helm:https://traefik.github.io/charts/traefik@42.3.2", sha256: "386400a9cb00fc2c4cd226ac45d32e2cbc96b731fffcfbc2884778970e91c476" }
   - { name: traefik, file: traefik.yaml, version: "42.3.2", source: "helm:https://traefik.github.io/charts/traefik@42.3.2", sha256: "784c74b6a0cf8bfd505b75077d9b25ed66dca0e65a7710ff34d2e3dd4f26f7c3" }
   - { name: ilm-operator, file: ilm-operator.yaml, version: "v1.1.1-0.20261208085807-ac30830c176b", source: "https://github.com/OmniTrustILM/operator/tree/ac30830c176b23059e513a2d61b21741d68e83ce", sha256: "0f8b64183d3de5ae07c99d380c3a2304cc178d23865ec8a8e6c2249e91725fd8" }
@@ -84,8 +84,8 @@ images:
   - { ref: "quay.io/jetstack/cert-manager-cainjector:v1.20.5", digest: "sha256:d08d2695ad3714ba42a04c07f3a15fef6e1accd02716a5ac66ba1fa8f99afca6", bundle: system }
   - { ref: "quay.io/jetstack/cert-manager-controller:v1.20.5", digest: "sha256:62df7490e10bc668edc34d4083a5439b4b684073eb78ddadf58cf35e655d8298", bundle: system }
   - { ref: "quay.io/jetstack/cert-manager-webhook:v1.20.5", digest: "sha256:85367b4b5a6662e5a05c0f2465815e2dd9e4eb1957a2123be2b20f9de5135252", bundle: system }
-  - { ref: "quay.io/keycloak/keycloak-operator:26.8.2", digest: "sha256:7ba23aab4239e2f272e32cae7068f83c755e949339e7fd4fdada3a701f4379c1", bundle: system }
-  - { ref: "quay.io/keycloak/keycloak:26.8.2", digest: "sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43", bundle: system }
+  - { ref: "quay.io/keycloak/keycloak-operator:26.8.1", digest: "sha256:4c88e4e9a9d488efd6487ab602974d3cb762ff2ee6f173b2716df418bfe33e53", bundle: system }
+  - { ref: "quay.io/keycloak/keycloak:26.8.1", digest: "sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332", bundle: system }
   - { ref: "rabbitmq:4.3.1-management", digest: "sha256:8734b9e9cd03d12b2e1d973415fc4c5c941c5eca351b4bd63f721782b1bf7c8b", bundle: platform }
   - { ref: "docker.io/versity/versitygw:v1.11.0", digest: "sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5", bundle: system }
   - { ref: "docker.io/traefik:v3.7.17", digest: "sha256:f4bb143d1135a579b630ed491e17ec50f6f7c9c6a30585ff3d385471d2a86f5a", bundle: system }
