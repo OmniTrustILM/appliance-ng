@@ -1,8 +1,9 @@
 name: Release
 
 # A tag X.Y.Z that matches release.yaml's version runs the long tests, pushes the signed system and platform bundles
-# of each architecture to GHCR and drafts the GitHub release. A dry run pushes the bundles under dev/ with the commit
-# as their tag, signs them with a throw-away key and drafts no release.
+# of each architecture to GHCR and drafts the GitHub release. The notes are generated from the PR labels, or taken from
+# release-notes/X.Y.Z.md when it is committed, and the bundles carry the same notes. A dry run pushes the bundles under
+# dev/ with the commit as their tag, signs them with a throw-away key and drafts no release.
 on:
   push:
     tags: [ '[0-9]+.[0-9]+.[0-9]+' ]
@@ -67,10 +68,6 @@ jobs:
               echo "::error::The tag $REF_NAME differs from the version $version in release.yaml."
               exit 1
             fi
-            if [ ! -f "release-notes/$version.md" ]; then
-              echo "::error::release-notes/$version.md is missing."
-              exit 1
-            fi
             go run ./cmd/release licences
             registry=ghcr.io/omnitrustilm/appliance-ng
             tag="$version"
@@ -97,6 +94,39 @@ jobs:
             exit 1
           fi
 
+  # The generate-notes API needs contents: write.
+  notes:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Write the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          if [ -f "release-notes/$VERSION.md" ]; then
+            cp "release-notes/$VERSION.md" notes.md
+          else
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$VERSION" \
+              -f target_commitish="$GITHUB_SHA" --jq .body >notes.md
+          fi
+
+      - name: Upload the release notes
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+          # The release-signing approval may take up to 30 days.
+          retention-days: 30
+
   images:
     needs: check
     if: needs.check.outputs.dry-run != 'true'
@@ -115,9 +145,10 @@ jobs:
   # On a tag, the bundles are pushed only after the long tests pass; a dry run skips the images and the long tests.
   bundles:
     name: bundles (${{ matrix.arch }})
-    needs: [ check, images, long-tests ]
+    needs: [ check, notes, images, long-tests ]
     if: >-
-      !cancelled() && needs.check.result == 'success' && (needs.check.outputs.dry-run == 'true'
+      !cancelled() && needs.check.result == 'success' && needs.notes.result == 'success'
+      && (needs.check.outputs.dry-run == 'true'
       || (needs.images.result == 'success' && needs.long-tests.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -204,6 +235,19 @@ jobs:
             built+=("ghcr.io/omnitrustilm/appliance-ng/$name:$VERSION-$ARCH@$digest")
           done
           echo "BUILT_IMAGES=${built[*]}" >>"$GITHUB_ENV"
+
+      - name: Download the release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes
+
+      - name: Place the release notes where the bundle build reads them
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          mkdir -p release-notes
+          mv "$RUNNER_TEMP/notes/notes.md" "release-notes/$VERSION.md"
 
       - name: Build and push the bundles
         run: make bundles ARCH="$ARCH" REGISTRY="$REGISTRY" PUSH=1 TAG="$TAG"
@@ -330,7 +374,7 @@ jobs:
       caller-images: true
 
   release:
-    needs: [ check, images, bundles, long-tests ]
+    needs: [ check, notes, images, bundles, long-tests ]
     if: needs.check.outputs.dry-run != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -348,19 +392,27 @@ jobs:
           merge-multiple: true
           path: sbom
 
+      - name: Download the release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: .
+
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           # The releases list holds drafts too; tags/<tag> returns only published releases. A failed lookup fails.
+          # A re-run over a draft replaces its notes with the ones the rebuilt bundles carry.
           drafts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == env.VERSION) | .draft')"
           if grep -qx false <<<"$drafts"; then
             echo "::error::The release $VERSION is published already; a re-run changes only a draft."
             exit 1
           elif grep -qx true <<<"$drafts"; then
+            gh release edit "$VERSION" --notes-file notes.md
             gh release upload "$VERSION" --clobber sbom/*.spdx.json cosign.pub
           else
             gh release create "$VERSION" --draft --verify-tag --title "$VERSION" \
-              --notes-file "release-notes/$VERSION.md" sbom/*.spdx.json cosign.pub
+              --notes-file notes.md sbom/*.spdx.json cosign.pub
           fi
