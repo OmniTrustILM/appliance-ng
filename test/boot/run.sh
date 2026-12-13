@@ -265,7 +265,7 @@ utimaco_cfg="$dir/cs_pkcs11_R3.cfg"
 registry_password_file="$dir/registry.password"
 restored_kit_file="$restore_dir/recovery-kit.tar.age"
 # A failed connector registration keeps the edge's state in registration_dir, read with view_kubeconfig.
-registration_dir="$dir/registration" view_kubeconfig="$dir/view.kubeconfig" registering=""
+registration_dir="$dir/registration" view_kubeconfig="$dir/view.kubeconfig" registering="" restoring=""
 client_secret_file="$restore_dir/oidc-client.secret"
 backup_file=""
 # serve-targets keeps the SFTP and S3 files and the CA of the S3 server's certificate in targets_dir.
@@ -334,9 +334,9 @@ diagnose_registration() {
 }
 
 # fail never prints or keeps a serial log that holds key material: the log is uploaded by CI. A failure from the
-# connector registration check on, before the kit is issued, first captures the registration state.
+# connector registration check on, before the kit is issued, or during a restore first captures the cluster state.
 fail() {
-  if [[ -n "$registering" && ! -s "$kit_file" ]]; then diagnose_registration; fi
+  if [[ -n "$registering" && ! -s "$kit_file" || -n "$restoring" ]]; then restoring="" && diagnose_registration; fi
   if leaked; then
     rm -f "${serials[@]}"
     echo "--- serial log contains key material; log removed ---" >&2
@@ -582,7 +582,9 @@ wizard_part2() { wizard part2; }
 
 # restore_backup restores the first VM's backup onto the second one, which waits for it.
 restore_backup() {
+  restoring=1
   drive_wizard restore
+  restoring=""
 }
 
 # until_ready <seconds> <setup> <manager>: polls the VM's /status until it is ready within the seconds, running the

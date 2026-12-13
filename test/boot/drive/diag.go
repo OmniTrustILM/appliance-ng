@@ -45,6 +45,9 @@ var (
 	adminCertificateNames = []string{"admin-ca-certificate", "admin-certificate"}
 	// diagNamespaces are those of Traefik, cert-manager and the ILM operator, whose pods' logs diag keeps.
 	diagNamespaces = []string{"traefik", "cert-manager", platform.OperatorNamespace}
+	// keycloakPodPrefix starts the names of the managed Keycloak's pods, the only ILM pods whose logs diag keeps: the
+	// others may print credentials the leak check of the boot test does not know.
+	keycloakPodPrefix = platform.Name + "-keycloak-"
 )
 
 // acceptableCAs prints the CAs a server accepts client certificates from, once for each distinct set.
@@ -169,7 +172,7 @@ func (c *client) viewKubeconfig(ctx context.Context, out string) ([]byte, error)
 }
 
 // collectRegistration writes the TLSOption of the edge, the administrator Certificates, a summary of every pod and the
-// logs of the pods in diagNamespaces into dir. It goes on after a failure and returns them all.
+// logs of the pods in diagNamespaces and of Keycloak into dir. It goes on after a failure and returns them all.
 func collectRegistration(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Interface, dir string) error {
 	step("registration diagnostics")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -181,8 +184,9 @@ func collectRegistration(ctx context.Context, cs kubernetes.Interface, dyn dynam
 	}
 	errs = append(errs, savePods(ctx, cs, filepath.Join(dir, "pods.json")))
 	for _, ns := range diagNamespaces {
-		errs = append(errs, saveLogs(ctx, cs, ns, dir))
+		errs = append(errs, saveLogs(ctx, cs, ns, dir, ""))
 	}
+	errs = append(errs, saveLogs(ctx, cs, platform.Namespace, dir, keycloakPodPrefix))
 	fmt.Printf("drive: registration diagnostics in %s\n", dir)
 	return errors.Join(errs...)
 }
@@ -250,14 +254,17 @@ func savePods(ctx context.Context, cs kubernetes.Interface, path string) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// saveLogs writes the log of every container of the pods in ns into dir, one file each.
-func saveLogs(ctx context.Context, cs kubernetes.Interface, ns, dir string) error {
+// saveLogs writes the log of every container of the pods in ns whose names start with prefix into dir, one file each.
+func saveLogs(ctx context.Context, cs kubernetes.Interface, ns, dir, prefix string) error {
 	pods, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("list the pods in %s: %w", ns, err)
 	}
 	var errs []error
 	for _, pod := range pods.Items {
+		if !strings.HasPrefix(pod.Name, prefix) {
+			continue
+		}
 		for _, container := range pod.Spec.Containers {
 			path := filepath.Join(dir, ns+"."+pod.Name+"."+container.Name+".log")
 			errs = append(errs, saveLog(ctx, cs, pod, container.Name, path))

@@ -261,6 +261,7 @@ func TestCollectRegistrationReadsNoSecret(t *testing.T) {
 	}
 	cs := fake.NewClientset(pod("traefik", "traefik-1"), pod("cert-manager", "cert-manager-1"),
 		pod(platform.OperatorNamespace, "operator-1"), pod(platform.Namespace, "core-1"),
+		pod(platform.Namespace, platform.Name+"-keycloak-0"),
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: platform.AdminCASecret}})
 	object := func(apiVersion, kind, name string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind,
@@ -279,10 +280,14 @@ func TestCollectRegistrationReadsNoSecret(t *testing.T) {
 	}
 	for _, name := range []string{"tlsoption-ilm-mtls.json", "certificate-admin-ca-certificate.json",
 		"certificate-admin-certificate.json", "traefik.traefik-1.main.log", "cert-manager.cert-manager-1.main.log",
-		platform.OperatorNamespace + ".operator-1.main.log", "pods.json"} {
+		platform.OperatorNamespace + ".operator-1.main.log", "pods.json",
+		platform.Namespace + "." + platform.Name + "-keycloak-0.main.log"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("collectRegistration wrote no %s: %v", name, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, platform.Namespace+".core-1.main.log")); err == nil {
+		t.Error("collectRegistration kept the log of an ILM pod other than Keycloak")
 	}
 	for _, a := range append(cs.Actions(), dyn.Actions()...) {
 		if a.GetResource().Resource == "secrets" {
