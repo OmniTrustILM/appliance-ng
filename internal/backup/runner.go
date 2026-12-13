@@ -676,7 +676,7 @@ func (r *Runner) recipient(ctx context.Context, st *v1alpha1.RecoveryKitStatus) 
 	if !recovery.Usable(st, stored) {
 		return nil, ErrNoKit
 	}
-	recipient, err := age.ParseX25519Recipient(stored.Recipient)
+	recipient, err := age.ParseX25519Recipient(stored.Recipient) //nolint:staticcheck // backups and recovery keys use the X25519 format
 	if err != nil {
 		return nil, fmt.Errorf("the stored backup key does not parse: %w", ErrNoKit)
 	}

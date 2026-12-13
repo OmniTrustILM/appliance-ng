@@ -73,7 +73,7 @@
       "matchManagers": ["custom.regex"],
       "matchDatasources": ["docker"],
       "groupName": "local-path-provisioner",
-      "matchPackageNames": ["rancher/local-path-provisioner", "docker.io/library/busybox"]
+      "matchPackageNames": ["docker.io/rancher/local-path-provisioner", "docker.io/library/busybox"]
     },
     {
       "matchManagers": ["custom.regex"],
@@ -133,7 +133,7 @@
         "quay.io/jetstack/cert-manager-webhook",
         "quay.io/keycloak/keycloak",
         "quay.io/keycloak/keycloak-operator",
-        "rancher/local-path-provisioner"
+        "docker.io/rancher/local-path-provisioner"
       ],
       "enabled": false
     },

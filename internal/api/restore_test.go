@@ -659,11 +659,11 @@ func TestRestoreStartRefusals(t *testing.T) {
 		http.StatusBadRequest, codeInvalid)
 	wantCode(t, h.request(http.MethodPost, pathRestoreStart, RestoreStart{Inspection: h.checked(), Confirm: true, InPlace: true}, s), http.StatusConflict, "not_local")
 	for err, code := range map[error]string{
-		restore.ErrBusy:              "busy",
-		restore.ErrSetup:             "setup",
-		restore.ErrUpgradeInProgress: "upgrade_in_progress",
-		restore.ErrBackupRunning:     "backup_running",
-		restore.ErrBundleLoading:     codeBundleLoading,
+		restore.ErrBusy:                                       "busy",
+		restore.ErrSetup:                                      "setup",
+		restore.ErrUpgradeInProgress:                          "upgrade_in_progress",
+		restore.ErrBackupRunning:                              "backup_running",
+		restore.ErrBundleLoading:                              codeBundleLoading,
 		&cluster.Error{Reason: cluster.ReasonAddressChanging}: "address_changing",
 		&cluster.Error{Reason: cluster.ReasonJoining}:         "joining",
 		&cluster.Error{Reason: cluster.ReasonActing}:          "node_action",

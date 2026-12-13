@@ -98,8 +98,8 @@ func startMember(t *testing.T, node, namespace string) *member {
 
 func (m *member) stop() {
 	m.cancel()
-	<-m.done
-	m.done <- nil
+	err := <-m.done
+	m.done <- err // a second stop returns at once
 }
 
 func TestOnlyLeaderRunsReconcilers(t *testing.T) {
@@ -479,8 +479,8 @@ func TestTakingTheLeadWaitsForACommit(t *testing.T) {
 	took := make(chan error, 1)
 	go func() { took <- lease.Create(ctx, resourcelock.LeaderElectionRecord{HolderIdentity: lock.identity}) }()
 	select {
-	case <-took:
-		t.Fatal("took the lead while a copy commits")
+	case err := <-took:
+		t.Fatalf("took the lead while a copy commits: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 	if lease.Leading() {

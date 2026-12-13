@@ -22,7 +22,7 @@ You need:
 - The server, with a local display and keyboard or a remote console (R18), and a network segment you trust, with a
   DHCP server (R15). Until a node is set up, its Talos API on port 50000 accepts a configuration from anyone who can
   reach it ([README](../../README.md#first-boot)).
-- A workstation with a browser, `talosctl` **v1.14.5**, `age`, `curl`, `openssl` and `jq`. The `talosctl` client must
+- A workstation with a browser, `talosctl` **v1.14.8**, `age`, `curl`, `openssl` and `jq`. The `talosctl` client must
   be exactly the Talos version of the release ([release.yaml](../../release.yaml)); other versions may fail to read
   the node. Check it:
 
@@ -30,7 +30,7 @@ You need:
   talosctl version --client --short
   ```
 
-  Expected: the output names `v1.14.5`.
+  Expected: the output names `v1.14.8`.
 - `kubectl` for items 7 and 8.
 - The Secure Boot ISO, see below.
 - For items 9 and 10, two more servers of the same architecture that each meet R3 to R5 (R2, R7). They need not be
@@ -54,7 +54,7 @@ in `SECUREBOOT_KEY_DIR` ([build/lib.sh](../../build/lib.sh)). Releases are not s
 media are for tests only: make throw-away keys with `talosctl`, as CI does.
 
 ```bash
-docker run -d --name appliance-registry -p 5005:5000 registry:2
+docker run -d --name appliance-registry -p 5005:5000 registry:3
 umask 077
 KEYS="$(mktemp -d)"
 talosctl gen secureboot uki --output "$KEYS"
@@ -259,7 +259,7 @@ OVMF is UEFI only; QEMU sets the boot order with `bootindex`; the TPM is `swtpm`
    Expected: the TianoCore logo shows briefly, then the ISO starts from the CD (the blank disk has nothing to boot).
    It first enrols its keys into this spare store (the serial log shows `Enrolling secure boot keys from directory:
    \loader\keys\auto`, then "Custom Secure Boot keys successfully enrolled, rebooting") and the VM restarts by
-   itself; then it shows the boot menu "Talos (v1.14.5)" with a 10-second countdown. The enrolment is expected, and
+   itself; then it shows the boot menu "Talos (v1.14.8)" with a 10-second countdown. The enrolment is expected, and
    the reason for the spare store. There is no legacy boot: OVMF has no CSM (R8).
 3. In a second terminal, check that the TPM emulator runs: `pgrep -lx swtpm` (`pgrep -fl swtpm` also matches QEMU,
    whose arguments name `swtpm.sock`).

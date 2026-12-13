@@ -1,8 +1,8 @@
 # <file> <url> [<namespace>]
 # A namespace renders the URL as a kustomize base into that namespace.
-cert-manager.yaml https://github.com/cert-manager/cert-manager/releases/download/v1.20.2/cert-manager.yaml
-cnpg.yaml https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.29.1/cnpg-1.29.1.yaml
-keycloak-operator.yaml https://github.com/keycloak/keycloak-k8s-resources/kubernetes/cluster-wide?ref=26.8.1 keycloak
-local-path-storage.yaml https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.33/deploy/local-path-storage.yaml
-rabbitmq-cluster-operator.yaml https://github.com/rabbitmq/cluster-operator/releases/download/v2.21.0/cluster-operator.yml
-rabbitmq-topology-operator.yaml https://github.com/rabbitmq/messaging-topology-operator/releases/download/v1.19.2/messaging-topology-operator-with-certmanager.yaml
+cert-manager.yaml https://github.com/cert-manager/cert-manager/releases/download/v1.20.5/cert-manager.yaml
+cnpg.yaml https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.29.3/cnpg-1.29.3.yaml
+keycloak-operator.yaml https://github.com/keycloak/keycloak-k8s-resources/kubernetes/cluster-wide?ref=26.8.2 keycloak
+local-path-storage.yaml https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.38/deploy/local-path-storage.yaml
+rabbitmq-cluster-operator.yaml https://github.com/rabbitmq/cluster-operator/releases/download/v2.21.1/cluster-operator.yml
+rabbitmq-topology-operator.yaml https://github.com/rabbitmq/messaging-topology-operator/releases/download/v1.19.3/messaging-topology-operator-with-certmanager.yaml
