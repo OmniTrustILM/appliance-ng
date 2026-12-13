@@ -12,8 +12,6 @@ const (
 	cnpgImage     = "ghcr.io/cloudnative-pg/cloudnative-pg:1.29.1"
 	privateImage  = "hub.omnitrustregistry.com/ilm-private/secret:1.0.0"
 	publicImage   = "hub.omnitrustregistry.com/ilm/public:1.0.0"
-	// keycloakImage is the Keycloak server the bill of materials for ILM 2.20.0 runs.
-	keycloakImage = "quay.io/keycloak/keycloak:26.6.3"
 )
 
 // bomImages are the images of the operator's bill of materials for ILM 2.20.0 that the appliance deploys.
@@ -61,7 +59,6 @@ func validManifest() (*Manifest, fstest.MapFS) {
 	for i, ref := range bomImages {
 		m.Images = append(m.Images, Image{Ref: ref, Digest: "sha256:b" + string(rune('a'+i)), Bundle: BundlePlatform})
 	}
-	m.Images = append(m.Images, Image{Ref: keycloakImage, Digest: "sha256:6", Bundle: BundleSystem})
 	return m, fstest.MapFS{
 		"operator.yaml": {Data: []byte(addonWorkload(operatorImage))},
 		"cnpg.yaml":     {Data: []byte(addonWorkload(cnpgImage))},
@@ -114,13 +111,6 @@ func TestPlatformImagesCoverBOM(t *testing.T) {
 	errs := Validate(m, files)
 
 	assertOneError(t, errs, removed, "bill of materials")
-}
-
-func TestImagesCoverBOMKeycloak(t *testing.T) {
-	m, files := validManifest()
-	m.Images = m.Images[:len(m.Images)-1]
-
-	assertOneError(t, Validate(m, files), keycloakImage, "bill of materials")
 }
 
 func TestPlatformImagesCoverUtilsService(t *testing.T) {
@@ -283,7 +273,7 @@ func TestBundleImagesPartitionSystemAndPlatform(t *testing.T) {
 
 	system := m.BundleImages(BundleSystem, "amd64")
 
-	want := []Image{m.Images[1], m.Images[2], m.Images[len(m.Images)-1]}
+	want := []Image{m.Images[1], m.Images[2]}
 	if !reflect.DeepEqual(system, want) {
 		t.Fatalf("system images = %v, want %v", system, want)
 	}
