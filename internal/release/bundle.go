@@ -32,6 +32,9 @@ func (m *Manifest) Operator() (AddonFile, bool) {
 	return m.Addons[i], true
 }
 
+// keycloakRepository is the image repository of the Keycloak server the managed Keycloak runs.
+const keycloakRepository = "quay.io/keycloak/keycloak"
+
 // applianceComponents are the components of the operator's bill of materials that the appliance deploys.
 var applianceComponents = []string{
 	"core", "auth", "auth-opa-policies", "curl", "fe-administrator", "api-gateway", "keycloak-theme", "opa", "scheduler", "utils",
@@ -130,6 +133,12 @@ func requiredBundles(m *Manifest, usage map[string][]string) (map[string]require
 		required[tagRef(ref)] = requirement{BundlePlatform, "in the bill of materials of ILM " + m.Platform.ILMVersion}
 		if !listed[tagRef(ref)] {
 			errs = append(errs, fmt.Errorf("image %s of the bill of materials of ILM %s is not listed in the manifest", ref, m.Platform.ILMVersion))
+		}
+	}
+	// The managed Keycloak runs the server the bill of materials pins, whichever Keycloak Operator add-on ships.
+	if b, ok := bom.BundleFor(m.Platform.ILMVersion); ok && b.KeycloakVersion != "" {
+		if ref := keycloakRepository + ":" + b.KeycloakVersion; !listed[tagRef(ref)] {
+			errs = append(errs, fmt.Errorf("Keycloak image %s of the bill of materials of ILM %s is not listed in the manifest", ref, m.Platform.ILMVersion))
 		}
 	}
 	return required, errs
