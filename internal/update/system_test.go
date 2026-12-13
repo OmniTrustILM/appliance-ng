@@ -17,8 +17,10 @@ import (
 	"google.golang.org/grpc/status"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -1454,6 +1456,33 @@ func TestHealthStepPastThePointOfNoReturn(t *testing.T) {
 		t.Errorf("update %+v", u)
 	}
 	e.wantCalls(kubernetesCalls(newKubernetes)...)
+}
+
+// TestPointOfNoReturnNotRememberedWhenItsWriteFails fails the update, with the point of no return not passed, when
+// the write that records it fails for good.
+func TestPointOfNoReturnNotRememberedWhenItsWriteFails(t *testing.T) {
+	e := newSystemEnv(t)
+	e.crashedAtSystem(update.StepHealth, 4)
+	e.jobClient = interceptor.NewClient(e.c, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			a, ok := obj.(*v1alpha1.Appliance)
+			if ok && a.Status.Update != nil && a.Status.Update.PointOfNoReturn && a.Status.Versions.RequiredManager == systemTo {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "appliances"}, a.Name, errors.New("denied"))
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	})
+	jobs := e.newManager()
+	if err := jobs.Resume(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	u := e.waitEnded(jobs)
+	if u.Step != update.StepHealth || u.Message != update.Failed || u.PointOfNoReturn {
+		t.Errorf("update %+v, want failed at the health step before the point of no return", u)
+	}
+	if got := e.appliance().Status.Versions.RequiredManager; got == systemTo {
+		t.Errorf("required manager %q recorded", got)
+	}
 }
 
 // TestKubernetesComponentsSkippedAtTheirImage resumes the kubernetes step with the API server already moved: it is

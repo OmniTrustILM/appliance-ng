@@ -62,6 +62,22 @@ func TestDevicePluginOffersADevicePerSerial(t *testing.T) {
 	}
 }
 
+// TestDevicePluginMatchesTheZeroPaddedUSBSerial matches a YubiHSM by the ten digits it reports over USB, while the
+// resource keeps the serial as entered.
+func TestDevicePluginMatchesTheZeroPaddedUSBSerial(t *testing.T) {
+	got := pluginArgs(t, serialUSB("a", "n1.example.com", "39220263"), serialUSB("b", "n2.example.com", "123456789012"),
+		serialUSB("c", "n3.example.com", "00039220263"))
+	want := []string{
+		"--device", genericDevice,
+		"--device", `{"name":"yubihsm-00039220263","groups":[{"count":1,"usb":[{"vendor":"1050","product":"0030","serial":"0039220263"}]}]}`,
+		"--device", `{"name":"yubihsm-123456789012","groups":[{"count":1,"usb":[{"vendor":"1050","product":"0030","serial":"123456789012"}]}]}`,
+		"--device", `{"name":"yubihsm-39220263","groups":[{"count":1,"usb":[{"vendor":"1050","product":"0030","serial":"0039220263"}]}]}`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("args %q, want %q", got, want)
+	}
+}
+
 // TestDevicePluginPatchRefusesAnotherPod fails the add-on rather than guess which container is the plugin.
 func TestDevicePluginPatchRefusesAnotherPod(t *testing.T) {
 	patches := hsm.DevicePluginPatches([]v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012345678")})

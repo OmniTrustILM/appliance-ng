@@ -278,6 +278,10 @@ func TestUSBSerials(t *testing.T) {
 			serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n1.example.com", "0012345678")}, 0, "serial"},
 		{"duplicate serial on two nodes", []v1alpha1.HsmProfile{
 			serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n2.example.com", "0012345678")}, 0, "serial"},
+		{"duplicate serial but for leading zeros", []v1alpha1.HsmProfile{
+			serialUSB("a", "n1.example.com", "0012345678"), serialUSB("b", "n1.example.com", "12345678")}, 0, "serial"},
+		{"duplicate all-zero serial", []v1alpha1.HsmProfile{
+			serialUSB("a", "n1.example.com", "0"), serialUSB("b", "n1.example.com", "000")}, 0, "serial"},
 		{"serial with a dash", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012-345678")}, 0, "serial"},
 		{"serial with a space", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012 345678")}, 0, "serial"},
 		{"serial with upper-case letters", []v1alpha1.HsmProfile{serialUSB("a", "n1.example.com", "0012ABC")}, 0, "serial"},

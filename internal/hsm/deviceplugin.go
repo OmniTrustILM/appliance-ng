@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -17,6 +18,15 @@ const (
 	yubiHSMVendor  = "1050"
 	yubiHSMProduct = "0030"
 )
+
+// usbSerialWidth is the digits of a YubiHSM serial over USB: it reports the serial on its label as ten zero-padded digits.
+const usbSerialWidth = 10
+
+// usbSerial is the serial as the YubiHSM reports it over USB.
+func usbSerial(serial string) string {
+	digits := trimZeros(serial)
+	return strings.Repeat("0", max(0, usbSerialWidth-len(digits))) + digits
+}
 
 // pluginDevice is a device of the generic device plugin's --device argument.
 type pluginDevice struct {
@@ -36,8 +46,8 @@ type pluginUSB struct {
 }
 
 // DevicePluginPatches returns the patch that adds to the generic device plugin, besides the add-on's device of any
-// YubiHSM, the device of each serial the USB profiles name, which only the YubiHSM of that serial matches; none when
-// they name no serial. A change of the serials rolls the plugin out.
+// YubiHSM, the device of each serial the USB profiles name, which only the YubiHSM of that serial matches by the
+// zero-padded serial it reports over USB; none when they name no serial. A change of the serials rolls the plugin out.
 func DevicePluginPatches(profiles []v1alpha1.HsmProfile) []addons.Patch {
 	var serials []string
 	for _, p := range profiles {
@@ -75,7 +85,7 @@ func addDevices(obj map[string]any, serials []string) error {
 	for _, serial := range serials {
 		// A device of strings and numbers always marshals.
 		device, _ := json.Marshal(pluginDevice{Name: serialDevice(serial), Groups: []pluginGroup{{
-			Count: 1, USB: []pluginUSB{{Vendor: yubiHSMVendor, Product: yubiHSMProduct, Serial: serial}},
+			Count: 1, USB: []pluginUSB{{Vendor: yubiHSMVendor, Product: yubiHSMProduct, Serial: usbSerial(serial)}},
 		}}})
 		args = append(args, "--device", string(device))
 	}

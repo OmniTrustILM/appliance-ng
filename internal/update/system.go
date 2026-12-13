@@ -742,12 +742,16 @@ func (j *Jobs) pointOfNoReturn(ctx context.Context, jb *job) error {
 	if jb.status.PointOfNoReturn {
 		return nil
 	}
-	jb.status.PointOfNoReturn = true
 	st := jb.status
-	return j.writeStatus(ctx, func(s *v1alpha1.ApplianceStatus) {
+	st.PointOfNoReturn = true
+	if err := j.writeStatus(ctx, func(s *v1alpha1.ApplianceStatus) {
 		s.Update = &st
 		s.Versions.RequiredManager = st.To
-	})
+	}); err != nil {
+		return err
+	}
+	jb.status = st
+	return nil
 }
 
 // healthy tells whether the node that booted the new Talos is healthy. On its first call it marks the conditions
