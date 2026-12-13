@@ -49,7 +49,7 @@ images:
   - { ref: "quay.io/cilium/operator-generic:v1.20.5@sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4", digest: "sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4", bundle: system,
       archDigests: { amd64: "sha256:3362404f43b6a01cf6e370fb637dac427b7b0259ff2629faa9e5b665121a3a76", arm64: "sha256:12e08f1e9a6b87b7bcbaa981481a4e6d0eea586f6c4a250ec077a131d509f57d" } }
   - { ref: "ghcr.io/cloudnative-pg/cloudnative-pg:1.29.3", digest: "sha256:cc0594bd9fd8cdd654dfbd91e4cf2c8fc1bfc4e3a09c4a90a2ab4ffc524f1db5", bundle: system }
-  - { ref: "ghcr.io/cloudnative-pg/pgbouncer:1.25.1", digest: "sha256:e6ddfe22d845e603825e235dd8334b21ecd125abea2a2172478f556b8dee2bb8", bundle: system }
+  - { ref: "ghcr.io/cloudnative-pg/pgbouncer:1.25.2", digest: "sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5", bundle: system }
   - { ref: "ghcr.io/cloudnative-pg/postgresql:18", digest: "sha256:899d3ed526b659d77935dde0e6bf2d69dbbf17d3d8c6486ca8cfd04bd3c18533", bundle: platform }
   - { ref: "ghcr.io/rabbitmq/cluster-operator:2.21.1", digest: "sha256:4363b4b350796856961ef3a8522c55ce5fbef2ae246283c64b70d235287d5584", bundle: system }
   - { ref: "ghcr.io/rabbitmq/messaging-topology-operator:1.19.3", digest: "sha256:f25d18710bceafc71e48da68a3712d7ca3377d4bf4ee04ba67fc5c2b8422f796", bundle: system }
