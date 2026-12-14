@@ -94,6 +94,7 @@ func (a *Archive) Close(m Manifest) error {
 		m.DebugComponents = []string{}
 	}
 	m.TotalCut = a.cut
+	a.scrubManifest(&m)
 	body, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode manifest: %w", err)
@@ -108,6 +109,32 @@ func (a *Archive) Close(m Manifest) error {
 		return fmt.Errorf("close gzip: %w", err)
 	}
 	return nil
+}
+
+// scrubManifest scrubs the text of m that the collector did not scrub: its versions, components and file names.
+// Scrubbing each value before m is encoded keeps the manifest valid JSON.
+func (a *Archive) scrubManifest(m *Manifest) {
+	m.Appliance, m.Window = a.scrubbed(m.Appliance), a.scrubbed(m.Window)
+	if m.Versions != nil {
+		versions := make(map[string]string, len(m.Versions))
+		for k, v := range m.Versions {
+			versions[a.scrubbed(k)] = a.scrubbed(v)
+		}
+		m.Versions = versions
+	}
+	components := make([]string, len(m.DebugComponents))
+	for i, c := range m.DebugComponents {
+		components[i] = a.scrubbed(c)
+	}
+	m.DebugComponents = components
+	for i := range m.Files {
+		m.Files[i].Name = a.scrubbed(m.Files[i].Name)
+	}
+}
+
+func (a *Archive) scrubbed(v string) string {
+	out, _ := a.scrub.Scrub([]byte(v))
+	return string(out)
 }
 
 func (a *Archive) add(rec FileRecord, data []byte, capped bool) error {

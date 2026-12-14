@@ -22,6 +22,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/OmniTrustILM/appliance-ng/internal/cbom"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/support"
 )
@@ -140,15 +141,21 @@ func (o options) knownSecrets(ctx context.Context) ([]knownSecret, error) {
 	if err != nil {
 		return nil, err
 	}
-	step("read the ILM administrator's password")
-	password, err := o.forwarded().secretValue(ctx, k.Kubeconfig, platform.Namespace, platform.AdminPasswordSecret, adminPasswordKey)
-	switch {
-	case apierrors.IsNotFound(err):
-		fmt.Println("drive: the ILM administrator's password is not in the cluster, so it is not searched for")
-	case err != nil:
-		return nil, err
-	default:
-		secrets = append(secrets, knownSecret{"the ILM administrator password", password})
+	for _, held := range []struct{ what, name, key string }{
+		{"the ILM administrator password", platform.AdminPasswordSecret, adminPasswordKey},
+		{"the CBOM store secret key", cbom.StoreSecret, cbom.SecretKeyKey},
+		{"the external CBOM store secret key", cbom.ExternalSecret, cbom.SecretKeyKey},
+	} {
+		step("read " + held.what)
+		value, err := o.forwarded().secretValue(ctx, k.Kubeconfig, platform.Namespace, held.name, held.key)
+		switch {
+		case apierrors.IsNotFound(err):
+			fmt.Printf("drive: %s is not in the cluster, so it is not searched for\n", held.what)
+		case err != nil:
+			return nil, err
+		default:
+			secrets = append(secrets, knownSecret{held.what, value})
+		}
 	}
 	return secrets, nil
 }

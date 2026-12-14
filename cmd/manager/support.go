@@ -26,6 +26,7 @@ import (
 	appliance "github.com/OmniTrustILM/appliance-ng"
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	apiserver "github.com/OmniTrustILM/appliance-ng/internal/api"
+	"github.com/OmniTrustILM/appliance-ng/internal/cbom"
 	"github.com/OmniTrustILM/appliance-ng/internal/manager"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -50,14 +51,14 @@ const (
 )
 
 // supportSecrets are the Secrets, in the platform namespace, whose values a bundle removes from what it collects:
-// the copies of the Secrets the Appliance references and the Secrets the platform's operators write. The user
-// accounts, their key, the recovery kit and the disk keys are not read.
+// the copies of the Secrets the Appliance references, the Secrets the platform's operators write and the credentials
+// of the CBOM store. The user accounts, their key, the recovery kit and the disk keys are not read.
 var supportSecrets = []string{
 	manager.TLSSecretName, manager.TrustSecretName, manager.PullSecretName, manager.MailSecretName,
 	manager.DatabaseSecretName, manager.MessagingSecretName, manager.DatabaseCASecretName, manager.MessagingCASecretName,
 	platform.DatabaseSecret, platform.EdgeCASecret, platform.AdminCASecret, platform.AdminCertificateSecret,
 	platform.AdminPasswordSecret, platform.OIDCClientSecret, platform.KeycloakAdminSecret,
-	operatorMessagingSecret, operatorProvisioningSecret,
+	operatorMessagingSecret, operatorProvisioningSecret, cbom.StoreSecret, cbom.ExternalSecret,
 }
 
 // compositeSecretKeys are the Secret keys, not named as secrets, whose values embed a password or a private key.

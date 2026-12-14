@@ -596,6 +596,8 @@ func collectedSecrets(t *testing.T) map[string]string {
 		"Keycloak administrator":    value("keycloak"),
 		"private key of the edge":   value("edgekey"),
 		"administrator certificate": value("admincert"),
+		"CBOM store secret key":     value("cbomstore"),
+		"external CBOM secret key":  value("cbomext"),
 	}
 }
 

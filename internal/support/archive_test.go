@@ -342,3 +342,19 @@ func TestDropPartialFirstLineDropsTheIndentedLinesAfterIt(t *testing.T) {
 		t.Errorf("dropPartialFirstLine(%q) = %q, want %q", in, got, want)
 	}
 }
+
+func TestArchiveScrubsTheManifest(t *testing.T) {
+	const known = `Kn0wn"Secret\Value`
+	var buf bytes.Buffer
+	a := NewArchive(&buf, "bundle", NewScrubber([][]byte{[]byte(known)}))
+	if err := a.Add("logs/"+known+".log", []byte("started\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(Manifest{Appliance: "ilm-1", Versions: map[string]string{"talos": "v1.0 " + known}}); err != nil {
+		t.Fatal(err)
+	}
+	files, m := readArchive(t, buf.Bytes())
+	if manifest := files["bundle/manifest.json"]; strings.Contains(manifest, "Kn0wn") || m.Appliance != "ilm-1" {
+		t.Errorf("the manifest keeps the known value or loses its fields: %s", manifest)
+	}
+}

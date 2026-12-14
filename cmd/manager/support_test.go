@@ -20,6 +20,7 @@ import (
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/cbom"
 	"github.com/OmniTrustILM/appliance-ng/internal/manager"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
@@ -361,3 +362,23 @@ func TestSupportTalosReachesNodesByHostNameWhenTheKubernetesNodesCannotBeListed(
 }
 
 var discardLog = slog.New(slog.DiscardHandler)
+
+func TestKnownSecretsReadsTheCBOMStoreCredentials(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		secret(cbom.Namespace, cbom.StoreSecret, map[string][]byte{cbom.SecretKeyKey: []byte("store-secret-key")}),
+		secret(cbom.Namespace, cbom.ExternalSecret, map[string][]byte{cbom.SecretKeyKey: []byte("external-secret-key")}),
+	).Build()
+	got, err := knownSecrets(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"store-secret-key", "external-secret-key"} {
+		if !slices.ContainsFunc(got, func(v []byte) bool { return string(v) == want }) {
+			t.Errorf("known values %q lack %q", got, want)
+		}
+	}
+}
