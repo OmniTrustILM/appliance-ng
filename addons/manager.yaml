@@ -2747,6 +2747,15 @@ spec:
             # The other managers forward the console's API requests to the leader on this port of its node address.
             - name: peer
               containerPort: 8445
+          # The manager waits up to two minutes for the setup port to be free before it serves, so the liveness probe
+          # starts only once it answers.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8443
+              scheme: HTTPS
+            periodSeconds: 10
+            failureThreshold: 18
           readinessProbe:
             httpGet:
               path: /healthz
