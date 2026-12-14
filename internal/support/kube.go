@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/metadata"
 
+	"github.com/OmniTrustILM/appliance-ng/internal/logtail"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 )
 
@@ -460,16 +461,13 @@ func (k KubeSource) collectLog(ctx context.Context, a *Archive, w Window, pod co
 		return
 	}
 	defer func() { _ = stream.Close() }()
-	tail, truncated, err := readTail(idleReader{r: stream, idle: idle}, MaxFileBytes)
+	tail, truncated, err := readTail(idleReader{r: stream, idle: idle}, MaxFileBytes+LogContextBytes)
 	if err != nil {
 		if cause := context.Cause(ctx); errors.Is(cause, errLogIdle) {
 			err = cause
 		}
 		a.Error(name, err)
 		return
-	}
-	if truncated {
-		tail = dropPartialFirstLine(tail)
 	}
 	if err := a.AddLog(name, tail, w.Since, truncated); err != nil {
 		a.Error(name, err)
@@ -495,26 +493,12 @@ func (i idleReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// readTail reads r to its end and returns the last limit bytes of it, and whether it dropped any.
+// readTail reads r to its end and returns the last limit bytes of it, and whether it dropped any. It holds no more than
+// limit bytes of the log at a time.
 func readTail(r io.Reader, limit int) (tail []byte, truncated bool, err error) {
-	buf := make([]byte, 0, 64<<10)
-	chunk := make([]byte, 64<<10)
-	for {
-		n, rerr := r.Read(chunk)
-		buf = append(buf, chunk[:n]...)
-		if len(buf) >= 2*limit {
-			buf = append(buf[:0], buf[len(buf)-limit:]...)
-			truncated = true
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return nil, false, fmt.Errorf("read log: %w", rerr)
-		}
+	t := logtail.New(limit)
+	if _, err := io.Copy(t, r); err != nil {
+		return nil, false, fmt.Errorf("read log: %w", err)
 	}
-	if len(buf) > limit {
-		buf, truncated = buf[len(buf)-limit:], true
-	}
-	return buf, truncated, nil
+	return t.Bytes(), t.Truncated(), nil
 }

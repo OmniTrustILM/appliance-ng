@@ -18,7 +18,7 @@ import (
 type fakeDiagnostics struct {
 	node string
 	down bool
-	// longLog, when set, is what every log returns.
+	// longLog, when set, is the log of etcd, cut to its newest bytes as a node cuts it.
 	longLog []byte
 	asked   []int
 	// failService makes the log of that service fail with an error that is not a connection error.
@@ -42,8 +42,8 @@ func (f *fakeDiagnostics) ServiceLogs(_ context.Context, service string, maxByte
 	if service == f.failService {
 		return nil, errors.New("service not running")
 	}
-	if f.longLog != nil {
-		return f.longLog, nil
+	if f.longLog != nil && service == "etcd" {
+		return f.longLog[max(0, len(f.longLog)-maxBytes):], nil
 	}
 	return []byte(f.node + " log of " + service + "\n"), nil
 }
@@ -233,8 +233,8 @@ func TestTalosLogsAreBoundedAndTrimmed(t *testing.T) {
 	files, m := collectTalos(t, diagnosticsOf(fake))
 
 	for _, asked := range fake.asked {
-		if asked != MaxFileBytes+1 {
-			t.Errorf("asked for %d bytes, want one more than a file keeps (%d)", asked, MaxFileBytes+1)
+		if asked != MaxFileBytes+LogContextBytes+1 {
+			t.Errorf("asked for %d bytes, want one more than a file keeps and its context (%d)", asked, MaxFileBytes+LogContextBytes+1)
 		}
 	}
 	if rec := record(t, m, "talos/ilm/etcd.log"); !rec.Truncated {
@@ -264,5 +264,13 @@ func TestTalosLogOfOneCutLineIsDropped(t *testing.T) {
 				t.Error("the log is not marked truncated")
 			}
 		})
+	}
+}
+
+func TestTalosLogCutInsideAnArrayKeepsNoneOfIt(t *testing.T) {
+	fake := &fakeDiagnostics{node: "ilm", longLog: arrayAcrossTheCut()}
+	files, _ := collectTalos(t, diagnosticsOf(fake))
+	if got := files["bundle/talos/ilm/etcd.log"]; strings.Contains(got, "ARRAYSECRET") || len(got) > MaxFileBytes {
+		t.Errorf("the log keeps an item of an array whose key was cut away (%d bytes)", len(got))
 	}
 }

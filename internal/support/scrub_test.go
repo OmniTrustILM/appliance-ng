@@ -782,3 +782,13 @@ func TestScrubRedactsAValueWhoseEndItCannotTellToTheEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubRedactsACookieListAfterAComment(t *testing.T) {
+	for _, header := range []string{"Cookie", "Set-Cookie"} {
+		in := header + ": # sent cookies\n- session=FIRSTSECRET\n- refresh=SECONDSECRET\nuser: admin"
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("user: admin")) {
+			t.Errorf("Scrub(%q) = %q, want the list redacted", in, out)
+		}
+	}
+}

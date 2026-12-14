@@ -249,7 +249,7 @@ func cookieValue(b []byte, m []int, budget *int) span {
 
 // yamlHeaderEnd returns where the value of the cookieRe match m, which starts at start and ends on its line at end,
 // ends when it goes on over the lines after it as YAML: a value that starts on the line after its key, such as a
-// sequence, or a block scalar.
+// sequence, which a comment may come before, or a block scalar.
 func yamlHeaderEnd(b []byte, m []int, start, end int) int {
 	if bytes.IndexByte(b[m[3]:start], ':') < 0 {
 		return end
@@ -257,10 +257,17 @@ func yamlHeaderEnd(b []byte, m []int, start, end int) int {
 	keyEOL := lineEnd(b, m[0])
 	value := bytes.TrimSpace(b[start:end])
 	block := len(value) > 0 && len(value) <= 3 && (value[0] == '|' || value[0] == '>')
-	if keyEOL >= start && !block {
+	empty := keyEOL < start || emptyValue(b, start, keyEOL)
+	if !empty && !block {
 		return end
 	}
-	return max(end, continuationEnd(b, m[0], keyEOL, keyEOL < start))
+	return max(end, continuationEnd(b, m[0], keyEOL, empty))
+}
+
+// emptyValue reports whether a YAML value that starts at start, on a line that ends at eol, is empty: nothing but a
+// comment is on its line.
+func emptyValue(b []byte, start, eol int) bool {
+	return eol == start || b[start] == '#' && start > 0 && (b[start-1] == ' ' || b[start-1] == '\t')
 }
 
 // digestSpans finds the parameters of every Digest authorization, up to the end of the string that holds them or of
@@ -475,7 +482,7 @@ func valueSpan(b []byte, m []int, budget *int) span {
 	if separator(b, m[3], start) == ':' {
 		eol := sp.end
 		// A value that starts on the next line may be a sequence at the key's own indentation.
-		empty := eol == start || b[start] == '#' && (b[start-1] == ' ' || b[start-1] == '\t')
+		empty := emptyValue(b, start, eol)
 		if sp.end = continuationEnd(b, keyStart, eol, empty); eol == start {
 			sp.marker = " " + redacted
 		}

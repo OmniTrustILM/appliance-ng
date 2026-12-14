@@ -15,6 +15,9 @@ import (
 const (
 	// MaxFileBytes is the most one log keeps; a longer one is cut to its newest lines.
 	MaxFileBytes = 10 << 20
+	// LogContextBytes is how much of a log before its newest MaxFileBytes is read and scrubbed with it, so that a
+	// value whose key lies before the cut is still found.
+	LogContextBytes = 1 << 20
 	// MaxTotalBytes is the most a bundle holds before compression. Every file added counts toward it, but only logs
 	// are left out once it is reached; the other files are always kept.
 	MaxTotalBytes = 200 << 20
@@ -75,8 +78,9 @@ func (a *Archive) Add(name string, data []byte) error {
 	return a.add(FileRecord{Name: name}, data, false)
 }
 
-// AddLog is Add for a log, which keeps the newest MaxFileBytes and which the total cap applies to. It records since,
-// and truncated when the caller already dropped older bytes.
+// AddLog is Add for a log, which keeps the newest MaxFileBytes and which the total cap applies to. The log is scrubbed
+// whole before it is cut, so data should hold up to LogContextBytes more than it keeps. It records since, and
+// truncated when the caller already dropped older bytes.
 func (a *Archive) AddLog(name string, data []byte, since *time.Time, truncated bool) error {
 	return a.add(FileRecord{Name: name, Since: since, Truncated: truncated}, data, true)
 }
@@ -149,11 +153,12 @@ func (a *Archive) scrubbed(v string) string {
 
 func (a *Archive) add(rec FileRecord, data []byte, capped bool) error {
 	rec.Name = a.entryName(rec.Name)
+	if capped && rec.Truncated {
+		data = dropPartialFirstLine(data)
+	}
 	data, rec.Redactions = a.scrub.Scrub(data)
-	if capped {
-		var cut bool
-		data, cut = keepTail(data, MaxFileBytes)
-		rec.Truncated = rec.Truncated || cut
+	if capped && len(data) > MaxFileBytes {
+		data, rec.Truncated = dropPartialFirstLine(data[len(data)-MaxFileBytes:]), true
 	}
 	if capped && (a.cut || a.total+int64(len(data)) > a.maxTotal) {
 		a.cut = true
@@ -203,16 +208,4 @@ func dropPartialFirstLine(data []byte) []byte {
 // indented, blank or comment line, or a sequence item.
 func goesOnWithACutValue(data []byte) bool {
 	return len(data) > 0 && strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- "))
-}
-
-// keepTail returns the last limit bytes of data, starting at a line boundary, and whether it cut.
-func keepTail(data []byte, limit int) ([]byte, bool) {
-	if len(data) <= limit {
-		return data, false
-	}
-	tail := data[len(data)-limit:]
-	if i := bytes.IndexByte(tail, '\n'); i >= 0 && i+1 < len(tail) {
-		tail = tail[i+1:]
-	}
-	return tail, true
 }

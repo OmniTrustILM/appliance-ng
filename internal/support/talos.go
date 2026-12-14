@@ -91,12 +91,12 @@ func collectTalosNode(ctx context.Context, a *Archive, node string, d talos.Diag
 	}
 	for _, service := range talosServices {
 		cctx, cancel := call()
-		data, err := d.ServiceLogs(cctx, service, MaxFileBytes+1)
+		data, err := d.ServiceLogs(cctx, service, MaxFileBytes+LogContextBytes+1)
 		cancel()
 		addTalosLog(a, file(service+".log"), data, err)
 	}
 	cctx, cancel := call()
-	data, err := d.KernelLog(cctx, MaxFileBytes+1)
+	data, err := d.KernelLog(cctx, MaxFileBytes+LogContextBytes+1)
 	cancel()
 	addTalosLog(a, file("dmesg.log"), data, err)
 	cctx, cancel = call()
@@ -106,17 +106,14 @@ func collectTalosNode(ctx context.Context, a *Archive, node string, d talos.Diag
 	slog.Debug("talos diagnostics collected", "node", node)
 }
 
-// addTalosLog adds a log read with a limit of one byte more than a file keeps; a longer one was cut by the node.
-// Talos logs have no time window.
+// addTalosLog adds a log read with a limit of one byte more than a file keeps and its context; a longer one was cut by
+// the node. Talos logs have no time window.
 func addTalosLog(a *Archive, name string, data []byte, err error) {
 	if err != nil {
 		a.Error(name, err)
 		return
 	}
-	truncated := len(data) > MaxFileBytes
-	if truncated {
-		data = dropPartialFirstLine(data)
-	}
+	truncated := len(data) > MaxFileBytes+LogContextBytes
 	if err := a.AddLog(name, data, nil, truncated); err != nil {
 		a.Error(name, fmt.Errorf("add log: %w", err))
 	}

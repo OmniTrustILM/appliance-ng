@@ -15,6 +15,8 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/encoder"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime/extensions"
 	"go.yaml.in/yaml/v4"
+
+	"github.com/OmniTrustILM/appliance-ng/internal/logtail"
 )
 
 // Diagnostics reads what a support bundle holds of a Talos node. It reads only; the machine configuration comes
@@ -66,26 +68,20 @@ type dataStream interface {
 	Recv() (*common.Data, error)
 }
 
-// readTail reads the stream to its end and returns the last limit bytes of it.
+// readTail reads the stream to its end and returns the last limit bytes of it, holding no more than limit bytes of it
+// at a time.
 func readTail(s dataStream, limit int) ([]byte, error) {
-	var buf []byte
+	t := logtail.New(limit)
 	for {
 		chunk, err := s.Recv()
 		if errors.Is(err, io.EOF) {
-			break
+			return t.Bytes(), nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		buf = append(buf, chunk.GetBytes()...)
-		if len(buf) >= 2*limit {
-			buf = append(buf[:0], buf[len(buf)-limit:]...)
-		}
+		_, _ = t.Write(chunk.GetBytes())
 	}
-	if len(buf) > limit {
-		buf = buf[len(buf)-limit:]
-	}
-	return buf, nil
 }
 
 func (n *node) ResourcesYAML(ctx context.Context, ns, typ string) ([]byte, error) {

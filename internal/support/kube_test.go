@@ -562,3 +562,26 @@ func TestKubeRedactsProbeHeaders(t *testing.T) {
 		t.Errorf("probe headers handled wrong: %s", pods)
 	}
 }
+
+// arrayAcrossTheCut is a log whose newest MaxFileBytes start inside an unindented JSON array, its key before the cut.
+func arrayAcrossTheCut() []byte {
+	var log bytes.Buffer
+	log.WriteString(strings.Repeat(strings.Repeat("y", 99)+"\n", 2000))
+	log.WriteString("{\"credentials\": [\n")
+	log.WriteString(strings.Repeat("\"ARRAYSECRET\",\n", 20000))
+	log.WriteString("\"LAST\"],\n\"user\": \"admin\"}\n")
+	log.WriteString(strings.Repeat(strings.Repeat("z", 99)+"\n", MaxFileBytes/100-1000))
+	return log.Bytes()
+}
+
+func TestKubeLogCutInsideAnArrayKeepsNoneOfIt(t *testing.T) {
+	log := arrayAcrossTheCut()
+	kube := logServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(log)
+	})
+	files, _ := collectServedLogs(t, kube)
+	if got := files["bundle/logs/a/p/c.log"]; strings.Contains(got, "ARRAYSECRET") || len(got) > MaxFileBytes {
+		t.Errorf("the log keeps an item of an array whose key was cut away (%d bytes)", len(got))
+	}
+}
