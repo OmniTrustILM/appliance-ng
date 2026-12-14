@@ -43,7 +43,7 @@ var urlSafeToStd = strings.NewReplacer("-", "+", "_", "/")
 // secretWords are the last word of a key name that marks its value as secret.
 var secretWords = map[string]bool{
 	"password": true, "passwd": true, "passphrase": true, "secret": true, "token": true,
-	"pin": true, "apikey": true, "credential": true, "credentials": true,
+	"pin": true, "apikey": true, "credential": true, "credentials": true, "authorization": true,
 }
 
 // keyQualifiers turn a trailing "key" word into a secret key name, as in api_key.
@@ -217,11 +217,41 @@ func digestSpans(b []byte) []span {
 		if m[2] < lastEnd {
 			continue
 		}
-		sp := span{start: m[2], end: headerValueEnd(b, m[2])}
+		sp := span{start: m[2], end: digestEnd(b, m)}
 		spans = append(spans, sp)
 		lastEnd = sp.end
 	}
 	return spans
+}
+
+// digestEnd returns where the parameters of the digestRe match m end. Written in a string that opens right before
+// the scheme, they end at the first quote escaped as that string's own quotes are; otherwise as a header value.
+func digestEnd(b []byte, m []int) int {
+	q := m[0] - 1
+	if q < 0 || b[q] != '"' {
+		return headerValueEnd(b, m[2])
+	}
+	run := backslashesBefore(b, q, 0)
+	for i := m[2]; i < len(b); i++ {
+		switch b[i] {
+		case '\n', '\r':
+			return i
+		case '"':
+			if k := backslashesBefore(b, i, m[2]); k <= run {
+				return i - k
+			}
+		}
+	}
+	return len(b)
+}
+
+// backslashesBefore returns how many backslashes come right before i, from from on.
+func backslashesBefore(b []byte, i, from int) int {
+	k := 0
+	for i-k-1 >= from && b[i-k-1] == '\\' {
+		k++
+	}
+	return k
 }
 
 // authListSpans finds every Authorization and Proxy-Authorization header given as a list of values, and redacts the

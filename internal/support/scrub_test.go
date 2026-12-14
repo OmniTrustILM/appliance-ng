@@ -170,7 +170,7 @@ func TestScrubKeepsKeyNameAndKnownOrder(t *testing.T) {
 func TestIsSecretKey(t *testing.T) {
 	yes := []string{"password", "Password", "X_PASSWORD", "db.password", "passwd", "secret", "client_secret",
 		"token", "accessToken", "apikey", "api_key", "api-key", "apiKey", "APIKey", "privateKey", "pin", "PIN",
-		"passphrase", "credentials"}
+		"passphrase", "credentials", "Authorization", "Proxy-Authorization"}
 	no := []string{"", "secretName", "tokenType", "pinned", "spinning", "user", "key", "keyUsage", "passwordPolicy",
 		"tokens_total", "CN", "tokenizer"}
 	for _, k := range yes {
@@ -580,5 +580,19 @@ func TestScrubMeasuresTheIndentOfAQuotedKeyFromItsQuote(t *testing.T) {
 		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
 			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
 		}
+	}
+}
+
+func TestScrubRedactsADigestInJSONEscapedTwice(t *testing.T) {
+	in := `{"msg":"{\"Authorization\":\"Digest username=\\\"u\\\", response=\\\"S3CRETRESP\\\"\",\"u\":\"keep\"}"}`
+	out, _ := NewScrubber(nil).Scrub([]byte(in))
+	if bytes.Contains(out, []byte("S3CRETRESP")) || !bytes.Contains(out, []byte(`\"u\":\"keep\"`)) || !json.Valid(out) {
+		t.Errorf("Scrub(%q) = %q, want the response redacted, the user kept and valid JSON", in, out)
+	}
+}
+
+func TestScrubRedactsAnAuthorizationWithoutAScheme(t *testing.T) {
+	if out, _ := NewScrubber(nil).Scrub([]byte("authorization: S3CRETS3CRET\n")); bytes.Contains(out, []byte("S3CRET")) {
+		t.Errorf("the credential survived in %q", out)
 	}
 }
