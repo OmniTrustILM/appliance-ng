@@ -10,6 +10,7 @@ this directory:
 - `ot-white.svg`
 - `ot-color.svg`
 - `favicon.svg`, located in `web/public/`: the mark of `ot-color.svg` without the wordmark
+- the `logo` pixels in `internal/firstboot/screen.go`: `ot-color.svg` drawn for the text console
 
 Those files are excluded from the licence grant and remain the property of OmniTrust. Apache License 2.0
 section 6 grants no trademark rights.

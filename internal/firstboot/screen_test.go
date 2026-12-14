@@ -1,12 +1,16 @@
 package firstboot
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
 
 const clearScreen = "\x1b[H\x1b[2J"
+
+// controlSequence matches the colour and palette sequences of the screen.
+var controlSequence = regexp.MustCompile(`\x1b\[[0-9;]*[HJm]|\x1b\]P[0-9a-f]{7}`)
 
 var longFingerprint = strings.Repeat("AB:", 31) + "AB"
 
@@ -22,7 +26,7 @@ func setupLines() []string {
 func assertFits(t *testing.T, screen string, width int) {
 	t.Helper()
 	for _, line := range strings.Split(screen, "\n") {
-		line = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(line, clearScreen, ""), brandBlue, ""), resetColour, "")
+		line = controlSequence.ReplaceAllString(line, "")
 		if n := utf8.RuneCountInString(line); n > width {
 			t.Errorf("line of %d columns, want at most %d: %q", n, width, line)
 		}
@@ -32,8 +36,8 @@ func assertFits(t *testing.T, screen string, width int) {
 func TestRenderScreenSetup(t *testing.T) {
 	screen := renderScreen(80, "v1.2.3", "ilm.appliance.internal", "10.0.2.15", StateSetup, setupLines())
 
-	if !strings.HasPrefix(screen, clearScreen+brandBlue) {
-		t.Errorf("screen does not start with the clear sequence and the logo colour: %q", screen[:20])
+	if !strings.HasPrefix(screen, clearScreen+brandPalette) {
+		t.Errorf("screen does not start with the clear sequence and the brand palette: %q", screen[:20])
 	}
 	if !strings.Contains(screen, resetColour) {
 		t.Error("the logo colour is not reset")
@@ -64,17 +68,69 @@ func TestRenderScreenWrapsALongFingerprint(t *testing.T) {
 	assertFits(t, screen, 80)
 }
 
-func TestRenderScreenLogoIsCompact(t *testing.T) {
+func TestRenderScreenLogoFitsTheConsole(t *testing.T) {
 	screen := renderScreen(80, "v1", "h", "10.0.2.15", StateReady, nil)
-	body := strings.TrimPrefix(screen, clearScreen)
-	logo, _, _ := strings.Cut(body, resetColour)
-	rows := strings.Split(strings.TrimPrefix(logo, brandBlue), "\n")
-	if len(rows) > 7 {
-		t.Errorf("logo has %d lines, want at most 7", len(rows))
+	logo, _, _ := strings.Cut(strings.TrimPrefix(screen, clearScreen), resetColour)
+	rows := strings.Split(controlSequence.ReplaceAllString(logo, ""), "\n")
+	if len(rows) > 8 {
+		t.Errorf("logo has %d lines, want at most 8", len(rows))
 	}
 	for _, row := range rows {
-		if utf8.RuneCountInString(row) > 60 {
-			t.Errorf("logo row of %d columns, want at most 60", utf8.RuneCountInString(row))
+		// The 80th column would wrap on the console.
+		if utf8.RuneCountInString(row) > 79 {
+			t.Errorf("logo row of %d columns, want at most 79", utf8.RuneCountInString(row))
+		}
+	}
+}
+
+func TestRenderLogoDrawsHalfBlocksInTheBrandColours(t *testing.T) {
+	first, _, _ := strings.Cut(renderLogo(), "\n")
+	want := brandPalette + "   " + brandBlue + "\u2584\u2584\u2588\u2588\u2588\u2588\u2588\u2584\u2584" + strings.Repeat(" ", 67)
+	if first != want {
+		t.Errorf("first logo row:\n got %q\nwant %q", first, want)
+	}
+	if !strings.Contains(renderLogo(), brandGrey+"\u2588") {
+		t.Error("the logo has no grey")
+	}
+	if !strings.HasSuffix(renderLogo(), resetColour) {
+		t.Error("the logo colour is not reset")
+	}
+}
+
+func TestLogoPixels(t *testing.T) {
+	if len(logo)%2 != 0 {
+		t.Fatalf("logo has %d pixel rows, want an even number", len(logo))
+	}
+	for y, row := range logo {
+		if len(row) != len(logo[0]) {
+			t.Errorf("logo row %d has %d pixels, want %d", y, len(row), len(logo[0]))
+		}
+		if strings.Trim(row, " bg") != "" {
+			t.Errorf("logo row %d holds a pixel other than b, g or a space: %q", y, row)
+		}
+	}
+	for y := 0; y < len(logo); y += 2 {
+		for x := range len(logo[y]) {
+			if top, bottom := logo[y][x], logo[y+1][x]; top != ' ' && bottom != ' ' && top != bottom {
+				t.Errorf("cell at line %d, column %d holds two colours", y/2, x)
+			}
+		}
+	}
+}
+
+func TestHalfBlock(t *testing.T) {
+	for _, tc := range []struct {
+		top, bottom byte
+		char        string
+		colour      byte
+	}{
+		{' ', ' ', " ", ' '},
+		{'b', ' ', "\u2580", 'b'},
+		{' ', 'g', "\u2584", 'g'},
+		{'g', 'g', "\u2588", 'g'},
+	} {
+		if char, colour := halfBlock(tc.top, tc.bottom); char != tc.char || colour != tc.colour {
+			t.Errorf("halfBlock(%q, %q) = %q, %q, want %q, %q", tc.top, tc.bottom, char, colour, tc.char, tc.colour)
 		}
 	}
 }
@@ -104,19 +160,5 @@ func TestRenderScreenUnknownNodeAddress(t *testing.T) {
 	screen := renderScreen(80, "v1", "h", "", StateWaitingForAddress, nil)
 	if !strings.Contains(screen, "(node unknown)") || !strings.Contains(screen, "State: waiting-for-address") {
 		t.Errorf("screen:\n%s", screen)
-	}
-}
-
-func TestLogoSpellsOmniTrustInCapitals(t *testing.T) {
-	// Nine glyphs of five columns and a space between them; the first T and the last glyph must be the same.
-	const glyph = 6
-	for i, row := range logo {
-		if len(row) != 9*glyph-1 {
-			t.Fatalf("logo row %d has %d columns, want %d", i, len(row), 9*glyph-1)
-		}
-		first, last := row[4*glyph:4*glyph+5], row[8*glyph:]
-		if first != last {
-			t.Errorf("logo row %d: last glyph %q differs from the T %q", i, last, first)
-		}
 	}
 }
