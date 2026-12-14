@@ -393,3 +393,40 @@ func TestScrubKeepsTheLinesBelowAnAssignment(t *testing.T) {
 		t.Errorf("Scrub(%q) = %q, want %q", in, out, want)
 	}
 }
+
+func TestScrubRedactsTheWholeCookieHeader(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{`Cookie: session="opaque-tok-123"; theme=dark`, `Cookie: <redacted>`},
+		{"Set-Cookie: session=\"opaque-tok-123\"; Path=/\nnext", "Set-Cookie: <redacted>\nnext"},
+		{`{"Cookie":"session=\"opaque-tok-123\"; theme=dark","user":"admin"}`, `{"Cookie":"<redacted>","user":"admin"}`},
+		{`{"Set-Cookie":["session=\"opaque-tok-123\"; Path=/"],"user":"admin"}`, `{"Set-Cookie":["<redacted>"],"user":"admin"}`},
+		{`map[Cookie:[session="opaque-tok-123"] User:[admin]]`, `map[Cookie:[<redacted>] User:[admin]]`},
+	}
+	for _, tt := range tests {
+		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+		}
+	}
+}
+
+func TestScrubSkipsSingleQuotedStringsInABracketValue(t *testing.T) {
+	for _, in := range []string{"password: {value: 'prefix}TAILSECRET'}\n", "password: {value: 'it''s}TAILSECRET'}\n",
+		"password: {value: 'x}, more: TAILSECRET'}\n"} {
+		if out, _ := NewScrubber(nil).Scrub([]byte(in)); bytes.Contains(out, []byte("TAILSECRET")) {
+			t.Errorf("Scrub(%q) = %q, want the whole value redacted", in, out)
+		}
+	}
+}
+
+func TestScrubReplacesAJSONScalarWithAString(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{`{"pin":1234,"user":"admin"}`, `{"pin":"<redacted>","user":"admin"}`},
+		{`{"token": null, "user": "admin"}`, `{"token": "<redacted>", "user": "admin"}`},
+		{`{"log":"{\"pin\":-12.5e3}"}`, `{"log":"{\"pin\":\"<redacted>\"}"}`},
+	}
+	for _, tt := range tests {
+		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+		}
+	}
+}

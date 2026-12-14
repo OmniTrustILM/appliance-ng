@@ -28,7 +28,7 @@ var (
 	pemBeginRe      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----`)
 	authorizationRe = regexp.MustCompile(`(?i)authorization["'\\]*\s*[:=]\s*[\["'\\]*(?:bearer|basic|token|apikey|api-key|digest|negotiate|ntlm|bot)\s+([^\s"'\\,;\]]+)`)
 	bearerRe        = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	cookieRe        = regexp.MustCompile(`(?i)\b(?:set-)?cookie["'\\]*\s*[:=]\s*[\["'\\]*([^\r\n"'\\\]]+)`)
+	cookieRe        = regexp.MustCompile(`(?i)\b(?:set-)?cookie["'\\]*\s*[:=]\s*(\[?)(\\?["']?)`)
 	base64PEMRe     = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/_=-]*`)
 	jwtRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	urlUserinfoRe   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s/]*)@`)
@@ -124,7 +124,7 @@ func (s *Scrubber) Scrub(p []byte) (out []byte, n int) {
 		func(b []byte) []span { return groupMatches(digestRe, b) },
 		func(b []byte) []span { return groupMatches(authorizationRe, b) },
 		func(b []byte) []span { return groupMatches(bearerRe, b) },
-		func(b []byte) []span { return groupMatches(cookieRe, b) },
+		cookieSpans,
 		base64PEMSpans,
 		func(b []byte) []span { return wholeMatches(jwtRe, b) },
 		func(b []byte) []span { return groupMatches(urlUserinfoRe, b) },
@@ -180,6 +180,26 @@ func groupMatches(re *regexp.Regexp, b []byte) []span {
 	return spans
 }
 
+// cookieSpans finds the whole value of every Cookie and Set-Cookie header: up to the end of the string that holds it,
+// the bracket of a header map or the end of the line. The quotes of cookie values do not end it.
+func cookieSpans(b []byte) []span {
+	var spans []span
+	for _, m := range cookieRe.FindAllSubmatchIndex(b, -1) {
+		start := m[1]
+		end := lineEnd(b, start)
+		switch {
+		case m[5] > m[4]:
+			end = quotedEnd(b, start, b[start-1], m[5]-m[4] == 2)
+		case m[3] > m[2]:
+			if i := bytes.IndexByte(b[start:end], ']'); i >= 0 {
+				end = start + i
+			}
+		}
+		spans = append(spans, span{start: start, end: end})
+	}
+	return spans
+}
+
 // base64PEMSpans finds base64-encoded PEM private keys, as kubeconfig and talosconfig embed them.
 func base64PEMSpans(b []byte) []span {
 	var spans []span
@@ -223,6 +243,9 @@ func valueSpan(b []byte, m []int) span {
 		return quotedSpan(b, m[2], m[5], m[5]-m[4] == 2)
 	}
 	start := m[1]
+	if sp, ok := jsonScalarSpan(b, m); ok {
+		return sp
+	}
 	if start < len(b) && (b[start] == '{' || b[start] == '[') {
 		if sp, ok := collectionSpan(b, m[2], start, b[m[3]] == '\\'); ok {
 			return sp
@@ -269,11 +292,35 @@ func collectionSpan(b []byte, keyStart, start int, inString bool) (span, bool) {
 	if !ok || !valueEndsAt(b, end) {
 		return span{}, false
 	}
-	marker := `"` + redacted + `"`
-	if inString {
-		marker = `\"` + redacted + `\"`
+	return span{start: start, end: end, marker: stringMarker(inString)}, true
+}
+
+// jsonScalarSpan returns the number, true, false or null value of the quoted key of the keyValueRe match m, replaced
+// with a string so that JSON stays valid.
+func jsonScalarSpan(b []byte, m []int) (span, bool) {
+	if b[m[3]] != '"' && b[m[3]] != '\\' {
+		return span{}, false
 	}
-	return span{start: start, end: end, marker: marker}, true
+	start, end := m[1], m[1]
+	for end < len(b) && (isAlphanumeric(b[end]) || b[end] == '.' || b[end] == '+' || b[end] == '-') {
+		end++
+	}
+	if end == start || !json.Valid(b[start:end]) || !valueEndsAt(b, end) {
+		return span{}, false
+	}
+	return span{start: start, end: end, marker: stringMarker(b[m[3]] == '\\')}, true
+}
+
+func isAlphanumeric(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// stringMarker is the marker as a JSON string; inString says it stands inside a JSON string itself.
+func stringMarker(inString bool) string {
+	if inString {
+		return `\"` + redacted + `\"`
+	}
+	return `"` + redacted + `"`
 }
 
 // valueEndsAt reports whether a value ends at end: only blanks follow before a comma, a closing bracket or the end of
@@ -407,7 +454,7 @@ func collectionEnd(b []byte, start int, inString bool, keyColumn int) (int, bool
 			if depth--; depth == 0 {
 				return i + 1, true
 			}
-		case c == '"' && !inString, c == '\\' && inString && i+1 < len(b) && b[i+1] == '"':
+		case (c == '"' || c == '\'') && !inString, c == '\\' && inString && i+1 < len(b) && b[i+1] == '"':
 			i = stringEnd(b, i, inString)
 		case c == '\r' || c == '\n':
 			if lastLine {
@@ -422,13 +469,13 @@ func collectionEnd(b []byte, start int, inString bool, keyColumn int) (int, bool
 }
 
 // stringEnd returns where the last byte of the string that opens at i lies, or the byte before the end of its line when
-// it is not closed there.
+// it is not closed there. Out of a JSON string it is quoted with double or YAML single quotes.
 func stringEnd(b []byte, i int, inString bool) int {
-	opening, closing := 1, 0
+	quote, opening, closing := b[i], 1, 0
 	if inString {
-		opening, closing = 2, 1
+		quote, opening, closing = '"', 2, 1
 	}
-	end := quotedEnd(b, i+opening, '"', inString)
+	end := quotedEnd(b, i+opening, quote, inString)
 	if end < len(b) && b[end] == '\n' {
 		return end - 1
 	}

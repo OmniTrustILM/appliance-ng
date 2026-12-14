@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requestTimeoutMs } from '../../api/client';
@@ -227,5 +227,23 @@ describe('SupportBundleCard', () => {
     expect(await screen.findByText(/cannot be reached/i)).toBeInTheDocument();
     await act(() => vi.advanceTimersByTimeAsync(2000));
     expect(await screen.findByRole('button', { name: 'Create bundle' })).toBeInTheDocument();
+  });
+
+  it('gives up on a creation or deletion that hangs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
+    let created = false;
+    stubApi({ [GET]: () => (created ? ready : none()), [POST]: () => hang, [DELETE]: () => hang });
+    render(<SupportBundleCard />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Create bundle' }));
+    await act(() => vi.advanceTimersByTimeAsync(requestTimeoutMs));
+    expect(await screen.findByText(/cannot be reached/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create bundle' })).toBeEnabled();
+    created = true;
+    cleanup();
+    render(<SupportBundleCard />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await act(() => vi.advanceTimersByTimeAsync(requestTimeoutMs));
+    expect(await screen.findByText(/cannot be reached/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
   });
 });

@@ -157,9 +157,9 @@ export function SupportBundleCard() {
 
   const create = (body: components['schemas']['SupportBundleRequest']) => {
     setGone(undefined);
-    return call(() => api.POST('/support/bundle', { body }));
+    return call(() => api.POST('/support/bundle', { body, signal: timeoutSignal() }));
   };
-  const remove = () => call(() => api.DELETE('/support/bundle'));
+  const remove = () => call(() => api.DELETE('/support/bundle', { signal: timeoutSignal() }));
 
   // The bundle is kept only by the active manager and for a limited time, and another one may have replaced it, so its
   // state is read again first.
