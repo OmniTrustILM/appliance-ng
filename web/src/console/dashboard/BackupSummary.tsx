@@ -5,6 +5,7 @@ import { reasonText } from '../backups/reasons';
 import type { Status } from './useStatus';
 
 const LINK = 'text-brand hover:underline';
+const RESTORE_GUIDE = 'https://github.com/OmniTrustILM/appliance-ng#restore';
 /** How long after the last successful restore test the dashboard reminds the administrator of the next one. */
 export const restoreTestDueMs = 90 * 24 * 60 * 60 * 1000;
 
@@ -12,9 +13,9 @@ export const restoreTestDueMs = 90 * 24 * 60 * 60 * 1000;
 function restoreTestNotice(status: Status, now: number) {
   const last = status.backup?.lastRestoreTest;
   if (!status.backup || status.setup !== 'complete') return undefined;
-  if (!last) return 'No restore test is recorded. Test that a backup restores before you need it.';
+  if (!last) return 'No restore test is recorded. Restore a backup onto a fresh appliance to test it, then record the test on the Backups page.';
   if (now - new Date(last).getTime() > restoreTestDueMs) {
-    return 'The last restore test is more than 90 days old. Test that a backup still restores.';
+    return 'The last restore test is more than 90 days old. Restore a backup onto a fresh appliance to test it again, then record the test on the Backups page.';
   }
   return undefined;
 }
@@ -35,7 +36,14 @@ export function BackupWarnings({ status, now }: Readonly<{ status: Status; now: 
           The backup target {t.name} has had no successful copy for more than twice its interval. {open}
         </Alert>
       ))}
-      {restoreTest && <Alert tone="warning">{restoreTest}</Alert>}
+      {restoreTest && (
+        <Alert tone="warning">
+          {restoreTest}{' '}
+          <span>
+            <Link className={LINK} to="/backups">Record a restore test</Link> · <a className={LINK} href={RESTORE_GUIDE}>How to restore a backup</a>
+          </span>
+        </Alert>
+      )}
     </>
   );
 }

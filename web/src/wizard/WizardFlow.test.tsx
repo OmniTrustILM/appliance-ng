@@ -185,9 +185,9 @@ describe('WizardFlow', () => {
     expect(screen.getByText(message)).toBeInTheDocument();
   });
 
-  it('goes to the status page when the setup is complete, on load and on a refused submit', async () => {
+  it('a reload after setup completes opens the done page', async () => {
     open({ 'GET /appliance/api/v1/status': [200, { ...part2, setup: 'complete' }] });
-    expect(await screen.findByText('status page')).toBeInTheDocument();
+    expect(await screen.findByText('done page')).toBeInTheDocument();
   });
 
   it('leaves for the status page when the submit finds the setup complete', async () => {

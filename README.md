@@ -160,7 +160,8 @@ refused while less than twice the size of the last one is free. Targets receive 
 Each target has a schedule (cron, `0 2 * * *` by default, in a time zone you choose) and a retention (14 backups by
 default; only this appliance's backups are deleted). A Test button writes, reads back and deletes a small file. The
 proxy applies to S3 and SFTP. The dashboard shows each target's last copy and error, and warns when a target had no
-copy for twice its interval or when the last restore test is more than 90 days old.
+copy for twice its interval or when the last restore test is more than 90 days old. The Backups page records a restore
+test done on another appliance, which clears the reminder.
 
 An external database is dumped when the appliance reaches it; otherwise the backup holds the settings only and says
 so. An external S3 store for CBOMs is yours to back up.

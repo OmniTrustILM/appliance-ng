@@ -42,6 +42,8 @@ const (
 	// downloadWriteTimeout bounds each write of a download, in place of the server's write timeout, which would cut
 	// off a large backup.
 	downloadWriteTimeout = time.Minute
+	// restoreTestSkew is how far ahead of the API's clock a recorded restore test may be, for the clock of the browser.
+	restoreTestSkew = time.Minute
 
 	fieldTimeZone = "timeZone"
 )
@@ -685,4 +687,37 @@ func targetIndex(list []v1alpha1.BackupTarget, name string) int {
 // backupTargetSecretName is the Secret in SystemNamespace with the secrets of the target name.
 func backupTargetSecretName(name string) string {
 	return backupTargetSecretPrefix + name
+}
+
+// PostBackupsRestoreTest records a restore test done on another appliance, which clears the reminder to test one. A
+// test older than the recorded one leaves it as it is.
+func (s *Server) PostBackupsRestoreTest(ctx context.Context, req PostBackupsRestoreTestRequestObject) (PostBackupsRestoreTestResponseObject, error) {
+	if req.Body == nil || req.Body.TestedAt.IsZero() {
+		return PostBackupsRestoreTest400JSONResponse{BadRequestJSONResponse: badRequestField("testedAt", "Enter the date of the restore test.")}, nil
+	}
+	testedAt := req.Body.TestedAt.UTC()
+	recordDetails(ctx, map[string]string{"testedAt": testedAt.Format(time.RFC3339)})
+	if testedAt.After(s.deps.Now().Add(restoreTestSkew)) {
+		return PostBackupsRestoreTest400JSONResponse{BadRequestJSONResponse: badRequestField("testedAt", "The restore test cannot be in the future.")}, nil
+	}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		a, err := s.appliance(ctx)
+		if err != nil {
+			return err
+		}
+		if last := a.Status.LastRestoreTest; last != nil && !testedAt.After(last.Time) {
+			return nil
+		}
+		recorded := metav1.NewTime(testedAt)
+		a.Status.LastRestoreTest = &recorded
+		return s.deps.Client.Status().Update(ctx, a, client.FieldOwner(FieldManager))
+	})
+	if apierrors.IsNotFound(err) {
+		return PostBackupsRestoreTest409JSONResponse{ConflictJSONResponse: notSetUp()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.deps.Log.Info("restore test recorded", "user", requestFrom(ctx).user, "testedAt", testedAt)
+	return PostBackupsRestoreTest204Response{}, nil
 }

@@ -68,8 +68,17 @@ async function confirmFingerprint(dialog: HTMLElement) {
   await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }));
 }
 
+/** Opens the details of a node, if closed, and returns its details row. */
+async function detailsOf(host: string) {
+  const toggle = await screen.findByRole('button', { name: new RegExp(`^(Show|Hide) details of ${host}$`) });
+  if (toggle.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+  const details = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+  if (!details) throw new Error(`no details for ${host}`);
+  return within(details);
+}
+
 describe('ClusterPage', () => {
-  it('lists every node with its role, status, versions, size, free space, tags and markers', async () => {
+  it('lists every node with its role, status, free space and markers', async () => {
     stubApi({ [CLUSTER]: [200, cluster({ nodes: [first, second] })] });
     renderPage();
     const rows = await screen.findAllByRole('row');
@@ -79,12 +88,7 @@ describe('ClusterPage', () => {
     expect(one.getByText('192.0.2.11')).toBeInTheDocument();
     expect(rows[1]).toHaveTextContent(/voting/i);
     expect(rows[1]).toHaveTextContent('Ready');
-    expect(rows[1]).toHaveTextContent('Talos v1.14.5');
-    expect(rows[1]).toHaveTextContent('Kubernetes v1.37.1');
-    expect(rows[1]).toHaveTextContent('8 CPUs');
-    expect(rows[1]).toHaveTextContent('32.0 GB');
     expect(rows[1]).toHaveTextContent('150.0 GB free of 200.0 GB');
-    expect(rows[1]).toHaveTextContent('hsm');
     expect(rows[1]).toHaveTextContent('Virtual address');
     expect(rows[1]).toHaveTextContent('Manager leader');
     expect(rows[1]).not.toHaveTextContent('Database primary');
@@ -96,18 +100,75 @@ describe('ClusterPage', () => {
     expect(rows[2]).toHaveTextContent('Unknown');
   });
 
+  it('shows five columns and does not force the table wider than the page', async () => {
+    stubApi({ [CLUSTER]: [200, cluster({ nodes: [first] })] });
+    const { container } = renderPage();
+    const headers = await screen.findAllByRole('columnheader');
+    expect(headers.map((h) => h.textContent)).toEqual(['Node', 'Role', 'Status', 'Data volume', 'Details']);
+    expect(container.querySelector('[class*="min-w-[1180px]"]')).toBeNull();
+  });
+
+  it('scrolls the table by itself on a narrow screen', async () => {
+    stubApi({ [CLUSTER]: [200, cluster({ nodes: [first] })] });
+    renderPage();
+    const table = await screen.findByRole('table');
+    expect(table.parentElement).toHaveClass('overflow-x-auto');
+  });
+
+  it('keeps the details closed until they are opened', async () => {
+    stubApi({ [CLUSTER]: [200, cluster({ nodes: [first] })] });
+    renderPage();
+    const toggle = await screen.findByRole('button', { name: 'Show details of ilm1.example.com' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Talos v1.14.5')).not.toBeInTheDocument();
+    expect(screen.queryByText('hsm')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reboot ilm1.example.com' })).not.toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).toHaveAccessibleName('Hide details of ilm1.example.com');
+    const details = within(document.getElementById(toggle.getAttribute('aria-controls') ?? '') as HTMLElement);
+    expect(details.getByText('Talos v1.14.5')).toBeInTheDocument();
+    expect(details.getByText('Kubernetes v1.37.1')).toBeInTheDocument();
+    expect(details.getByText('8 CPUs')).toBeInTheDocument();
+    expect(details.getByText('32.0 GB')).toBeInTheDocument();
+    expect(details.getByText('hsm')).toBeInTheDocument();
+    expect(details.getByRole('button', { name: 'Edit the tags of ilm1.example.com' })).toBeInTheDocument();
+    expect(details.getByRole('button', { name: 'Reboot ilm1.example.com' })).toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(screen.queryByText('Talos v1.14.5')).not.toBeInTheDocument();
+  });
+
+  it('flags a security problem in the status without opening the details', async () => {
+    const capable = { ...first, hostName: 'ilm1.example.com', secureBoot: 'disabled', pcrKeyFingerprint: 'AB:CD' };
+    const nodeKey = { ...first, hostName: 'ilm2.example.com', encryption: 'node-key' };
+    const none = { ...first, hostName: 'ilm3.example.com', encryption: 'none' };
+    const fine = { ...first, hostName: 'ilm4.example.com', secureBoot: 'enabled', encryption: 'tpm' };
+    const plain = { ...first, hostName: 'ilm5.example.com', secureBoot: 'disabled' };
+    stubApi({ [CLUSTER]: [200, cluster({ nodes: [capable, nodeKey, none, fine, plain] })] });
+    renderPage();
+    const rows = await screen.findAllByRole('row');
+    expect(rows[1]).toHaveTextContent('Secure Boot disabled');
+    expect(rows[2]).toHaveTextContent('Volumes protected by a node key');
+    expect(rows[3]).toHaveTextContent('Unencrypted');
+    for (const row of [rows[4], rows[5]]) {
+      expect(row).not.toHaveTextContent(/Secure Boot disabled|node key|Unencrypted/);
+    }
+  });
+
   it('shows Secure Boot per node and flags one that does not enforce it', async () => {
     const disabled = { ...first, hostName: 'ilm2.example.com', secureBoot: 'disabled' };
     const unreadable = { ...first, hostName: 'ilm3.example.com', secureBoot: undefined };
     stubApi({ [CLUSTER]: [200, cluster({ nodes: [{ ...first, secureBoot: 'enabled' }, disabled, unreadable] })] });
     renderPage();
-    const rows = await screen.findAllByRole('row');
-    expect(within(rows[1]).getByText('Enabled')).toBeInTheDocument();
-    expect(within(rows[2]).getByText('Disabled')).toBeInTheDocument();
-    expect(rows[2]).toHaveTextContent(/Secure Boot is not enforced on this node/i);
-    expect(within(rows[3]).queryByText('Enabled')).not.toBeInTheDocument();
-    expect(rows[3]).toHaveTextContent('Unknown');
-    expect(rows[1]).not.toHaveTextContent(/Secure Boot is not enforced on this node/i);
+    const one = await detailsOf('ilm1.example.com');
+    const two = await detailsOf('ilm2.example.com');
+    const three = await detailsOf('ilm3.example.com');
+    expect(one.getByText('Enabled')).toBeInTheDocument();
+    expect(two.getByText('Disabled')).toBeInTheDocument();
+    expect(two.getByText(/Secure Boot is not enforced on this node/i)).toBeInTheDocument();
+    expect(three.queryByText('Enabled')).not.toBeInTheDocument();
+    expect(three.getAllByText('Unknown').length).toBeGreaterThan(0);
+    expect(one.queryByText(/Secure Boot is not enforced on this node/i)).not.toBeInTheDocument();
   });
 
   it('warns that a Secure Boot-capable image runs with Secure Boot disabled on a node that booted one', async () => {
@@ -121,15 +182,15 @@ describe('ClusterPage', () => {
     ];
     stubApi({ [CLUSTER]: [200, cluster({ nodes })] });
     renderPage();
-    const rows = await screen.findAllByRole('row');
-    expect(rows[1]).toHaveTextContent(warning);
-    expect(rows[1]).not.toHaveTextContent(neutral);
-    expect(rows[2]).toHaveTextContent(neutral);
-    expect(rows[2]).not.toHaveTextContent(warning);
-    expect(rows[3]).toHaveTextContent('Enabled');
-    expect(rows[3]).not.toHaveTextContent(warning);
-    expect(rows[4]).toHaveTextContent('Unknown');
-    expect(rows[4]).not.toHaveTextContent(warning);
+    const [one, two, three, four] = [await detailsOf('ilm1.example.com'), await detailsOf('ilm2.example.com'), await detailsOf('ilm3.example.com'), await detailsOf('ilm4.example.com')];
+    expect(one.getByText(warning)).toBeInTheDocument();
+    expect(one.queryByText(neutral)).not.toBeInTheDocument();
+    expect(two.getByText(neutral)).toBeInTheDocument();
+    expect(two.queryByText(warning)).not.toBeInTheDocument();
+    expect(three.getByText('Enabled')).toBeInTheDocument();
+    expect(three.queryByText(warning)).not.toBeInTheDocument();
+    expect(four.getAllByText('Unknown').length).toBeGreaterThan(0);
+    expect(four.queryByText(warning)).not.toBeInTheDocument();
   });
 
   it('shows how each node encrypts its volumes and flags one that a copy of its disk opens', async () => {
@@ -138,14 +199,14 @@ describe('ClusterPage', () => {
     const unreadable = { ...first, hostName: 'ilm4.example.com', encryption: undefined };
     stubApi({ [CLUSTER]: [200, cluster({ nodes: [{ ...first, encryption: 'tpm' }, nodeKey, none, unreadable] })] });
     renderPage();
-    const rows = await screen.findAllByRole('row');
-    expect(within(rows[1]).getByText('TPM')).toBeInTheDocument();
-    expect(rows[1]).not.toHaveTextContent(/disk not protected against theft of the virtual disk/i);
-    expect(within(rows[2]).getByText('Node key')).toBeInTheDocument();
-    expect(rows[2]).toHaveTextContent('disk not protected against theft of the virtual disk');
-    expect(within(rows[3]).getByText('Unencrypted')).toBeInTheDocument();
-    expect(within(rows[4]).queryByText('TPM')).not.toBeInTheDocument();
-    expect(rows[4]).not.toHaveTextContent('Unencrypted');
+    const [one, two, three, four] = [await detailsOf('ilm1.example.com'), await detailsOf('ilm2.example.com'), await detailsOf('ilm3.example.com'), await detailsOf('ilm4.example.com')];
+    expect(one.getByText('TPM')).toBeInTheDocument();
+    expect(one.queryByText(/disk not protected against theft of the virtual disk/i)).not.toBeInTheDocument();
+    expect(two.getByText('Node key')).toBeInTheDocument();
+    expect(two.getByText('disk not protected against theft of the virtual disk')).toBeInTheDocument();
+    expect(three.getByText('Unencrypted')).toBeInTheDocument();
+    expect(four.queryByText('TPM')).not.toBeInTheDocument();
+    expect(four.queryByText('Unencrypted')).not.toBeInTheDocument();
   });
 
   it('warns while the cluster has two voting nodes', async () => {

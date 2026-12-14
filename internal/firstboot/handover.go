@@ -169,8 +169,10 @@ func defaultAppliance(hostName, ilmVersion string) ([]byte, error) {
 
 // handover applies the Appliance Manager unless the cluster has one and hands the answers of wizard part 1 over to
 // it. A running manager is left alone, as it may be newer than this release's after a Talos rollback or an older boot
-// during an update. Every step is safe to repeat, as every start of the service runs them.
+// during an update. Every step is safe to repeat, as every start of the service runs them. The setup readiness bridge
+// closes first, so that the Appliance Manager can serve on the setup port.
 func (r *runner) handover(ctx context.Context, cluster Cluster) (bool, error) {
+	r.closeBridge()
 	r.set(StateHandover, "", "checking the Appliance Manager")
 	running, err := cluster.ManagerExists(ctx)
 	if err != nil {

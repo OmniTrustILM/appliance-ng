@@ -83,7 +83,7 @@ export function WizardFlow() {
   const finished = useCallback(() => navigate('/wizard/done'), [navigate]);
 
   if (failed) return <PageWidth><Alert tone="error">{unreachable}</Alert></PageWidth>;
-  if (loaded === 'complete') return <Navigate to="/" replace />;
+  if (loaded === 'complete') return <Navigate to="/wizard/done" replace />;
   if (loaded === 'restore') return <Navigate to="/restore" replace />;
   if (!loaded || !answers) return <PageWidth><Loading /></PageWidth>;
 

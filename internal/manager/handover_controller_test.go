@@ -425,6 +425,58 @@ func TestHandoverWithoutModeIsNew(t *testing.T) {
 	}
 }
 
+func TestHandoverRecordsSetupStartedAt(t *testing.T) {
+	started := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		existing bool
+		file     time.Time
+		stored   *metav1.Time
+		want     *time.Time
+	}{
+		{name: "created with a start time", file: started, want: &started},
+		{name: "created without a start time"},
+		{name: "existing without one takes the file's", existing: true, file: started, want: &started},
+		{name: "existing keeps its own", existing: true, file: started.Add(time.Hour), stored: &metav1.Time{Time: started}, want: &started},
+		{name: "existing without one, file without one", existing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanupHandover(t)
+			ctx := context.Background()
+			if tc.existing {
+				a := &v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName}, Spec: importedSpec()}
+				if err := testClient.Create(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+				if tc.stored != nil {
+					a.Status.SetupStartedAt = tc.stored
+					if err := testClient.Status().Update(ctx, a); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			f := handoverAnswers()
+			f.StartedAt = tc.file
+			data, err := json.Marshal(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			createHandoverSecret(t, data)
+
+			if _, err := reconcileHandover(ctx, newHandoverReconciler(testClient, &fakeTalos{mounted: true})); err != nil {
+				t.Fatal(err)
+			}
+			got := getAppliance(t).Status.SetupStartedAt
+			switch {
+			case tc.want == nil && got != nil:
+				t.Errorf("setupStartedAt %v, want nil", got)
+			case tc.want != nil && (got == nil || !got.Time.Equal(*tc.want)):
+				t.Errorf("setupStartedAt %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // unusedUsers fails every call: the import must not touch the user store.
 type unusedUsers struct{ calls *int }
 

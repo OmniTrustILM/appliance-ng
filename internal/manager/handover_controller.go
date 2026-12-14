@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -187,7 +188,8 @@ func parseHandover(s *corev1.Secret) (f *wizard.HandoverFile, invalid string) {
 	return f, ""
 }
 
-// ensureAppliance creates the Appliance from the answers unless one exists, which is never changed.
+// ensureAppliance creates the Appliance from the answers unless one exists. An existing Appliance keeps its spec;
+// only its setup start time is filled in, when it has none.
 func (r *HandoverReconciler) ensureAppliance(ctx context.Context, f *wizard.HandoverFile) (*v1alpha1.Appliance, error) {
 	a := &v1alpha1.Appliance{}
 	err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a)
@@ -195,14 +197,42 @@ func (r *HandoverReconciler) ensureAppliance(ctx context.Context, f *wizard.Hand
 		if err != nil {
 			return nil, fmt.Errorf("read the Appliance: %w", err)
 		}
-		return a, nil
+		return r.recordSetupStart(ctx, a, f.StartedAt)
 	}
 	a = importedAppliance(&f.Node)
 	if err := r.Client.Create(ctx, a, client.FieldOwner(fieldManager)); err != nil {
 		return nil, fmt.Errorf("create the Appliance: %w", err)
 	}
 	log.FromContext(ctx).Info("created the Appliance from the setup answers")
-	return a, nil
+	return r.recordSetupStart(ctx, a, f.StartedAt)
+}
+
+// recordSetupStart sets the setup start time of a from the hand-over file, unless the file has none or a start time
+// is already recorded. The creation of an Appliance drops its status, so the time is written by a status update.
+func (r *HandoverReconciler) recordSetupStart(ctx context.Context, a *v1alpha1.Appliance, started time.Time) (*v1alpha1.Appliance, error) {
+	if started.IsZero() || a.Status.SetupStartedAt != nil {
+		return a, nil
+	}
+	latest := a
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if latest.Status.SetupStartedAt != nil {
+			return nil
+		}
+		latest.Status.SetupStartedAt = &metav1.Time{Time: started}
+		err := r.Client.Status().Update(ctx, latest, client.FieldOwner(fieldManager))
+		if apierrors.IsConflict(err) {
+			next := &v1alpha1.Appliance{}
+			if getErr := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, next); getErr != nil {
+				return getErr
+			}
+			latest = next
+		}
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("record when setup started: %w", err)
+	}
+	return latest, nil
 }
 
 // importedAppliance is the Appliance of the node answers: the built-in certificate and no platform yet, which

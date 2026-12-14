@@ -1,0 +1,139 @@
+package firstboot
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/OmniTrustILM/appliance-ng/internal/auth"
+	"github.com/OmniTrustILM/appliance-ng/internal/setup"
+)
+
+// bridgeShutdownTimeout is how long the bridge waits for open requests when it closes.
+const bridgeShutdownTimeout = 5 * time.Second
+
+// bridge answers the setup readiness on the setup port with the setup certificate while first boot installs the node,
+// from when wizard part 1 frees the port until the Appliance Manager takes it over.
+type bridge struct {
+	srv  *http.Server
+	log  *slog.Logger
+	done chan struct{}
+	once sync.Once
+}
+
+// readiness is what the bridge answers; it matches the Appliance Manager's readiness before sign-in.
+type readiness struct {
+	SignIn    bool      `json:"signIn"`
+	Stage     string    `json:"stage"`
+	StartedAt time.Time `json:"startedAt,omitzero"`
+}
+
+// newBridge serves the readiness of store on the listener listen opens, with the setup certificate of the hand-over
+// file. It returns nil when the file holds no certificate. Errors never quote the file: it holds the hand-over.
+func newBridge(file []byte, store *StatusStore, listen func() (net.Listener, error), log *slog.Logger) (*bridge, error) {
+	var h setup.HandoverFile
+	if err := json.Unmarshal(file, &h); err != nil {
+		return nil, errors.New("read the hand-over file failed")
+	}
+	if h.TLS == nil {
+		return nil, nil
+	}
+	cert, err := tls.X509KeyPair([]byte(h.TLS.CertPEM), []byte(h.TLS.KeyPEM))
+	if err != nil {
+		return nil, errors.New("read the setup certificate failed")
+	}
+	ln, err := listen()
+	if err != nil {
+		return nil, fmt.Errorf("listen: %w", err)
+	}
+	startedAt := h.StartedAt.UTC()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+auth.APIBase+"/readiness", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_ = json.NewEncoder(w).Encode(readiness{Stage: stageOf(store.Get().State), StartedAt: startedAt})
+	})
+	// The status server's timeouts, with a private mux that serves the readiness only.
+	srv := NewServer("", store)
+	srv.Handler = mux
+	srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	// Browsers that do not trust the self-signed certificate yet fail their handshakes; those are logged at debug level.
+	srv.ErrorLog = slog.NewLogLogger(log.Handler(), slog.LevelDebug)
+	b := &bridge{srv: srv, log: log, done: make(chan struct{})}
+	go func() {
+		defer close(b.done)
+		if err := srv.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Warn("setup readiness server stopped", "error", err)
+		}
+	}()
+	log.Info("serving the setup readiness", "address", ln.Addr().String())
+	return b, nil
+}
+
+// Close stops the bridge and frees its port. It is safe to call more than once and on a nil bridge.
+func (b *bridge) Close() {
+	if b == nil {
+		return
+	}
+	b.once.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), bridgeShutdownTimeout)
+		defer cancel()
+		if err := b.srv.Shutdown(ctx); err != nil {
+			_ = b.srv.Close()
+		}
+		<-b.done
+		b.log.Info("stopped serving the setup readiness")
+	})
+}
+
+// stageOf returns the install stage the readiness reports for the first-boot state s.
+func stageOf(s State) string {
+	switch s {
+	case StateWaitingForAddress, StateSetup, StateConfiguring:
+		return "applying"
+	case StateInstalling:
+		return "installing"
+	case StateBootstrapping:
+		return "bootstrapping"
+	default:
+		return "handover"
+	}
+}
+
+// openBridge serves the setup readiness from the hand-over file on a node that has never been ready, unless it serves
+// it already, closed it for good, or has no listener for it. A failure is logged: the setup goes on without it.
+func (r *runner) openBridge(ctx context.Context, file []byte) {
+	if r.bridge != nil || r.bridgeClosed || r.d.BridgeListen == nil || file == nil {
+		return
+	}
+	if wasReady, err := r.d.Node.WasReady(ctx); err != nil || wasReady {
+		r.d.Log.Debug("not serving the setup readiness: the node may have been ready", "error", err)
+		return
+	}
+	b, err := newBridge(file, r.s, r.d.BridgeListen, r.d.Log)
+	if err != nil {
+		r.d.Log.Warn("could not serve the setup readiness", "error", err)
+		return
+	}
+	r.bridge = b
+}
+
+// stopBridge stops the bridge and frees the setup port; a later openBridge may serve it again.
+func (r *runner) stopBridge() {
+	r.bridge.Close()
+	r.bridge = nil
+}
+
+// closeBridge stops the bridge for the rest of the process, so that the Appliance Manager gets the setup port.
+func (r *runner) closeBridge() {
+	r.stopBridge()
+	r.bridgeClosed = true
+}

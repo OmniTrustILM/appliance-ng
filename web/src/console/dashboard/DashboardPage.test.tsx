@@ -396,6 +396,23 @@ describe('DashboardPage', () => {
       expect(screen.queryByText(/restore test/i)).not.toBeInTheDocument();
     });
 
+    it('explains how to test a restore and where to record the test', async () => {
+      const readme = 'https://github.com/OmniTrustILM/appliance-ng#restore';
+      stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, backup: backup({ lastRestoreTest: undefined }) }] });
+      const first = renderPage();
+      const none = await screen.findByText(
+        'No restore test is recorded. Restore a backup onto a fresh appliance to test it, then record the test on the Backups page.',
+      );
+      expect(within(none).getByRole('link', { name: 'Record a restore test' })).toHaveAttribute('href', '/backups');
+      expect(within(none).getByRole('link', { name: 'How to restore a backup' })).toHaveAttribute('href', readme);
+      first.unmount();
+      stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, backup: backup({ lastRestoreTest: ago(91) }) }] });
+      renderPage();
+      const old = await screen.findByText(/last restore test is more than 90 days old/i);
+      expect(within(old).getByRole('link', { name: 'Record a restore test' })).toHaveAttribute('href', '/backups');
+      expect(within(old).getByRole('link', { name: 'How to restore a backup' })).toHaveAttribute('href', readme);
+    });
+
     it('judges the restore test again on each refresh', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, backup: backup({ lastRestoreTest: new Date(Date.now() - 90 * day + 10_000).toISOString() }) }] });

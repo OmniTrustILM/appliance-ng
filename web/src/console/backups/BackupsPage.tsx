@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, timeoutSignal } from '../../api/client';
 import { Alert } from '../../components/Alert';
+import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { PageHeading } from '../../components/PageHeading';
@@ -9,6 +10,7 @@ import { Loading } from '../../components/Spinner';
 import { useLoaded } from '../shared/useLoaded';
 import { useRemoval } from '../shared/useRemoval';
 import { LocalBackups } from './LocalBackups';
+import { RestoreTestDialog } from './RestoreTestDialog';
 import { TargetForm, type Target } from './TargetForm';
 import { TargetRow } from './TargetRow';
 
@@ -32,6 +34,7 @@ export function BackupsPage() {
   );
   const { data, error, reload: load, settled } = useLoaded(loadBackups);
   const [editing, setEditing] = useState<Target>();
+  const [recording, setRecording] = useState(false);
   const [saves, setSaves] = useState(0);
   // Reads left to find a backup that was accepted but does not show as running yet.
   const [awaited, setAwaited] = useState(0);
@@ -69,6 +72,11 @@ export function BackupsPage() {
     reload();
   }
 
+  function recorded() {
+    setRecording(false);
+    reload();
+  }
+
   const unhealthy = data?.healthy?.status === 'False' ? data.healthy : undefined;
 
   return (
@@ -80,6 +88,20 @@ export function BackupsPage() {
         {!data && !error && <Loading />}
         {data && <LocalBackups backups={data} onStarted={started} />}
       </Card>
+
+      {data && (
+        <div className="mt-6">
+          <Card>
+            <h2 className="mb-1.5 text-lg font-semibold">Restore test</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="m-0 text-content-muted">
+                Last restore test: {data.lastRestoreTest ? new Date(data.lastRestoreTest).toLocaleDateString() : 'never'}
+              </p>
+              <Button variant="secondary" onClick={() => setRecording(true)}>Record a restore test</Button>
+            </div>
+          </Card>
+        </div>
+      )}
 
       {data && (
         <div className="mt-6">
@@ -107,6 +129,8 @@ export function BackupsPage() {
           <TargetForm key={editing ? `edit-${editing.name}` : `add-${saves}`} editing={editing} onSaved={saved} onCancel={() => setEditing(undefined)} />
         </Card>
       </div>
+
+      {recording && <RestoreTestDialog onRecorded={recorded} onCancel={() => setRecording(false)} />}
 
       {removal.asking && (
         <ConfirmDialog title="Remove this target?" confirmLabel="Remove" onConfirm={removal.confirm} onCancel={removal.cancel}>

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,6 +32,7 @@ func (s *Server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 		Setup:          StatusSetup(st.Setup),
 		Conditions:     make([]Condition, len(st.Conditions)),
 		RebootRequired: st.RebootRequired,
+		AddonSteps:     slices.Clone(s.deps.AddonSteps),
 		NodeAddress:    optional(st.NodeAddress),
 		Versions: Versions{
 			Appliance:  optional(st.Versions.Appliance),
@@ -49,6 +51,9 @@ func (s *Server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 	}
 	if v := st.DataVolume; v != nil {
 		out.DataVolume = &DataVolume{SizeBytes: v.SizeBytes, FreeBytes: v.FreeBytes, LowSpace: v.LowSpace}
+	}
+	if out.AddonSteps == nil {
+		out.AddonSteps = []string{}
 	}
 	out.AddonStep = addonStep(st.Conditions)
 	out.Cluster = statusCluster(a)
@@ -140,16 +145,24 @@ func (s *Server) GetCaPem(ctx context.Context, _ GetCaPemRequestObject) (GetCaPe
 }
 
 // GetReadiness reports whether the console accepts a sign-in: the Appliance exists and the hand-over is complete.
-// It is public and exposes nothing else.
+// Until then it names the hand-over stage and when setup started. It is public and exposes nothing else.
 func (s *Server) GetReadiness(ctx context.Context, _ GetReadinessRequestObject) (GetReadinessResponseObject, error) {
+	stage := Handover
 	a, err := s.appliance(ctx)
 	if apierrors.IsNotFound(err) {
-		return GetReadiness200JSONResponse{SignIn: false}, nil
+		return GetReadiness200JSONResponse{Stage: &stage}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return GetReadiness200JSONResponse{SignIn: meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionHandoverComplete)}, nil
+	if meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionHandoverComplete) {
+		return GetReadiness200JSONResponse{SignIn: true}, nil
+	}
+	out := GetReadiness200JSONResponse{Stage: &stage}
+	if t := a.Status.SetupStartedAt; t != nil {
+		out.StartedAt = &t.Time
+	}
+	return out, nil
 }
 
 // appliance reads the Appliance.

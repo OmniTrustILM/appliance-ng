@@ -171,7 +171,16 @@ func TestServeStopsOnCancel(t *testing.T) {
 	}
 }
 
+// shortenListenWait makes Serve retry a used address quickly and give up soon.
+func shortenListenWait(t *testing.T, retry, limit time.Duration) {
+	t.Helper()
+	oldRetry, oldLimit := listenRetry, listenLimit
+	listenRetry, listenLimit = retry, limit
+	t.Cleanup(func() { listenRetry, listenLimit = oldRetry, oldLimit })
+}
+
 func TestServeReportsBusyAddress(t *testing.T) {
+	shortenListenWait(t, 10*time.Millisecond, 50*time.Millisecond)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +188,68 @@ func TestServeReportsBusyAddress(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	srv := NewServer(discard, ln.Addr().String(), Routes(http.NotFoundHandler()), newCertificate(t))
 	if err := Serve(context.Background(), discard, srv); err == nil {
-		t.Error("Serve on a used address must fail")
+		t.Error("Serve on an address that stays used must fail")
+	}
+}
+
+func TestServeWaitsForBusyAddress(t *testing.T) {
+	shortenListenWait(t, 10*time.Millisecond, 10*time.Second)
+	holder, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := holder.Addr().String()
+	srv := NewServer(discard, addr, Routes(http.NotFoundHandler()), newCertificate(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, discard, srv) }()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("Serve returned while the address was used: %v", err)
+	default:
+	}
+	_ = holder.Close()
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the test certificate is self-signed
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		res, err := client.Get("https://" + addr + healthPath)
+		if err == nil {
+			_ = res.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Serve did not bind the released address: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("serve: %v", err)
+	}
+}
+
+func TestServeStopsWaitingWhenContextEnds(t *testing.T) {
+	shortenListenWait(t, 10*time.Millisecond, 10*time.Second)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	srv := NewServer(discard, ln.Addr().String(), Routes(http.NotFoundHandler()), newCertificate(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, discard, srv) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Serve must report that it never bound")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve kept waiting after the context ended")
 	}
 }
 

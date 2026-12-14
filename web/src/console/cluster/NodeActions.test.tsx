@@ -46,8 +46,17 @@ async function rowOf(host: string) {
   return within(row);
 }
 
+/** Opens the details of a node, if closed, and returns its details row. */
+async function detailsOf(host: string) {
+  const toggle = await screen.findByRole('button', { name: new RegExp(`^(Show|Hide) details of ${host}$`) });
+  if (toggle.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+  const details = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+  if (!details) throw new Error(`no details for ${host}`);
+  return within(details);
+}
+
 async function ask(host: string, button: string, title: string) {
-  await userEvent.click((await rowOf(host)).getByRole('button', { name: `${button} ${host}` }));
+  await userEvent.click((await detailsOf(host)).getByRole('button', { name: `${button} ${host}` }));
   return screen.getByRole('dialog', { name: title });
 }
 
@@ -79,7 +88,7 @@ describe('node actions', () => {
   it('names each button after its node', async () => {
     stubApi({ [CLUSTER]: [200, cluster(three)] });
     renderPage();
-    const row = await rowOf('ilm2.example.com');
+    const row = await detailsOf('ilm2.example.com');
     for (const label of ['Drain', 'Reboot', 'Shut down', 'Remove']) {
       expect(row.getByRole('button', { name: `${label} ilm2.example.com` })).toHaveTextContent(label);
     }
@@ -107,8 +116,8 @@ describe('node actions', () => {
       [ACTION('ilm2.example.com', 'undrain')]: [202],
     });
     renderPage();
-    const row = await rowOf('ilm2.example.com');
-    expect(row.getByText('Maintenance')).toBeInTheDocument();
+    expect((await rowOf('ilm2.example.com')).getByText('Maintenance')).toBeInTheDocument();
+    const row = await detailsOf('ilm2.example.com');
     expect(row.queryByRole('button', { name: 'Drain ilm2.example.com' })).not.toBeInTheDocument();
     await userEvent.click(row.getByRole('button', { name: 'Undrain ilm2.example.com' }));
     const dialog = screen.getByRole('dialog', { name: 'Undrain ilm2.example.com?' });
@@ -143,8 +152,8 @@ describe('node actions', () => {
   it('offers Replace only for a node that is not ready', async () => {
     stubApi({ [CLUSTER]: [200, cluster([voting(1), voting(2, { ready: false, etcdHealthy: false }), voting(3)])] });
     renderPage();
-    expect((await rowOf('ilm2.example.com')).getByRole('button', { name: 'Replace ilm2.example.com' })).toBeInTheDocument();
-    expect((await rowOf('ilm1.example.com')).queryByRole('button', { name: 'Replace ilm1.example.com' })).not.toBeInTheDocument();
+    expect((await detailsOf('ilm2.example.com')).getByRole('button', { name: 'Replace ilm2.example.com' })).toBeInTheDocument();
+    expect((await detailsOf('ilm1.example.com')).queryByRole('button', { name: 'Replace ilm1.example.com' })).not.toBeInTheDocument();
   });
 
   it('replaces a node that is down after a confirmation', async () => {
@@ -250,7 +259,7 @@ describe('node actions', () => {
   it('keeps the buttons of every node off while an action runs', async () => {
     stubApi({ [CLUSTER]: [200, cluster(three, { action: action() })] });
     renderPage();
-    const row = await rowOf('ilm1.example.com');
+    const row = await detailsOf('ilm1.example.com');
     expect(row.getByRole('button', { name: 'Reboot ilm1.example.com' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Shut down cluster' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Add node' })).toBeDisabled();
@@ -471,7 +480,7 @@ describe('node tags', () => {
       },
     });
     renderPage();
-    const row = await rowOf('ilm2.example.com');
+    const row = await detailsOf('ilm2.example.com');
     expect(row.getByText('hsm, usb')).toBeInTheDocument();
     await userEvent.click(row.getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
     const dialog = screen.getByRole('dialog', { name: 'Tags of ilm2.example.com' });
@@ -482,7 +491,7 @@ describe('node tags', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect(sent[TAGS('ilm2.example.com')]).toEqual([{ tags: ['hsm', 'edge'] }]);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(await (await rowOf('ilm2.example.com')).findByText('hsm, edge')).toBeInTheDocument();
+    expect(await (await detailsOf('ilm2.example.com')).findByText('hsm, edge')).toBeInTheDocument();
   });
 
   it('asks to confirm that the change loses the keys of SoftHSM test tokens', async () => {
@@ -494,7 +503,7 @@ describe('node tags', () => {
         : [400, { code: 'invalid', field: 'confirmHsmKeyLoss', message }]),
     });
     renderPage();
-    await userEvent.click((await rowOf('ilm2.example.com')).getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
+    await userEvent.click((await detailsOf('ilm2.example.com')).getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
     const dialog = screen.getByRole('dialog', { name: 'Tags of ilm2.example.com' });
     await userEvent.clear(within(dialog).getByLabelText('Tags'));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
@@ -513,7 +522,7 @@ describe('node tags', () => {
       [TAGS('ilm2.example.com')]: [400, { code: 'invalid', field: 'confirmHsmKeyLoss', message: 'Confirm the key loss: soft-1.' }],
     });
     renderPage();
-    await userEvent.click((await rowOf('ilm2.example.com')).getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
+    await userEvent.click((await detailsOf('ilm2.example.com')).getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
     const dialog = screen.getByRole('dialog', { name: 'Tags of ilm2.example.com' });
     const field = within(dialog).getByLabelText('Tags');
     await userEvent.clear(field);
@@ -534,7 +543,7 @@ describe('node tags', () => {
       [TAGS('ilm2.example.com')]: () => new Promise((resolve) => { answer = resolve; }),
     });
     renderPage();
-    await userEvent.click((await rowOf('ilm2.example.com')).getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
+    await userEvent.click((await detailsOf('ilm2.example.com')).getByRole('button', { name: 'Edit the tags of ilm2.example.com' }));
     const dialog = screen.getByRole('dialog', { name: 'Tags of ilm2.example.com' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
@@ -550,7 +559,7 @@ describe('node tags', () => {
       [TAGS('ilm1.example.com')]: [400, { code: 'invalid', field: 'tags', message: 'Enter up to 8 tags of lowercase letters, digits and dashes.' }],
     });
     renderPage();
-    await userEvent.click((await rowOf('ilm1.example.com')).getByRole('button', { name: 'Edit the tags of ilm1.example.com' }));
+    await userEvent.click((await detailsOf('ilm1.example.com')).getByRole('button', { name: 'Edit the tags of ilm1.example.com' }));
     const dialog = screen.getByRole('dialog', { name: 'Tags of ilm1.example.com' });
     await userEvent.type(within(dialog).getByLabelText('Tags'), 'HSM');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));

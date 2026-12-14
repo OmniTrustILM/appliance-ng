@@ -899,3 +899,100 @@ func TestDeleteATargetWithoutSecrets(t *testing.T) {
 	}
 	wantStatus(t, h.request(http.MethodDelete, pathTargets+"/nas", nil, s), http.StatusAccepted)
 }
+
+func TestPostBackupsRestoreTest(t *testing.T) {
+	recorded := func() *metav1.Time { return getAppliance(t).Status.LastRestoreTest }
+	setRecorded := func(tm time.Time) {
+		a := getAppliance(t)
+		mt := metav1.NewTime(tm)
+		a.Status.LastRestoreTest = &mt
+		if err := testClient.Status().Update(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("records a past test", func(t *testing.T) {
+		h := newHarness(t)
+		s := h.signIn()
+		createAppliance(t, v1alpha1.SetupComplete)
+		at := h.now.Add(-48 * time.Hour).UTC().Truncate(time.Second)
+		wantStatus(t, h.request(http.MethodPost, pathBackups+"/restore-test", RestoreTestRecord{TestedAt: at}, s), http.StatusNoContent)
+		if got := recorded(); got == nil || !got.Time.Equal(at) {
+			t.Errorf("recorded %v, want %v", got, at)
+		}
+		e := h.entry(string(AuditEntryActionRestoreTest))
+		if e.Details["testedAt"] != at.Format(time.RFC3339) || e.Result != string(Success) {
+			t.Errorf("audit entry %+v", e)
+		}
+		rec := h.request(http.MethodGet, pathBackups, nil, s)
+		var got Backups
+		decode(t, rec, &got)
+		if got.LastRestoreTest == nil || !got.LastRestoreTest.Equal(at) {
+			t.Errorf("backups report %v", got.LastRestoreTest)
+		}
+	})
+
+	t.Run("keeps a newer recorded test", func(t *testing.T) {
+		h := newHarness(t)
+		s := h.signIn()
+		createAppliance(t, v1alpha1.SetupComplete)
+		newer := h.now.Add(-24 * time.Hour).UTC().Truncate(time.Second)
+		setRecorded(newer)
+		wantStatus(t, h.request(http.MethodPost, pathBackups+"/restore-test", RestoreTestRecord{TestedAt: newer.Add(-72 * time.Hour)}, s), http.StatusNoContent)
+		if got := recorded(); got == nil || !got.Time.Equal(newer) {
+			t.Errorf("recorded %v, want %v", got, newer)
+		}
+	})
+
+	t.Run("refuses the future", func(t *testing.T) {
+		h := newHarness(t)
+		s := h.signIn()
+		createAppliance(t, v1alpha1.SetupComplete)
+		wantStatus(t, h.request(http.MethodPost, pathBackups+"/restore-test", RestoreTestRecord{TestedAt: h.now.Add(30 * time.Second)}, s), http.StatusNoContent)
+		rec := h.request(http.MethodPost, pathBackups+"/restore-test", RestoreTestRecord{TestedAt: h.now.Add(2 * time.Minute)}, s)
+		wantStatus(t, rec, http.StatusBadRequest)
+		var e Error
+		decode(t, rec, &e)
+		if e.Field == nil || *e.Field != "testedAt" {
+			t.Errorf("error %+v", e)
+		}
+	})
+
+	t.Run("refuses a body without a test time", func(t *testing.T) {
+		for name, body := range map[string]any{"empty object": map[string]any{}, "null time": map[string]any{"testedAt": nil}} {
+			t.Run(name, func(t *testing.T) {
+				h := newHarness(t)
+				s := h.signIn()
+				createAppliance(t, v1alpha1.SetupComplete)
+				rec := h.request(http.MethodPost, pathBackups+"/restore-test", body, s)
+				wantStatus(t, rec, http.StatusBadRequest)
+				var e Error
+				decode(t, rec, &e)
+				if e.Field == nil || *e.Field != "testedAt" {
+					t.Errorf("error %+v", e)
+				}
+				if got := recorded(); got != nil {
+					t.Errorf("recorded %v, want nothing", got)
+				}
+			})
+		}
+	})
+
+	t.Run("needs an appliance", func(t *testing.T) {
+		h := newHarness(t)
+		s := h.signIn()
+		rec := h.request(http.MethodPost, pathBackups+"/restore-test", RestoreTestRecord{TestedAt: h.now.Add(-time.Hour)}, s)
+		wantStatus(t, rec, http.StatusConflict)
+		var e Error
+		decode(t, rec, &e)
+		if e.Code != "not_set_up" {
+			t.Errorf("error %+v", e)
+		}
+	})
+
+	t.Run("needs a session", func(t *testing.T) {
+		h := newHarness(t)
+		createAppliance(t, v1alpha1.SetupComplete)
+		wantStatus(t, h.request(http.MethodPost, pathBackups+"/restore-test", RestoreTestRecord{TestedAt: h.now.Add(-time.Hour)}, nil), http.StatusUnauthorized)
+	})
+}

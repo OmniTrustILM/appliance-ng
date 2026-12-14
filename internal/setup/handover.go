@@ -1,6 +1,10 @@
 package setup
 
-import "github.com/OmniTrustILM/appliance-ng/internal/certs"
+import (
+	"time"
+
+	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+)
 
 // HandoverVersion is the version of the hand-over file format.
 const HandoverVersion = 1
@@ -26,6 +30,8 @@ type HandoverFile struct {
 	// TLS is the certificate and key the setup server served, so that the console serves the same until setup is
 	// complete. A file of an older first-boot has none.
 	TLS *HandoverTLS `json:"tls,omitempty"`
+	// StartedAt is when the administrator applied the answers, in UTC. A file of an older first-boot has none.
+	StartedAt time.Time `json:"startedAt,omitzero"`
 }
 
 // HandoverTLS is the setup certificate and its key, PEM encoded.

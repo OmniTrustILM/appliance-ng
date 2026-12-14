@@ -1819,6 +1819,10 @@ spec:
                 - complete
                 - restore
                 type: string
+              setupStartedAt:
+                description: SetupStartedAt is when wizard part 1 was submitted.
+                format: date-time
+                type: string
               update:
                 description: Update is the latest update or rollback; unset until
                   one starts.
