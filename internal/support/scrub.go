@@ -31,7 +31,7 @@ var (
 	authorizationRe = regexp.MustCompile(`(?i)authorization["'\\]*\s*[:=]\s*[\["'\\]*(?:bearer|basic|token|apikey|api-key|digest|negotiate|ntlm|bot)\s+([^\s"'\\,;\]]+)`)
 	authListRe      = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization(["'\\]*)\s*[:=]\s*(\[)`)
 	bearerRe        = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	cookieRe        = regexp.MustCompile(`(?i)\b(?:set-)?cookie(["'\\]*)\s*[:=]\s*(\[?)(\\?["']?)`)
+	cookieRe        = regexp.MustCompile(`(?i)\b(?:set-)?cookie(["'\\]*)\s*[:=]\s*(\[?)((?:\\(?:\\\\)*)?["']?)`)
 	base64PEMRe     = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/_=-]*`)
 	jwtRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	urlUserinfoRe   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s/]*)@`)
@@ -242,7 +242,7 @@ func cookieValue(b []byte, m []int, budget *int) span {
 	}
 	start := m[1]
 	if m[7] > m[6] {
-		return span{start: start, end: quotedEnd(b, start, b[start-1], m[7]-m[6] == 2)}
+		return span{start: start, end: quotedValueEnd(b, start, m[7]-m[6]-1)}
 	}
 	return span{start: start, end: headerValueEnd(b, start)}
 }
@@ -478,6 +478,16 @@ func collectionValueSpan(b []byte, m []int, keyStart, start int, budget *int) sp
 	return sp
 }
 
+// quotedValueEnd returns where the quoted value that starts at start, after its quote and the run backslashes that
+// escape it, ends on its line. A value in a string escaped more than once ends at its first quote escaped no more than
+// its opening quote.
+func quotedValueEnd(b []byte, start, run int) int {
+	if quote := b[start-1]; run > 1 && quote == '"' {
+		return escapedStringEnd(b, start, run)
+	}
+	return quotedEnd(b, start, b[start-1], run > 0)
+}
+
 // quotedKeyStart returns where the key whose name starts at nameStart starts, its opening quote included, so that its
 // indentation is measured from there.
 func quotedKeyStart(b []byte, nameStart int) int {
@@ -493,14 +503,10 @@ func quotedKeyStart(b []byte, nameStart int) int {
 
 // quotedSpan returns the quoted value that starts at start, after its quote, of the key that starts at keyStart. A
 // YAML value with no closing quote on its line goes on over the lines indented more than its key, up to the first
-// closing quote. A value in a string escaped more than once ends at its first quote escaped no more than its opening
-// quote, which follows run backslashes.
+// closing quote. Run backslashes escape its opening quote.
 func quotedSpan(b []byte, keyStart, start, run int) span {
 	quote := b[start-1]
-	if run > 1 && quote == '"' {
-		return span{start: start, end: escapedStringEnd(b, start, run)}
-	}
-	end := quotedEnd(b, start, quote, run > 0)
+	end := quotedValueEnd(b, start, run)
 	if run > 0 {
 		return span{start: start, end: end}
 	}
@@ -563,23 +569,24 @@ func stringMarker(inString bool) string {
 	return `"` + redacted + `"`
 }
 
-// jsonCollectionLimit bounds how far the brackets of a quoted key's object or array are matched.
-const jsonCollectionLimit = 64 << 10
+// jsonCollectionLines bounds how many lines the brackets of a quoted key's object or array are matched over.
+const jsonCollectionLines = 1000
 
 // jsonCollectionBudget returns how many bytes the JSON collections of b may read in all, so that matching their
 // brackets keeps a scan of b linear.
 func jsonCollectionBudget(b []byte) int {
-	return 2*len(b) + jsonCollectionLimit
+	return 2 * len(b)
 }
 
 // jsonCollectionSpan returns the object or array value of a quoted key that opens at start, replaced with a string so
 // that JSON stays valid; inString says it is itself escaped inside a JSON string. It matches brackets outside strings
-// whatever the lines and their indentation, and reports false when the brackets do not close within
-// jsonCollectionLimit bytes or the budget left, which it charges with the bytes it reads, or when more of the value
-// follows.
+// whatever the lines and their indentation, charging the budget with the bytes it reads. When the brackets do not
+// close within jsonCollectionLines lines or the budget left, it returns all it read, to the end of the line it stopped
+// on. It reports false when the brackets do not close before the end of b, or when more of the value follows.
 func jsonCollectionSpan(b []byte, start int, inString bool, budget *int) (span, bool) {
-	depth, stop := 0, min(len(b), start+jsonCollectionLimit, start+*budget)
-	for i := start; i < stop; i++ {
+	depth, lines, stop := 0, 0, min(len(b), start+*budget)
+	i := start
+	for ; i < stop && lines < jsonCollectionLines; i++ {
 		switch c := b[i]; {
 		case c == '{' || c == '[':
 			depth++
@@ -588,11 +595,17 @@ func jsonCollectionSpan(b []byte, start int, inString bool, budget *int) (span, 
 				*budget -= i + 1 - start
 				return span{start: start, end: i + 1, marker: stringMarker(inString)}, valueEndsAt(b, i+1)
 			}
+		case c == '\n':
+			lines++
 		case opensString(b, i, inString):
 			i = stringEnd(b, i, inString)
 		}
 	}
-	*budget -= stop - start
+	i = min(i, len(b))
+	*budget -= i - start
+	if i < len(b) {
+		return span{start: start, end: lineEnd(b, i)}, true
+	}
 	return span{}, false
 }
 

@@ -717,3 +717,32 @@ func TestScrubRedactsAMultiLineHeaderListInJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubRedactsACookieInJSONEmbeddedTwice(t *testing.T) {
+	for _, header := range []string{"Cookie", "Set-Cookie"} {
+		inner, _ := json.Marshal(map[string]string{"msg": `{"` + header + `":"session=UNLISTED-CREDENTIAL-123","u":"keep"}`})
+		outer, _ := json.Marshal(map[string]string{"annotation": string(inner)})
+		out, _ := NewScrubber(nil).Scrub(outer)
+		if bytes.Contains(out, []byte("UNLISTED")) || !bytes.Contains(out, []byte("keep")) || !json.Valid(out) {
+			t.Errorf("Scrub(%s) = %s, want the cookie redacted in valid JSON", outer, out)
+		}
+	}
+}
+
+func TestScrubRedactsAJSONCollectionPastTheBracketLimit(t *testing.T) {
+	in := "{\"credentials\": [\n\"" + strings.Repeat("a", 66000) + "\",\n\"UNLISTED-TWO\"\n],\n\"user\": \"admin\"}"
+	out, _ := NewScrubber(nil).Scrub([]byte(in))
+	if bytes.Contains(out, []byte("UNLISTED")) || !bytes.Contains(out, []byte("admin")) || !json.Valid(out) {
+		t.Errorf("Scrub kept the second item or broke the JSON: %q", out[max(0, len(out)-200):])
+	}
+}
+
+func TestScrubRedactsWhatItReadOfAJSONCollectionPastTheLineLimit(t *testing.T) {
+	items := strings.Repeat("\"READSECRET\",\n", jsonCollectionLines+10)
+	in := "{\"credentials\": [\n" + items + "\"LAST\"\n],\n\"user\": \"admin\"}"
+	out, _ := NewScrubber(nil).Scrub([]byte(in))
+	// The items past the line limit are not read; every item it read is redacted.
+	if kept := bytes.Count(out, []byte("READSECRET")); kept > 10 {
+		t.Errorf("Scrub kept %d items, of which %d were read", kept, kept-10)
+	}
+}
