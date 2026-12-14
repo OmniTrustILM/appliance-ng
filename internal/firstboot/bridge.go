@@ -125,21 +125,41 @@ func stageOf(s State) string {
 }
 
 // openBridge serves the setup readiness from the hand-over file on a node that has never been ready, unless it serves
-// it already, closed it for good, or has no listener for it. A failure is logged: the setup goes on without it.
-func (r *runner) openBridge(ctx context.Context, file []byte) {
+// it already, closed it for good, or has no listener for it. A failure is logged: the setup goes on without it. It
+// reports settled false only when it could not tell whether the node has been ready, so that a caller tries again.
+func (r *runner) openBridge(ctx context.Context, file []byte) (settled bool) {
 	if r.bridge != nil || r.bridgeClosed || r.d.BridgeListen == nil || file == nil {
-		return
+		return true
 	}
-	if wasReady, err := r.d.Node.WasReady(ctx); err != nil || wasReady {
-		r.d.Log.Debug("not serving the setup readiness: the node may have been ready", "error", err)
-		return
+	wasReady, err := r.d.Node.WasReady(ctx)
+	if err != nil {
+		r.d.Log.Debug("not serving the setup readiness yet: cannot tell whether the node was ready", "error", err)
+		return false
+	}
+	if wasReady {
+		return true
 	}
 	b, err := newBridge(file, r.s, r.d.ConsoleFiles, r.d.BridgeListen, r.d.Log)
 	if err != nil {
 		r.d.Log.Warn("could not serve the setup readiness", "error", err)
-		return
+		return true
 	}
 	r.bridge = b
+	return true
+}
+
+// tryBridge opens the bridge from the hand-over file after the install reboot. It tries again on each call until the
+// file and the node's readiness could be read, since the node may not answer right after the reboot.
+func (r *runner) tryBridge(ctx context.Context) {
+	if r.bridgeSettled {
+		return
+	}
+	file, err := r.handoverFile(ctx)
+	if err != nil {
+		r.d.Log.Debug("not serving the setup readiness yet", "error", err)
+		return
+	}
+	r.bridgeSettled = r.openBridge(ctx, file)
 }
 
 // stopBridge stops the bridge and frees the setup port; a later openBridge may serve it again.

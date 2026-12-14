@@ -132,13 +132,11 @@ type runner struct {
 	// bridge serves the setup readiness while the node installs; bridgeClosed is set once the hand-over closed it.
 	bridge       *bridge
 	bridgeClosed bool
+	// bridgeSettled is set once the hand-over file and the node's readiness were read, so tryBridge stops trying.
+	bridgeSettled bool
 }
 
 func (r *runner) run(ctx context.Context) {
-	// After the install reboot the setup certificate is in the hand-over file; a node without one serves nothing.
-	if file, err := r.handoverFile(ctx); err == nil {
-		r.openBridge(ctx, file)
-	}
 	if r.retry(ctx, r.nodePass) != nil {
 		return
 	}
@@ -346,6 +344,8 @@ func resetRejected(err error) bool {
 
 // nodePass looks at the node once and moves it one stage forward. It reports done once etcd is bootstrapped.
 func (r *runner) nodePass(ctx context.Context) (bool, error) {
+	// After the install reboot the setup certificate is in the hand-over file; a node without one serves nothing.
+	r.tryBridge(ctx)
 	addr, addrErr := r.refreshAddress(ctx)
 	stage, err := r.d.Node.Stage(ctx)
 	if err != nil {

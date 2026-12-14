@@ -310,6 +310,48 @@ func TestStageOf(t *testing.T) {
 }
 
 // bridgeRunner returns a runner for node that opens bridges on tl.
+func TestBridgeOpensOnceTheNodeAnswers(t *testing.T) {
+	file, _ := bridgeFile(t, time.Now())
+	node := &fakeNode{handover: file, handoverErr: errors.New("machined is starting")}
+	tl := &testListener{}
+	r := bridgeRunner(node, tl)
+	t.Cleanup(r.closeBridge)
+	ctx := context.Background()
+
+	r.tryBridge(ctx)
+	if r.bridge != nil {
+		t.Fatal("bridge opened without the hand-over file")
+	}
+	node.mu.Lock()
+	node.handoverErr, node.markedErr = nil, errors.New("META is not readable")
+	node.mu.Unlock()
+	r.tryBridge(ctx)
+	if r.bridge != nil {
+		t.Fatal("bridge opened while the node may have been ready")
+	}
+	node.mu.Lock()
+	node.markedErr = nil
+	node.mu.Unlock()
+	r.tryBridge(ctx)
+	if r.bridge == nil {
+		t.Fatal("bridge not opened once the node answered")
+	}
+}
+
+func TestBridgeIsNotTriedAgainOnceSettled(t *testing.T) {
+	file, _ := bridgeFile(t, time.Now())
+	node := &fakeNode{handover: file, marked: true}
+	r := bridgeRunner(node, &testListener{})
+	r.tryBridge(context.Background())
+	node.mu.Lock()
+	node.marked = false
+	node.mu.Unlock()
+	r.tryBridge(context.Background())
+	if r.bridge != nil {
+		t.Error("bridge opened after the node was known to have been ready")
+	}
+}
+
 func bridgeRunner(node *fakeNode, tl *testListener) *runner {
 	return &runner{s: NewStatusStore(), d: Deps{
 		Node: node, BridgeListen: tl.listen, Log: discardLog(), Manager: []byte(testManager),
