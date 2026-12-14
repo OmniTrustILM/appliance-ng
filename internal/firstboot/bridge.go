@@ -38,7 +38,8 @@ type readiness struct {
 }
 
 // newBridge serves the readiness of store and, when files is not nil, the console pages on the listener listen opens,
-// with the setup certificate of the hand-over file, so that a reloaded install page still loads. It returns nil when the file holds no certificate. Errors never quote the file: it holds the hand-over.
+// with the setup certificate of the hand-over file, so that a reloaded install page still loads. It returns nil when
+// the file holds no certificate. Errors never quote the file: it holds the hand-over.
 func newBridge(file []byte, store *StatusStore, files fs.FS, listen func() (net.Listener, error), log *slog.Logger) (*bridge, error) {
 	var h setup.HandoverFile
 	if err := json.Unmarshal(file, &h); err != nil {
