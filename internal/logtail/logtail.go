@@ -27,7 +27,7 @@ func (b *Buffer) Write(p []byte) (int, error) {
 	if room := b.limit - len(b.buf); room > 0 {
 		fill := min(room, len(p))
 		if len(b.buf)+fill > cap(b.buf) {
-			grown := make([]byte, len(b.buf), min(max(2*cap(b.buf), len(b.buf)+fill), b.limit))
+			grown := make([]byte, len(b.buf), b.grownCap(len(b.buf)+fill))
 			copy(grown, b.buf)
 			b.buf = grown
 		}
@@ -41,6 +41,16 @@ func (b *Buffer) Write(p []byte) (int, error) {
 		p = p[k:]
 	}
 	return n, nil
+}
+
+// grownCap returns the capacity to grow to for need bytes: double the current one, never less than need and never
+// more than the limit. need is at most the limit, and doubling happens only below half the limit, so nothing overflows.
+func (b *Buffer) grownCap(need int) int {
+	c := cap(b.buf)
+	if c > b.limit/2 {
+		return b.limit
+	}
+	return max(2*c, need)
 }
 
 // Bytes returns the bytes kept, oldest first. It reorders the ring in place, so the Buffer is not written to after.
