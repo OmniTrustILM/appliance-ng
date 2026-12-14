@@ -746,3 +746,22 @@ func TestScrubRedactsWhatItReadOfAJSONCollectionPastTheLineLimit(t *testing.T) {
 		t.Errorf("Scrub kept %d items, of which %d were read", kept, kept-10)
 	}
 }
+
+func TestScrubRedactsYAMLCookieListsAndBlockScalars(t *testing.T) {
+	for _, header := range []string{"Cookie", "Set-Cookie", "cookie", "set-cookie"} {
+		for _, in := range []string{
+			header + ":\n- session=FIRSTSECRET\n- refresh=SECONDSECRET\nuser: admin",
+			header + ": |\n  session=FIRSTSECRET\n  refresh=SECONDSECRET\nuser: admin",
+		} {
+			out, _ := NewScrubber(nil).Scrub([]byte(in))
+			if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("user: admin")) {
+				t.Errorf("Scrub(%q) = %q, want the cookies redacted", in, out)
+			}
+		}
+	}
+	for _, in := range []string{"cookie_policy: strict", "cookieDomain: example.com"} {
+		if out, n := NewScrubber(nil).Scrub([]byte(in)); n != 0 {
+			t.Errorf("Scrub(%q) = %q, want it unchanged", in, out)
+		}
+	}
+}

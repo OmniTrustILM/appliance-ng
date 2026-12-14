@@ -244,7 +244,23 @@ func cookieValue(b []byte, m []int, budget *int) span {
 	if m[7] > m[6] {
 		return span{start: start, end: quotedValueEnd(b, start, m[7]-m[6]-1)}
 	}
-	return span{start: start, end: headerValueEnd(b, start)}
+	return span{start: start, end: yamlHeaderEnd(b, m, start, headerValueEnd(b, start))}
+}
+
+// yamlHeaderEnd returns where the value of the cookieRe match m, which starts at start and ends on its line at end,
+// ends when it goes on over the lines after it as YAML: a value that starts on the line after its key, such as a
+// sequence, or a block scalar.
+func yamlHeaderEnd(b []byte, m []int, start, end int) int {
+	if bytes.IndexByte(b[m[3]:start], ':') < 0 {
+		return end
+	}
+	keyEOL := lineEnd(b, m[0])
+	value := bytes.TrimSpace(b[start:end])
+	block := len(value) > 0 && len(value) <= 3 && (value[0] == '|' || value[0] == '>')
+	if keyEOL >= start && !block {
+		return end
+	}
+	return max(end, continuationEnd(b, m[0], keyEOL, keyEOL < start))
 }
 
 // digestSpans finds the parameters of every Digest authorization, up to the end of the string that holds them or of
