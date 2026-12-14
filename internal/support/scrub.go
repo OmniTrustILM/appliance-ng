@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -25,7 +26,6 @@ const (
 var (
 	pemPrivateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z)`)
 	pemEndRe        = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----`)
-	pemBeginRe      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----`)
 	authorizationRe = regexp.MustCompile(`(?i)authorization["'\\]*\s*[:=]\s*[\["'\\]*(?:bearer|basic|token|apikey|api-key|digest|negotiate|ntlm|bot)\s+([^\s"'\\,;\]]+)`)
 	authListRe      = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization(["'\\]*)\s*[:=]\s*(\[)`)
 	bearerRe        = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
@@ -109,11 +109,12 @@ func jsonEscaped(v []byte, escapeHTML bool) string {
 
 // Scrub returns a copy of p with every secret replaced by "<redacted>" and the number of
 // replacements made. A PEM private key without an END line is redacted to the end of p, and one without a
-// BEGIN line from the start of p.
+// BEGIN line from the start of p. Every span is found in p itself, and overlapping or adjacent spans are
+// replaced as one, so a known value is redacted whole even where a pattern covers only part of it.
 func (s *Scrubber) Scrub(p []byte) (out []byte, n int) {
-	out = p
-	passes := []func([]byte) []span{
-		func(b []byte) []span { return wholeMatches(pemPrivateKeyRe, b) },
+	pem := wholeMatches(pemPrivateKeyRe, p)
+	spans := append(pem, headlessPEMSpans(p, pem)...)
+	for _, pass := range []func([]byte) []span{
 		digestSpans,
 		authListSpans,
 		func(b []byte) []span { return groupMatches(authorizationRe, b) },
@@ -123,38 +124,61 @@ func (s *Scrubber) Scrub(p []byte) (out []byte, n int) {
 		func(b []byte) []span { return wholeMatches(jwtRe, b) },
 		func(b []byte) []span { return groupMatches(urlUserinfoRe, b) },
 		keyValueSpans,
+		s.knownSpans,
+	} {
+		spans = append(spans, pass(p)...)
 	}
-	for i, pass := range passes {
-		var c int
-		out, c = replaceSpans(out, pass(out))
-		n += c
-		if i == 0 {
-			var h bool
-			if out, h = redactHeadlessPEM(out); h {
-				n++
-			}
-		}
-	}
-	for _, k := range s.known {
-		if c := bytes.Count(out, k); c > 0 {
-			out = bytes.ReplaceAll(out, k, []byte(redacted))
-			n += c
-		}
-	}
+	out, n = replaceSpans(p, mergeSpans(spans))
 	if n == 0 {
 		return append([]byte(nil), p...), 0
 	}
 	return out, n
 }
 
-// redactHeadlessPEM redacts the tail of a PEM private key whose BEGIN line was cut off: everything
-// from the start of b up to the first END line that no BEGIN line precedes.
-func redactHeadlessPEM(b []byte) ([]byte, bool) {
-	m := pemEndRe.FindIndex(b)
-	if m == nil || pemBeginRe.Match(b[:m[0]]) {
-		return b, false
+// knownSpans returns every occurrence of a known secret value in b.
+func (s *Scrubber) knownSpans(b []byte) []span {
+	var spans []span
+	for _, k := range s.known {
+		for i := 0; ; {
+			j := bytes.Index(b[i:], k)
+			if j < 0 {
+				break
+			}
+			spans = append(spans, span{start: i + j, end: i + j + len(k)})
+			i += j + len(k)
+		}
 	}
-	return append([]byte(redacted), b[m[1]:]...), true
+	return spans
+}
+
+// headlessPEMSpans returns the tail of a PEM private key whose BEGIN line was cut off: everything from the
+// start of b up to the first END line outside the private keys in pem.
+func headlessPEMSpans(b []byte, pem []span) []span {
+	i := 0
+	for _, m := range pemEndRe.FindAllIndex(b, -1) {
+		for i < len(pem) && pem[i].end < m[1] {
+			i++
+		}
+		if i == len(pem) || m[0] < pem[i].start {
+			return []span{{start: 0, end: m[1]}}
+		}
+	}
+	return nil
+}
+
+// mergeSpans sorts spans and joins the ones that overlap or touch. A joined span keeps the marker of the one
+// it starts with.
+func mergeSpans(spans []span) []span {
+	slices.SortFunc(spans, func(x, y span) int { return cmp.Or(x.start-y.start, y.end-x.end) })
+	var merged []span
+	for _, sp := range spans {
+		if last := len(merged) - 1; last >= 0 && sp.start <= merged[last].end {
+			merged[last].end = max(merged[last].end, sp.end)
+			continue
+		}
+		merged = append(merged, sp)
+	}
+	return merged
 }
 
 // span is a half-open byte range of the input to redact, and what replaces it when that is not the bare marker.

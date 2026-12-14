@@ -605,3 +605,15 @@ func TestScrubFindsSecretKeysThatAreKnownValues(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubCoversAKnownValueThatAPatternPartlyCovers(t *testing.T) {
+	for _, known := range []string{"Kn0wnHead password=abc Kn0wnTail", "Kn0wnHead Bearer abcdefgh123 Kn0wnTail"} {
+		s := NewScrubber([][]byte{[]byte(known)})
+		out, _ := s.Scrub([]byte("line " + known + " end"))
+		for _, part := range []string{"Kn0wnHead", "Kn0wnTail", "abc"} {
+			if bytes.Contains(out, []byte(part)) {
+				t.Errorf("Scrub kept %q of the known value: %q", part, out)
+			}
+		}
+	}
+}
