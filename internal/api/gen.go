@@ -163,6 +163,7 @@ const (
 	AuditEntryActionRestoreInspect         AuditEntryAction = "restore-inspect"
 	AuditEntryActionRestoreResume          AuditEntryAction = "restore-resume"
 	AuditEntryActionRestoreStart           AuditEntryAction = "restore-start"
+	AuditEntryActionRestoreTest            AuditEntryAction = "restore-test"
 	AuditEntryActionRestoreUpload          AuditEntryAction = "restore-upload"
 	AuditEntryActionShutdown               AuditEntryAction = "shutdown"
 	AuditEntryActionSignIn                 AuditEntryAction = "sign-in"
@@ -282,6 +283,8 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionRestoreResume:
 		return true
 	case AuditEntryActionRestoreStart:
+		return true
+	case AuditEntryActionRestoreTest:
 		return true
 	case AuditEntryActionRestoreUpload:
 		return true
@@ -1064,6 +1067,30 @@ func (e PlatformComponentState) Valid() bool {
 	case PlatformComponentStateReady:
 		return true
 	case PlatformComponentStateWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReadinessStage.
+const (
+	Applying      ReadinessStage = "applying"
+	Bootstrapping ReadinessStage = "bootstrapping"
+	Handover      ReadinessStage = "handover"
+	Installing    ReadinessStage = "installing"
+)
+
+// Valid indicates whether the value is a known member of the ReadinessStage enum.
+func (e ReadinessStage) Valid() bool {
+	switch e {
+	case Applying:
+		return true
+	case Bootstrapping:
+		return true
+	case Handover:
+		return true
+	case Installing:
 		return true
 	default:
 		return false
@@ -2796,7 +2823,16 @@ type Proxy struct {
 type Readiness struct {
 	// SignIn True once the administrator is imported and the console accepts a sign-in.
 	SignIn bool `json:"signIn"`
+
+	// Stage The setup stage while signIn is false.
+	Stage *ReadinessStage `json:"stage,omitempty"`
+
+	// StartedAt When wizard part 1 was submitted.
+	StartedAt *time.Time `json:"startedAt,omitempty"`
 }
+
+// ReadinessStage The setup stage while signIn is false.
+type ReadinessStage string
 
 // RecoveryKit defines model for RecoveryKit.
 type RecoveryKit struct {
@@ -3040,6 +3076,12 @@ type RestoreTargetRequest struct {
 	Target BackupTargetUpdate `json:"target"`
 }
 
+// RestoreTestRecord defines model for RestoreTestRecord.
+type RestoreTestRecord struct {
+	// TestedAt When the restore test succeeded.
+	TestedAt time.Time `json:"testedAt"`
+}
+
 // RollbackOffer Whether the last platform update can be rolled back now; absent where updates cannot be installed.
 type RollbackOffer struct {
 	Available bool `json:"available"`
@@ -3118,6 +3160,9 @@ type SignedCertificateUpload struct {
 type Status struct {
 	// AddonStep The add-on being installed while AddonsReady is not true yet.
 	AddonStep *string `json:"addonStep,omitempty"`
+
+	// AddonSteps The add-on steps of the running release, in apply order.
+	AddonSteps []string `json:"addonSteps"`
 
 	// AdminCredentialRenewed The ILM administrator's certificate was renewed and ILM's administrator holds the new one, which has not been downloaded yet; the credential downloaded before no longer signs in.
 	AdminCredentialRenewed *bool         `json:"adminCredentialRenewed,omitempty"`
@@ -3466,6 +3511,9 @@ type PostAccessKubeconfigJSONRequestBody = KubeconfigRequest
 // PostAccessTalosconfigJSONRequestBody defines body for PostAccessTalosconfig for application/json ContentType.
 type PostAccessTalosconfigJSONRequestBody = TalosconfigRequest
 
+// PostBackupsRestoreTestJSONRequestBody defines body for PostBackupsRestoreTest for application/json ContentType.
+type PostBackupsRestoreTestJSONRequestBody = RestoreTestRecord
+
 // PostBackupHostKeyJSONRequestBody defines body for PostBackupHostKey for application/json ContentType.
 type PostBackupHostKeyJSONRequestBody = HostKeyRequest
 
@@ -3706,6 +3754,9 @@ type ServerInterface interface {
 	// PostBackups Back up now
 	// (POST /backups)
 	PostBackups(w http.ResponseWriter, r *http.Request)
+	// PostBackupsRestoreTest Record a restore test done on another appliance
+	// (POST /backups/restore-test)
+	PostBackupsRestoreTest(w http.ResponseWriter, r *http.Request)
 	// PostBackupHostKey Read the host key of an SSH server
 	// (POST /backups/targets/hostkey)
 	PostBackupHostKey(w http.ResponseWriter, r *http.Request)
@@ -4119,6 +4170,20 @@ func (siw *ServerInterfaceWrapper) PostBackups(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PostBackups(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostBackupsRestoreTest operation middleware
+func (siw *ServerInterfaceWrapper) PostBackupsRestoreTest(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostBackupsRestoreTest(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5721,6 +5786,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/recovery-kit/confirm", wrapper.PostRecoveryKitConfirm)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backups", wrapper.GetBackups)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backups", wrapper.PostBackups)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backups/restore-test", wrapper.PostBackupsRestoreTest)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backups/{name}", wrapper.GetBackup)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backups/targets/hostkey", wrapper.PostBackupHostKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/backups/targets/{name}", wrapper.DeleteBackupTarget)
@@ -6289,6 +6355,78 @@ func (response PostBackups503JSONResponse) VisitPostBackupsResponse(w http.Respo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostBackupsRestoreTestRequestObject struct {
+	Body *PostBackupsRestoreTestJSONRequestBody
+}
+
+type PostBackupsRestoreTestResponseObject interface {
+	VisitPostBackupsRestoreTestResponse(w http.ResponseWriter) error
+}
+
+type PostBackupsRestoreTest204Response struct {
+}
+
+func (response PostBackupsRestoreTest204Response) VisitPostBackupsRestoreTestResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type PostBackupsRestoreTest400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostBackupsRestoreTest400JSONResponse) VisitPostBackupsRestoreTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostBackupsRestoreTest401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostBackupsRestoreTest401JSONResponse) VisitPostBackupsRestoreTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostBackupsRestoreTest403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostBackupsRestoreTest403JSONResponse) VisitPostBackupsRestoreTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostBackupsRestoreTest409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostBackupsRestoreTest409JSONResponse) VisitPostBackupsRestoreTestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -11840,6 +11978,9 @@ type StrictServerInterface interface {
 	// PostBackups Back up now
 	// (POST /backups)
 	PostBackups(ctx context.Context, request PostBackupsRequestObject) (PostBackupsResponseObject, error)
+	// PostBackupsRestoreTest Record a restore test done on another appliance
+	// (POST /backups/restore-test)
+	PostBackupsRestoreTest(ctx context.Context, request PostBackupsRestoreTestRequestObject) (PostBackupsRestoreTestResponseObject, error)
 	// PostBackupHostKey Read the host key of an SSH server
 	// (POST /backups/targets/hostkey)
 	PostBackupHostKey(ctx context.Context, request PostBackupHostKeyRequestObject) (PostBackupHostKeyResponseObject, error)
@@ -12314,6 +12455,37 @@ func (sh *strictHandler) PostBackups(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PostBackupsResponseObject); ok {
 		if err := validResponse.VisitPostBackupsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostBackupsRestoreTest operation middleware
+func (sh *strictHandler) PostBackupsRestoreTest(w http.ResponseWriter, r *http.Request) {
+	var request PostBackupsRestoreTestRequestObject
+
+	var body PostBackupsRestoreTestJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostBackupsRestoreTest(ctx, request.(PostBackupsRestoreTestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostBackupsRestoreTest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostBackupsRestoreTestResponseObject); ok {
+		if err := validResponse.VisitPostBackupsRestoreTestResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

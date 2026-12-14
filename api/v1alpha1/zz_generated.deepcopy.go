@@ -224,6 +224,10 @@ func (in *ApplianceStatus) DeepCopyInto(out *ApplianceStatus) {
 		in, out := &in.LastRestoreTest, &out.LastRestoreTest
 		*out = (*in).DeepCopy()
 	}
+	if in.SetupStartedAt != nil {
+		in, out := &in.SetupStartedAt, &out.SetupStartedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Restore != nil {
 		in, out := &in.Restore, &out.Restore
 		*out = new(RestoreStatus)

@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from 'react';
 import { Badge } from '../../components/Badge';
 import { formatBytes } from '../shared/format';
 import { Button } from '../../components/Button';
@@ -16,6 +17,15 @@ function markers(cluster: Cluster, node: ClusterNode) {
   ].filter((m): m is string => !!m);
 }
 
+/** Security findings worth seeing without opening the details; Secure Boot only counts as one on a node that booted a Secure Boot-capable image. */
+function securityLines(node: ClusterNode) {
+  return [
+    node.secureBoot === 'disabled' && node.pcrKeyFingerprint && 'Secure Boot disabled',
+    node.encryption === 'node-key' && 'Volumes protected by a node key',
+    node.encryption === 'none' && 'Unencrypted',
+  ].filter((l): l is string => !!l);
+}
+
 function NodeState({ node }: Readonly<{ node: ClusterNode }>) {
   const problems = [
     node.role === 'voting' && !node.etcdHealthy && 'etcd not healthy',
@@ -27,6 +37,7 @@ function NodeState({ node }: Readonly<{ node: ClusterNode }>) {
       <Badge tone={node.ready ? 'ok' : 'bad'}>{node.ready ? 'Ready' : 'Not ready'}</Badge>
       {node.maintenance && <div className="mt-1"><Badge tone="wait">Maintenance</Badge></div>}
       {problems.map((p) => <div key={p} className={NOTE}>{p}</div>)}
+      {securityLines(node).map((l) => <div key={l} className="mt-1 text-[13px] text-warning">{l}</div>)}
     </>
   );
 }
@@ -95,55 +106,96 @@ function NodeActions({ node, locked, onAsk }: Readonly<{ node: ClusterNode; lock
 type Handlers = { onAsk: (ask: Ask) => void; onEditTags: (node: ClusterNode) => void };
 type RowProps = Readonly<{ cluster: Cluster; node: ClusterNode; locked: boolean } & Handlers>;
 
-function NodeRow({ cluster, node, locked, onAsk, onEditTags }: RowProps) {
+function Entry({ term, children }: Readonly<{ term: string; children: ReactNode }>) {
   return (
-    <tr className="border-t border-divider">
-      <td className={`${CELL} [overflow-wrap:anywhere]`}>
-        <div className="font-medium">{node.hostName}</div>
-        {node.address && <div className="font-mono text-[13px] text-content-muted">{node.address}</div>}
-        {markers(cluster, node).map((m) => <div key={m} className="mt-1"><Badge tone="muted">{m}</Badge></div>)}
-      </td>
-      <td className={CELL}>{node.role === 'voting' ? 'Voting' : 'Worker'}</td>
-      <td className={CELL}><NodeState node={node} /></td>
-      <td className={`${CELL} whitespace-nowrap text-[13px]`}>
-        {node.talos || node.kubernetes ? (
-          <>
-            {node.talos && <div>Talos {node.talos}</div>}
-            {node.kubernetes && <div>Kubernetes {node.kubernetes}</div>}
-          </>
-        ) : 'Unknown'}
-      </td>
-      <td className={`${CELL} whitespace-nowrap text-[13px]`}>
-        {node.cpus !== undefined && <div>{node.cpus} CPUs</div>}
-        {node.memoryBytes !== undefined && <div>{formatBytes(node.memoryBytes)}</div>}
-      </td>
-      <td className={`${CELL} text-[13px]`}>
-        {node.dataVolume ? `${formatBytes(node.dataVolume.freeBytes)} free of ${formatBytes(node.dataVolume.sizeBytes)}` : 'Unknown'}
-      </td>
-      <td className={CELL}><SecureBoot node={node} /></td>
-      <td className={CELL}><Encryption node={node} /></td>
-      <td className={`${CELL} text-[13px]`}>
-        <div className="font-mono">{node.tags.length > 0 ? node.tags.join(', ') : '—'}</div>
-        <Button variant="secondary" className={`mt-1.5 ${SMALL}`} aria-label={`Edit the tags of ${node.hostName}`} onClick={() => onEditTags(node)}>Edit</Button>
-      </td>
-      <td className={CELL}><NodeActions node={node} locked={locked} onAsk={onAsk} /></td>
-    </tr>
+    <div>
+      <dt className="text-xs uppercase tracking-[0.06em] text-content-subtle">{term}</dt>
+      <dd className="mt-1 text-[13px]">{children}</dd>
+    </div>
+  );
+}
+
+function NodeDetails({ node, locked, onAsk, onEditTags }: Readonly<{ node: ClusterNode; locked: boolean } & Handlers>) {
+  return (
+    <>
+      <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Entry term="Versions">
+          {node.talos || node.kubernetes ? (
+            <>
+              {node.talos && <div>Talos {node.talos}</div>}
+              {node.kubernetes && <div>Kubernetes {node.kubernetes}</div>}
+            </>
+          ) : 'Unknown'}
+        </Entry>
+        <Entry term="Size">
+          {node.cpus !== undefined && <div>{node.cpus} CPUs</div>}
+          {node.memoryBytes !== undefined && <div>{formatBytes(node.memoryBytes)}</div>}
+        </Entry>
+        <Entry term="Secure Boot"><SecureBoot node={node} /></Entry>
+        <Entry term="Encryption"><Encryption node={node} /></Entry>
+        <Entry term="Tags">
+          <div className="font-mono">{node.tags.length > 0 ? node.tags.join(', ') : '—'}</div>
+          <Button variant="secondary" className={`mt-1.5 ${SMALL}`} aria-label={`Edit the tags of ${node.hostName}`} onClick={() => onEditTags(node)}>Edit</Button>
+        </Entry>
+      </dl>
+      <div className="mt-4"><NodeActions node={node} locked={locked} onAsk={onAsk} /></div>
+    </>
+  );
+}
+
+function NodeRow({ cluster, node, locked, onAsk, onEditTags }: RowProps) {
+  const [open, setOpen] = useState(false);
+  const detailsId = `node-details-${node.hostName}`;
+  return (
+    <>
+      <tr className="border-t border-divider">
+        <td className={`${CELL} [overflow-wrap:anywhere]`}>
+          <div className="font-medium">{node.hostName}</div>
+          {node.address && <div className="font-mono text-[13px] text-content-muted">{node.address}</div>}
+          {markers(cluster, node).map((m) => <div key={m} className="mt-1"><Badge tone="muted">{m}</Badge></div>)}
+        </td>
+        <td className={CELL}>{node.role === 'voting' ? 'Voting' : 'Worker'}</td>
+        <td className={CELL}><NodeState node={node} /></td>
+        <td className={`${CELL} text-[13px]`}>
+          {node.dataVolume ? `${formatBytes(node.dataVolume.freeBytes)} free of ${formatBytes(node.dataVolume.sizeBytes)}` : 'Unknown'}
+        </td>
+        <td className={CELL}>
+          <Button
+            variant="secondary"
+            className={SMALL}
+            aria-expanded={open}
+            aria-controls={detailsId}
+            aria-label={`${open ? 'Hide' : 'Show'} details of ${node.hostName}`}
+            onClick={() => setOpen(!open)}
+          >
+            Details <span aria-hidden="true">{open ? '▴' : '▾'}</span>
+          </Button>
+        </td>
+      </tr>
+      {open && (
+        <tr id={detailsId} className="bg-surface-sunken">
+          <td colSpan={5} className="px-3 py-3">
+            <NodeDetails node={node} locked={locked} onAsk={onAsk} onEditTags={onEditTags} />
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
 
 type TableProps = Readonly<{ cluster: Cluster; locked: boolean } & Handlers>;
 
 /**
- * The nodes of the cluster with their role, status, versions, size, free space, Secure Boot state, volume encryption, tags, the roles they hold and the
- * actions on them, which are off while locked; tags can be edited at any time.
+ * The nodes of the cluster with their role, status, free space and the roles they hold; opening a node shows its versions, size, Secure Boot state,
+ * volume encryption, tags and the actions on it, which are off while locked; tags can be edited at any time.
  */
 export function NodeTable({ cluster, locked, onAsk, onEditTags }: TableProps) {
   return (
-    <div className="-mx-5 overflow-x-auto sm:mx-0">
-      <table className="w-full min-w-[1180px] border-collapse text-left text-sm">
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-left text-sm">
         <thead className="text-xs uppercase tracking-[0.06em] text-content-subtle">
           <tr>
-            {['Node', 'Role', 'Status', 'Versions', 'Size', 'Data volume', 'Secure Boot', 'Encryption', 'Tags', 'Actions'].map((h) => (
+            {['Node', 'Role', 'Status', 'Data volume', 'Details'].map((h) => (
               <th key={h} scope="col" className={`${CELL} font-semibold`}>{h}</th>
             ))}
           </tr>

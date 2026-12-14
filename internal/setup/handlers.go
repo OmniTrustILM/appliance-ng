@@ -287,7 +287,7 @@ func (w *wizard) PostSetupApply(context.Context, setupapi.PostSetupApplyRequestO
 		w.mu.Unlock()
 		return setupapi.PostSetupApply409JSONResponse{ConflictJSONResponse: wrongStep}, nil
 	}
-	file := HandoverFile{Version: HandoverVersion, Mode: w.mode, Node: w.node}
+	file := HandoverFile{Version: HandoverVersion, Mode: w.mode, Node: w.node, StartedAt: w.deps.Now().UTC()}
 	file.Admin.User, file.Admin.PasswordHash, file.Admin.TOTPSeed = w.user, w.passwordHash, w.seed
 	tlsPair, err := encodeTLS(w.deps.Cert)
 	if err != nil {

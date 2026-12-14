@@ -81,15 +81,22 @@ describe('DonePage', () => {
       [ADMIN_PASSWORD]: [409, { code: 'external_identity', message: 'x' }],
     });
     renderPage();
-    await screen.findByRole('link', { name: 'https://ilm.example.test/' });
+    await screen.findByRole('link', { name: 'https://ilm.example.test/administrator/' });
     expect(screen.queryByText(/ILM administrator/)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('links to the ILM administrator', async () => {
+    stubApi({ 'GET /appliance/api/v1/appliance': [200, { ...appliance, platform: { hostName: 'ilm.example.com', components: [] } }] });
+    renderPage();
+    const link = await screen.findByRole('link', { name: 'https://ilm.example.com/administrator/' });
+    expect(link).toHaveAttribute('href', 'https://ilm.example.com/administrator/');
   });
 
   it('shows the ILM address and the root CA', async () => {
     stubApi({ 'GET /appliance/api/v1/appliance': [200, appliance] });
     renderPage();
-    expect(await screen.findByRole('link', { name: 'https://ilm.example.test/' })).toHaveAttribute('href', 'https://ilm.example.test/');
+    expect(await screen.findByRole('link', { name: 'https://ilm.example.test/administrator/' })).toHaveAttribute('href', 'https://ilm.example.test/administrator/');
     expect(screen.getByRole('link', { name: /root certificate/i })).toHaveAttribute('href', '/appliance/api/v1/ca.pem');
   });
 

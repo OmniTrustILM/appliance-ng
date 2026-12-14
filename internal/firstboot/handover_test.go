@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -550,6 +551,67 @@ func TestLocalClusterFindsTheManager(t *testing.T) {
 			got, err := c.ManagerExists(context.Background())
 			if err != nil || got != tt.want {
 				t.Errorf("ManagerExists = %v, %v, want %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// orderCluster records the calls of the hand-over next to the bridge closing.
+type orderCluster struct {
+	*fakeCluster
+	mu     sync.Mutex
+	events []string
+}
+
+func (c *orderCluster) record(event string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, event)
+}
+
+func (c *orderCluster) ManagerExists(ctx context.Context) (bool, error) {
+	c.record("manager exists")
+	return c.fakeCluster.ManagerExists(ctx)
+}
+
+func (c *orderCluster) Apply(ctx context.Context, docs []byte) error {
+	c.record("apply")
+	return c.fakeCluster.Apply(ctx, docs)
+}
+
+func TestHandoverClosesBridgeBeforeApply(t *testing.T) {
+	for _, manager := range []bool{false, true} {
+		name := "no manager"
+		if manager {
+			name = "manager runs"
+		}
+		t.Run(name, func(t *testing.T) {
+			file, _ := bridgeFile(t, time.Now())
+			cluster := &orderCluster{fakeCluster: &fakeCluster{manager: manager}}
+			tl := &testListener{onClose: func() { cluster.record("bridge closed") }}
+			r := bridgeRunner(&fakeNode{}, tl)
+			t.Cleanup(r.closeBridge)
+			r.openBridge(context.Background(), file)
+			if r.bridge == nil {
+				t.Fatal("bridge not opened")
+			}
+
+			if _, err := r.handover(context.Background(), cluster); err != nil {
+				t.Fatal(err)
+			}
+			cluster.mu.Lock()
+			events := append([]string(nil), cluster.events...)
+			cluster.mu.Unlock()
+			if len(events) < 2 || events[0] != "bridge closed" {
+				t.Errorf("events %q, want the bridge closed first", events)
+			}
+			if !tl.allClosed() {
+				t.Error("listener still open after the hand-over")
+			}
+
+			r.openBridge(context.Background(), file)
+			if tl.calls() != 1 || r.bridge != nil {
+				t.Error("bridge opened again after the hand-over")
 			}
 		})
 	}

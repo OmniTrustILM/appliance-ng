@@ -11,6 +11,7 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -143,6 +144,22 @@ func TestStatusOnceAddonsAreReady(t *testing.T) {
 	decode(t, h.request(http.MethodGet, "/appliance/api/v1/status", nil, s), &got)
 	if got.Setup != StatusSetupComplete || got.AddonStep != nil {
 		t.Errorf("status = %+v, want complete without an add-on step", got)
+	}
+}
+
+func TestGetStatusAddonSteps(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	createAppliance(t, v1alpha1.SetupPart2)
+	var got Status
+	decode(t, h.request(http.MethodGet, "/appliance/api/v1/status", nil, s), &got)
+	if got.AddonSteps == nil || len(got.AddonSteps) != 0 {
+		t.Errorf("add-on steps = %#v, want an empty, non-nil list", got.AddonSteps)
+	}
+	h.srv.deps.AddonSteps = []string{"cilium", "coredns"}
+	decode(t, h.request(http.MethodGet, "/appliance/api/v1/status", nil, s), &got)
+	if !slices.Equal(got.AddonSteps, []string{"cilium", "coredns"}) {
+		t.Errorf("add-on steps = %v, want cilium and coredns", got.AddonSteps)
 	}
 }
 
@@ -389,5 +406,54 @@ func TestReadiness(t *testing.T) {
 	}
 	if entries := h.entries(); len(entries) != 0 {
 		t.Errorf("readiness wrote %d audit entries", len(entries))
+	}
+}
+
+func TestGetReadinessStages(t *testing.T) {
+	started := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	handoverCondition := func(status metav1.ConditionStatus) []metav1.Condition {
+		return []metav1.Condition{{Type: v1alpha1.ConditionHandoverComplete, Status: status, Reason: "Test", LastTransitionTime: metav1.Now()}}
+	}
+	for _, tc := range []struct {
+		name       string
+		appliance  bool
+		conditions []metav1.Condition
+		startedAt  *metav1.Time
+		want       Readiness
+	}{
+		{name: "no Appliance", want: Readiness{Stage: ptr(Handover)}},
+		{name: "hand-over pending without a start time", appliance: true, conditions: handoverCondition(metav1.ConditionFalse), want: Readiness{Stage: ptr(Handover)}},
+		{
+			name: "hand-over pending", appliance: true, conditions: handoverCondition(metav1.ConditionFalse),
+			startedAt: &metav1.Time{Time: started}, want: Readiness{Stage: ptr(Handover), StartedAt: &started},
+		},
+		{
+			name: "hand-over complete", appliance: true, conditions: handoverCondition(metav1.ConditionTrue),
+			startedAt: &metav1.Time{Time: started}, want: Readiness{SignIn: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if tc.appliance {
+				a := createAppliance(t, "")
+				a.Status.Conditions, a.Status.SetupStartedAt = tc.conditions, tc.startedAt
+				if err := testClient.Status().Update(context.Background(), a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := h.request(http.MethodGet, "/appliance/api/v1/readiness", nil, nil)
+			wantStatus(t, rec, http.StatusOK)
+			var got Readiness
+			decode(t, rec, &got)
+			if got.SignIn != tc.want.SignIn || !reflect.DeepEqual(got.Stage, tc.want.Stage) {
+				t.Errorf("readiness %+v, want %+v", got, tc.want)
+			}
+			switch {
+			case tc.want.StartedAt == nil && got.StartedAt != nil:
+				t.Errorf("startedAt %v, want none", got.StartedAt)
+			case tc.want.StartedAt != nil && (got.StartedAt == nil || !got.StartedAt.Equal(*tc.want.StartedAt)):
+				t.Errorf("startedAt %v, want %v", got.StartedAt, tc.want.StartedAt)
+			}
+		})
 	}
 }

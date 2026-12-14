@@ -91,7 +91,7 @@ export function DonePage() {
     setMessage(error?.message ?? failureMessage(response.status));
   }
 
-  const address = hostName && `https://${hostName}/`;
+  const address = hostName && `https://${hostName}/administrator/`;
   return (
     <PageWidth>
       <Card>

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"syscall"
 	"time"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
@@ -85,13 +86,41 @@ func Routes(api http.Handler) http.Handler {
 	return mux
 }
 
-// Serve runs srv on its address until ctx ends, then shuts it down.
+// listenRetry and listenLimit set how often and for how long Serve retries an address that another process holds, as
+// the first-boot bridge may while the manager restarts at hand-over.
+var (
+	listenRetry = 2 * time.Second
+	listenLimit = 2 * time.Minute
+)
+
+// Serve runs srv on its address until ctx ends, then shuts it down. An address still in use is retried for
+// listenLimit; any other listen error returns at once.
 func Serve(ctx context.Context, log *slog.Logger, srv *http.Server) error {
-	ln, err := net.Listen("tcp", srv.Addr)
+	ln, err := listen(ctx, log, srv.Addr)
 	if err != nil {
 		return fmt.Errorf("console listener: %w", err)
 	}
 	return serve(ctx, log, srv, ln)
+}
+
+func listen(ctx context.Context, log *slog.Logger, addr string) (net.Listener, error) {
+	deadline := time.Now().Add(listenLimit)
+	warned := false
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil || !errors.Is(err, syscall.EADDRINUSE) || !time.Now().Add(listenRetry).Before(deadline) {
+			return ln, err
+		}
+		if !warned {
+			log.Info("console port in use, waiting for it", "address", addr)
+			warned = true
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(listenRetry):
+		}
+	}
 }
 
 func serve(ctx context.Context, log *slog.Logger, srv *http.Server, ln net.Listener) error {

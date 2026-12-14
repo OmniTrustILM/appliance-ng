@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requestTimeoutMs, slowRequestTimeoutMs } from '../../api/client';
@@ -45,6 +45,43 @@ function backups(over: object = {}) {
 }
 
 describe('BackupsPage', () => {
+  it('records a restore test done on another appliance', async () => {
+    let tested = false;
+    const { sent } = stubApi({
+      [BACKUPS]: () => [200, backups(tested ? { lastRestoreTest: '2026-12-10T00:00:00Z' } : {})],
+      'POST /appliance/api/v1/backups/restore-test': () => {
+        tested = true;
+        return [204];
+      },
+    });
+    render(<BackupsPage />);
+    expect(await screen.findByText('Last restore test: never')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Record a restore test' }));
+    const dialog = screen.getByRole('dialog', { name: 'Record a restore test' });
+    expect(dialog).toHaveTextContent('I restored a backup of this appliance onto another appliance and it worked.');
+    const date = within(dialog).getByLabelText('Date of the restore test');
+    const today = new Date();
+    const local = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    expect(date).toHaveValue(local);
+    fireEvent.change(date, { target: { value: '2026-12-10' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record the test' }));
+    expect(await screen.findByText(`Last restore test: ${new Date('2026-12-10T00:00:00Z').toLocaleDateString()}`)).toBeInTheDocument();
+    expect(sent['POST /appliance/api/v1/backups/restore-test']).toEqual([{ testedAt: new Date(2026, 11, 10).toISOString() }]);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps the dialog open and shows why a restore test was refused', async () => {
+    stubApi({
+      [BACKUPS]: [200, backups()],
+      'POST /appliance/api/v1/backups/restore-test': [400, { code: 'invalid', message: 'The restore test cannot be in the future.', field: 'testedAt' }],
+    });
+    render(<BackupsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Record a restore test' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Record the test' }));
+    expect(await screen.findByText('The restore test cannot be in the future.')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
   it('lists the local backups with their downloads and marks a backup without the database', async () => {
     stubApi({ [BACKUPS]: [200, backups()] });
     render(<BackupsPage />);

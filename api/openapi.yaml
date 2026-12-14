@@ -2094,6 +2094,33 @@ paths:
           $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/BackupsUnavailable'
+  /backups/restore-test:
+    post:
+      tags: [backups]
+      operationId: postBackupsRestoreTest
+      summary: Record a restore test done on another appliance
+      description: |
+        Records a restore test that succeeded on another appliance. The test time may not be in the future; an older
+        time than the recorded one is kept as is.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreTestRecord'
+      responses:
+        '204':
+          description: The restore test is recorded.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /backups/{name}:
     parameters:
       - name: name
@@ -3217,6 +3244,14 @@ components:
               type: integer
               minimum: 0
               description: Seconds until the next attempt is accepted.
+    RestoreTestRecord:
+      type: object
+      required: [testedAt]
+      properties:
+        testedAt:
+          type: string
+          format: date-time
+          description: When the restore test succeeded.
     Readiness:
       type: object
       required: [signIn]
@@ -3224,6 +3259,14 @@ components:
         signIn:
           type: boolean
           description: True once the administrator is imported and the console accepts a sign-in.
+        stage:
+          type: string
+          enum: [applying, installing, bootstrapping, handover]
+          description: The setup stage while signIn is false.
+        startedAt:
+          type: string
+          format: date-time
+          description: When wizard part 1 was submitted.
     CsrfToken:
       type: object
       required: [csrfToken]
@@ -3526,7 +3569,7 @@ components:
           type: string
     Status:
       type: object
-      required: [setup, conditions, versions, rebootRequired]
+      required: [setup, conditions, versions, rebootRequired, addonSteps]
       properties:
         setup:
           type: string
@@ -3534,6 +3577,11 @@ components:
         addonStep:
           type: string
           description: The add-on being installed while AddonsReady is not true yet.
+        addonSteps:
+          type: array
+          items:
+            type: string
+          description: The add-on steps of the running release, in apply order.
         conditions:
           type: array
           items:
@@ -4018,7 +4066,7 @@ components:
             registry-remove, platform-settings, dependency-test, mail-settings, mail-remove, mail-test, kubeconfig-issue,
             kubeconfig-revoke, talosconfig-issue, recovery-kit-issue, recovery-kit-reissue, recovery-kit-replace,
             recovery-kit-confirm, backup, backup-download, backup-target-set, backup-target-remove,
-            backup-target-test, backup-host-key-scan, restore-upload, restore-fetch, restore-inspect, restore-start,
+            backup-target-test, backup-host-key-scan, restore-test, restore-upload, restore-fetch, restore-inspect, restore-start,
             restore-resume, restore-abandon, restore, update-check, update-upload, update-fetch, bundle-loaded,
             platform-update-start, platform-update, platform-rollback-start, system-update-start,
             system-update, cluster-address, cluster-node-fingerprint, cluster-node-probe, cluster-node-add,

@@ -118,6 +118,8 @@ func run(log *slog.Logger, socket, listen, setupListen, clusterName string) erro
 		ILMVersion:     rel.Platform.ILMVersion,
 		ClusterName:    clusterName,
 		Version:        version,
+		BridgeListen:   func() (net.Listener, error) { return net.Listen("tcp", setupListen) },
+		ConsoleFiles:   console.Files(),
 	}, store)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

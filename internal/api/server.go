@@ -132,6 +132,9 @@ type Deps struct {
 	Actions NodeActor
 	// Hsm tests the HSM profiles through their connectors; without it they cannot be tested.
 	Hsm HsmTester
+	// AddonSteps names the add-on steps of the running release in apply order; the status lists them for the setup
+	// progress.
+	AddonSteps []string
 }
 
 // Server serves the manager's API under auth.APIBase.
@@ -274,6 +277,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPost, recoveryKitPath+"/replace"), withWriteDeadline(kitWriteTimeout, change(AuditEntryActionRecoveryKitReplace)))
 	mux.Handle(route(http.MethodPost, recoveryKitPath+"/confirm"), change(AuditEntryActionRecoveryKitConfirm))
 	mux.Handle(route(http.MethodPost, backupsPath), change(AuditEntryActionBackup))
+	mux.Handle(route(http.MethodPost, backupsPath+"/restore-test"), change(AuditEntryActionRestoreTest))
 	mux.Handle(route(http.MethodPut, backupTargetsPath+namePath), change(AuditEntryActionBackupTargetSet))
 	mux.Handle(route(http.MethodDelete, backupTargetsPath+namePath), change(AuditEntryActionBackupTargetRemove))
 	mux.Handle(route(http.MethodPost, backupTargetsPath+"/hostkey"), withWriteDeadline(targetTestTimeout, change(AuditEntryActionBackupHostKeyScan)))

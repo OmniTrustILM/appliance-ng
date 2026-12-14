@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"time"
@@ -65,6 +67,10 @@ type Deps struct {
 	ClusterName     string
 	Version         string
 	ConsoleInterval time.Duration
+	// BridgeListen opens the setup port, on which the setup readiness is served until the hand-over; nil serves none.
+	BridgeListen func() (net.Listener, error)
+	// ConsoleFiles are the console pages the bridge serves next to the readiness; nil serves none.
+	ConsoleFiles fs.FS
 }
 
 func (d Deps) validate() error {
@@ -96,6 +102,7 @@ func Run(ctx context.Context, d Deps, s *StatusStore) error {
 	go runConsole(ctx, d, interval, s)
 
 	r := &runner{d: d, s: s}
+	defer r.closeBridge()
 	r.run(ctx)
 	return nil
 }
@@ -122,6 +129,11 @@ type runner struct {
 	marked bool
 	// joined is set once the node is known to carry the join request, worker once it joins as a worker.
 	joined, worker bool
+	// bridge serves the setup readiness while the node installs; bridgeClosed is set once the hand-over closed it.
+	bridge       *bridge
+	bridgeClosed bool
+	// bridgeSettled is set once the hand-over file and the node's readiness were read, so tryBridge stops trying.
+	bridgeSettled bool
 }
 
 func (r *runner) run(ctx context.Context) {
@@ -332,6 +344,8 @@ func resetRejected(err error) bool {
 
 // nodePass looks at the node once and moves it one stage forward. It reports done once etcd is bootstrapped.
 func (r *runner) nodePass(ctx context.Context) (bool, error) {
+	// After the install reboot the setup certificate is in the hand-over file; a node without one serves nothing.
+	r.tryBridge(ctx)
 	addr, addrErr := r.refreshAddress(ctx)
 	stage, err := r.d.Node.Stage(ctx)
 	if err != nil {
@@ -391,6 +405,8 @@ func (r *runner) maintenance(ctx context.Context, addr string, addrErr error) er
 		return err
 	}
 	if r.answers == nil {
+		// The wizard serves on the port of the bridge again when its earlier answers were refused.
+		r.stopBridge()
 		in, err := r.d.Wizard.Run(ctx, ip, func(lines []string) {
 			r.s.setConsole(StateSetup, lines)
 			r.set(StateSetup, "", "waiting for wizard part 1")
@@ -399,6 +415,7 @@ func (r *runner) maintenance(ctx context.Context, addr string, addrErr error) er
 			return err
 		}
 		r.answers = &in
+		r.openBridge(ctx, in.Handover)
 	}
 	return r.configure(ctx, ip)
 }

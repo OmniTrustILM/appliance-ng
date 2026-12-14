@@ -277,6 +277,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		Joins:      ops.joins,
 		Actions:    ops.actions,
 		Hsm:        hsm.Tester{Reader: mgr.GetAPIReader(), Forward: hsmForward(cfg)},
+		AddonSteps: stepNames(reconciler),
 	})
 	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, peers); err != nil {
 		return err
@@ -554,16 +555,21 @@ func newAddresses(s services, backups *backup.Runner) (*cluster.Addresses, error
 	return addresses, nil
 }
 
+// stepNames returns the names of the add-on steps of reconciler in apply order.
+func stepNames(reconciler *manager.ApplianceReconciler) []string {
+	names := make([]string, 0, len(reconciler.Steps))
+	for _, step := range reconciler.Steps {
+		names = append(names, step.Name)
+	}
+	return names
+}
+
 // newJobs returns the update jobs, which share the admission of the backups of ops, fetch a bundle not loaded with its
 // loader, tag its images in zot, roll an update back with its restorer, apply the manager's manifest of a system bundle
 // with the reconciler's cluster, share its add-on lock and steps, and drive Talos. Once the manager runs, they resume
 // the update a restart cut off. On a cluster they reach every node, drain each with the actions of ops and check the
 // console on it.
 func newJobs(s services, rel *release.Manifest, ops operations, reconciler *manager.ApplianceReconciler, data string) (*update.Jobs, error) {
-	steps := make([]string, 0, len(reconciler.Steps))
-	for _, step := range reconciler.Steps {
-		steps = append(steps, step.Name)
-	}
 	reader := s.mgr.GetAPIReader()
 	jobs := update.NewJobs(update.JobDeps{
 		Client:     s.direct,
@@ -580,7 +586,7 @@ func newJobs(s services, rel *release.Manifest, ops operations, reconciler *mana
 		Manifests:  reconciler.Cluster,
 		Console:    s.console,
 		Upstreams:  s.upstreams,
-		AddonSteps: steps,
+		AddonSteps: stepNames(reconciler),
 		AddonLock:  reconciler.OperatorLock,
 		Peers:      peerRegistries(reader, peer.Voters(s.mgr.GetCache()), os.Getenv(kube.NodeNameEnv)),
 		Cluster: func(ctx context.Context) (update.ClusterNodes, error) {

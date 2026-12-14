@@ -349,6 +349,47 @@ func TestSetupApplyHandsOverTheAnswers(t *testing.T) {
 	}
 }
 
+func TestApplyHandoverCarriesStartedAt(t *testing.T) {
+	s := newTestServer(t)
+	fixed := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	s.clock.t = fixed
+	b := s.browser(t)
+	b.enterCode(s.display)
+	b.enrol()
+	b.expect(http.MethodPut, "/appliance/api/v1/setup/node", staticNode(), http.StatusNoContent)
+	s.clock.advance(time.Minute)
+	b.expect(http.MethodPost, "/appliance/api/v1/setup/apply", nil, http.StatusAccepted)
+
+	data := (<-s.applied).Handover
+	var file HandoverFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	if want := fixed.Add(time.Minute); !file.StartedAt.Equal(want) || file.StartedAt.Location() != time.UTC {
+		t.Errorf("startedAt %v, want %v in UTC", file.StartedAt, want)
+	}
+	if !bytes.Contains(data, []byte(`"startedAt":"2026-12-14T10:01:00Z"`)) {
+		t.Errorf("hand-over file has no RFC 3339 startedAt: %s", data)
+	}
+}
+
+func TestHandoverFileWithoutStartedAtParses(t *testing.T) {
+	var file HandoverFile
+	if err := json.Unmarshal([]byte(`{"version":1,"node":{"hostName":"h","dns":[]},"admin":{"user":"a"}}`), &file); err != nil {
+		t.Fatal(err)
+	}
+	if !file.StartedAt.IsZero() {
+		t.Errorf("startedAt %v, want zero", file.StartedAt)
+	}
+	out, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out, []byte("startedAt")) {
+		t.Errorf("a zero startedAt is written: %s", out)
+	}
+}
+
 func TestSetupApplyHandsOverTheServedCertificate(t *testing.T) {
 	s := newTestServer(t)
 	cert, _, err := SelfSigned([]string{"10.0.2.15"})

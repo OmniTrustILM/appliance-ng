@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, setCsrfToken } from '../api/client';
+import { api, setCsrfToken, timeoutSignal } from '../api/client';
+import { basePath } from '../base';
 import { Alert } from '../components/Alert';
 import { PageWidth } from '../components/PageWidth';
 import { Loading } from '../components/Spinner';
@@ -25,6 +26,20 @@ const steps: { step: Step; label: string }[] = [
   { step: 'applying', label: 'Installing' },
 ];
 
+/**
+ * Asks the readiness when the setup state is gone: while the node installs, the setup server is closed and only the
+ * readiness answers. A ready appliance gets the console and the page keeps loading until it opens.
+ */
+async function resumeInstall(): Promise<{ step?: Step; error?: string }> {
+  const readiness = await attempt(() => api.GET('/readiness', { signal: timeoutSignal() }));
+  if (!readiness?.data) return { error: unreachable };
+  if (readiness.data.signIn) {
+    window.location.assign(`${basePath}/`);
+    return {};
+  }
+  return { step: 'applying' };
+}
+
 /** Wizard part 1. The server keeps the answers; this page keeps only what the summary needs, in memory. */
 export function SetupFlow() {
   const [step, setStep] = useState<Step>();
@@ -37,12 +52,18 @@ export function SetupFlow() {
 
   useEffect(() => {
     let active = true;
-    void attempt(() => api.GET('/setup/state')).then((result) => {
+    void (async () => {
+      const result = await attempt(() => api.GET('/setup/state'));
+      if (result?.data) {
+        if (!active) return;
+        setCsrfToken(result.data.csrfToken);
+        return setStep(result.data.step);
+      }
+      const resumed = await resumeInstall();
       if (!active) return;
-      if (!result?.data) return setError(unreachable);
-      setCsrfToken(result.data.csrfToken);
-      setStep(result.data.step);
-    });
+      setStep(resumed.step);
+      setError(resumed.error);
+    })();
     return () => {
       active = false;
     };

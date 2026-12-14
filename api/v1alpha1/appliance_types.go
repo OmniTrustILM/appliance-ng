@@ -746,6 +746,9 @@ type ApplianceStatus struct {
 	// LastRestoreTest is when a restore test last succeeded.
 	// +optional
 	LastRestoreTest *metav1.Time `json:"lastRestoreTest,omitempty"`
+	// SetupStartedAt is when wizard part 1 was submitted.
+	// +optional
+	SetupStartedAt *metav1.Time `json:"setupStartedAt,omitempty"`
 	// Restore is the latest restore of a backup; unset until one starts.
 	// +optional
 	Restore *RestoreStatus `json:"restore,omitempty"`
