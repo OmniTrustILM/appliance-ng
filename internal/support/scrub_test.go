@@ -810,3 +810,16 @@ func TestScrubRedactsABlockValueAfterNodeProperties(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubRedactsAHeaderObject(t *testing.T) {
+	for _, header := range []string{"Cookie", "Set-Cookie", "Authorization", "Proxy-Authorization"} {
+		plain := `{"` + header + `":{"a":"UNLISTED-ONE","b":"UNLISTED-TWO"},"user":"admin"}`
+		embedded, _ := json.Marshal(map[string]string{"msg": plain})
+		for _, in := range []string{plain, string(embedded)} {
+			out, _ := NewScrubber(nil).Scrub([]byte(in))
+			if bytes.Contains(out, []byte("UNLISTED")) || !bytes.Contains(out, []byte("admin")) || !json.Valid(out) {
+				t.Errorf("Scrub(%s) = %s, want the object redacted in valid JSON", in, out)
+			}
+		}
+	}
+}

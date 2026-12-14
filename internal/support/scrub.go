@@ -29,9 +29,9 @@ var (
 	pemPrivateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z)`)
 	pemEndRe        = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----`)
 	authorizationRe = regexp.MustCompile(`(?i)authorization["'\\]*\s*[:=]\s*[\["'\\]*(?:bearer|basic|token|apikey|api-key|digest|negotiate|ntlm|bot)\s+([^\s"'\\,;\]]+)`)
-	authListRe      = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization(["'\\]*)\s*[:=]\s*(\[)`)
+	authListRe      = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization(["'\\]*)\s*[:=]\s*([\[{])`)
 	bearerRe        = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	cookieRe        = regexp.MustCompile(`(?i)\b(?:set-)?cookie(["'\\]*)\s*[:=]\s*(\[?)((?:\\(?:\\\\)*)?["']?)`)
+	cookieRe        = regexp.MustCompile(`(?i)\b(?:set-)?cookie(["'\\]*)\s*[:=]\s*([\[{]?)((?:\\(?:\\\\)*)?["']?)`)
 	base64PEMRe     = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/_=-]*`)
 	jwtRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	urlUserinfoRe   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s/]*)@`)
@@ -346,8 +346,8 @@ func backslashesBefore(b []byte, i, from int) int {
 	return k
 }
 
-// authListSpans finds every Authorization and Proxy-Authorization header given as a list of values, and redacts the
-// list whole.
+// authListSpans finds every Authorization and Proxy-Authorization header given as a list or an object of values, and
+// redacts it whole.
 func authListSpans(b []byte) []span {
 	var spans []span
 	lastEnd, budget := 0, jsonCollectionBudget(b)
@@ -362,9 +362,9 @@ func authListSpans(b []byte) []span {
 	return spans
 }
 
-// headerList returns the list value of a header, which opens at m[4]; the quotes after the header's name, at m[2] to
-// m[3], tell whether it is quoted, and escaped inside a JSON string. A list that is not a whole value is redacted as far
-// as it was read.
+// headerList returns the list or object value of a header, which opens at m[4]; the quotes after the header's name, at
+// m[2] to m[3], tell whether it is quoted, and escaped inside a JSON string. One that is not a whole value is redacted as
+// far as it was read.
 func headerList(b []byte, m []int, budget *int) span {
 	quotes := b[m[2]:m[3]]
 	inString := bytes.IndexByte(quotes, '\\') >= 0
