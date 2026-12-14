@@ -521,3 +521,35 @@ func TestScrubRedactsTheLinesOfABracketThatClosesBelow(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubRedactsEveryValueOfAnAuthorizationList(t *testing.T) {
+	for _, in := range []string{
+		`{"Authorization":["Basic first-credential","Basic second-credential"]}`,
+		`map[Authorization:[Basic first-credential Basic second-credential]]`,
+		`{"Proxy-Authorization":["Basic first-credential","Basic second-credential"]}`,
+		`{"log":"{\"Authorization\":[\"Basic first-credential\",\"Basic second-credential\"]}"}`,
+	} {
+		if out, _ := NewScrubber(nil).Scrub([]byte(in)); bytes.Contains(out, []byte("credential")) {
+			t.Errorf("Scrub(%q) = %q, want every credential redacted", in, out)
+		}
+	}
+}
+
+func TestScrubRedactsAnIndentlessSequenceOfASecretKey(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"credentials:\n- FIRSTSECRET\n- SECONDSECRET\nuser: admin\n", "credentials: <redacted>\nuser: admin\n"},
+		{"auth:\n  credentials:\n  - FIRSTSECRET\n  -\n    nested: SECONDSECRET\n  user: admin\n", "auth:\n  credentials: <redacted>\n  user: admin\n"},
+	}
+	for _, tt := range tests {
+		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+		}
+	}
+}
+
+func TestScrubTakesBackslashesLiterallyInYAMLSingleQuotes(t *testing.T) {
+	in := `password: 'prefix\''TAILSECRET'` + "\nuser: admin\n"
+	if out, _ := NewScrubber(nil).Scrub([]byte(in)); string(out) != "password: '<redacted>'\nuser: admin\n" {
+		t.Errorf("Scrub(%q) = %q, want the whole value redacted", in, out)
+	}
+}
