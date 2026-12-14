@@ -167,8 +167,7 @@ func knownSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) (
 	return append(values, hsmValues...), nil
 }
 
-// hsmSecrets returns every value of the PIN and vendor-file Secrets the Appliance's HSM profiles name, but for one
-// over maxKnownSecretBytes, which it logs by name.
+// hsmSecrets returns the values of the PIN and vendor-file Secrets the Appliance's HSM profiles name.
 func hsmSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) ([][]byte, error) {
 	a := &v1alpha1.Appliance{}
 	err := reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a)
@@ -184,22 +183,31 @@ func hsmSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) ([]
 			if name == "" {
 				continue
 			}
-			secret, err := readSecret(ctx, reader, hsm.Namespace, name)
+			v, err := hsmSecretValues(ctx, reader, log, name)
 			if err != nil {
 				return nil, err
 			}
-			if secret == nil {
-				continue
-			}
-			for key, v := range secret.Data {
-				if len(v) > maxKnownSecretBytes {
-					log.Warn("an HSM Secret value is too large to remove from a support bundle by value",
-						"secret", name, "key", key, "bytes", len(v))
-					continue
-				}
-				values = append(values, v)
-			}
+			values = append(values, v...)
 		}
+	}
+	return values, nil
+}
+
+// hsmSecretValues returns every value of the HSM Secret name, if it exists, but for one over maxKnownSecretBytes,
+// which it logs by name.
+func hsmSecretValues(ctx context.Context, reader client.Reader, log *slog.Logger, name string) ([][]byte, error) {
+	secret, err := readSecret(ctx, reader, hsm.Namespace, name)
+	if err != nil || secret == nil {
+		return nil, err
+	}
+	var values [][]byte
+	for key, v := range secret.Data {
+		if len(v) > maxKnownSecretBytes {
+			log.Warn("an HSM Secret value is too large to remove from a support bundle by value",
+				"secret", name, "key", key, "bytes", len(v))
+			continue
+		}
+		values = append(values, v)
 	}
 	return values, nil
 }

@@ -444,17 +444,7 @@ func valueSpan(b []byte, m []int, budget *int) span {
 		return sp
 	}
 	if start < len(b) && (b[start] == '{' || b[start] == '[') {
-		if b[m[3]] == '"' || b[m[3]] == '\\' {
-			if sp, ok := jsonCollectionSpan(b, start, b[m[3]] == '\\', budget); ok {
-				return sp
-			}
-		}
-		sp, ok := collectionSpan(b, keyStart, start, b[m[3]] == '\\')
-		if !ok {
-			// What follows a bracket that is not a whole value may still be inside it.
-			sp.end = max(sp.end, continuationEnd(b, keyStart, lineEnd(b, start), false))
-		}
-		return sp
+		return collectionValueSpan(b, m, keyStart, start, budget)
 	}
 	if !plainScalar(b, m[2], m[3], start) {
 		return span{start: start, end: valueEnd(b, start)}
@@ -467,6 +457,23 @@ func valueSpan(b []byte, m []int, budget *int) span {
 		if sp.end = continuationEnd(b, keyStart, eol, empty); eol == start {
 			sp.marker = " " + redacted
 		}
+	}
+	return sp
+}
+
+// collectionValueSpan returns the object or array value that opens at start of the keyValueRe match m, whose key
+// starts at keyStart.
+func collectionValueSpan(b []byte, m []int, keyStart, start int, budget *int) span {
+	inString := b[m[3]] == '\\'
+	if b[m[3]] == '"' || inString {
+		if sp, ok := jsonCollectionSpan(b, start, inString, budget); ok {
+			return sp
+		}
+	}
+	sp, ok := collectionSpan(b, keyStart, start, inString)
+	if !ok {
+		// What follows a bracket that is not a whole value may still be inside it.
+		sp.end = max(sp.end, continuationEnd(b, keyStart, lineEnd(b, start), false))
 	}
 	return sp
 }
