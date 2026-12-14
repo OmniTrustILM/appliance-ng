@@ -199,9 +199,8 @@ func cookieSpans(b []byte) []span {
 // cookieValue returns the value of the cookieRe match m.
 func cookieValue(b []byte, m []int) span {
 	if m[5] > m[4] {
-		if sp, ok := collectionSpan(b, m[0], m[4], bytes.IndexByte(b[m[2]:m[3]], '\\') >= 0); ok {
-			return sp
-		}
+		sp, _ := collectionSpan(b, m[0], m[4], bytes.IndexByte(b[m[2]:m[3]], '\\') >= 0)
+		return sp
 	}
 	start := m[1]
 	if m[7] > m[6] {
@@ -210,20 +209,23 @@ func cookieValue(b []byte, m []int) span {
 	return span{start: start, end: cookieEnd(b, start)}
 }
 
-// cookieEnd returns where an unquoted cookie value ends: at the end of its line, or at a quote that does not follow
-// '=', which closes the string the header is written in. A quote after '=' opens a quoted cookie value, which is
-// skipped.
+// cookieEnd returns where an unquoted cookie value ends: at the end of its line, or at a quote that closes the string
+// the header is written in, which a blank, a delimiter or the end of the line follows. A quote after '=' opens a quoted
+// cookie value, which is skipped.
 func cookieEnd(b []byte, start int) int {
 	for i := start; i < len(b); i++ {
 		c := b[i]
 		escaped := c == '\\' && i+1 < len(b) && b[i+1] == '"'
+		opens := i > start && b[i-1] == '='
 		switch {
 		case c == '\n' || c == '\r':
 			return i
 		case c != '"' && c != '\'' && !escaped:
 			continue
-		case i == start || b[i-1] != '=':
+		case !opens && closesString(b, i+1+btoi(escaped)):
 			return i
+		case !opens:
+			continue
 		case escaped:
 			i = quotedEnd(b, i+2, '"', true) + 1
 		default:
@@ -234,6 +236,19 @@ func cookieEnd(b []byte, start int) int {
 		}
 	}
 	return len(b)
+}
+
+// closesString reports whether a quote that ends before i can close a string: the end of b, a blank or a delimiter
+// follows it.
+func closesString(b []byte, i int) bool {
+	return i >= len(b) || bytes.IndexByte([]byte(" \t\r\n,:}]"), b[i]) >= 0
+}
+
+func btoi(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 // base64PEMSpans finds base64-encoded PEM private keys, as kubeconfig and talosconfig embed them.
@@ -282,18 +297,15 @@ func valueSpan(b []byte, m []int) span {
 	if sp, ok := jsonScalarSpan(b, m); ok {
 		return sp
 	}
-	bracket := start < len(b) && (b[start] == '{' || b[start] == '[')
-	if bracket {
-		if sp, ok := collectionSpan(b, m[2], start, b[m[3]] == '\\'); ok {
-			return sp
+	if start < len(b) && (b[start] == '{' || b[start] == '[') {
+		sp, ok := collectionSpan(b, m[2], start, b[m[3]] == '\\')
+		if !ok {
+			// What follows a bracket that is not a whole value may still be inside it.
+			sp.end = max(sp.end, continuationEnd(b, m[2], lineEnd(b, start)))
 		}
+		return sp
 	}
-	plain := plainScalar(b, m[2], m[3], start)
-	switch {
-	case bracket && !plain:
-		// What follows a bracket that does not close may still be inside it.
-		return span{start: start, end: lineEnd(b, start)}
-	case !plain:
+	if !plainScalar(b, m[2], m[3], start) {
 		return span{start: start, end: valueEnd(b, start)}
 	}
 	sp := span{start: start, end: lineEnd(b, start)}
@@ -330,17 +342,18 @@ func quotedSpan(b []byte, keyStart, start int, escaped bool) span {
 }
 
 // collectionSpan returns the object or array value that opens at start, replaced with a string so that JSON stays
-// valid; inString says it is itself escaped inside a JSON string. It reports false for a bracket that is not closed
-// by the value's last line or the line after it, or that is followed by more of the value: anything but a comma, a
-// closing bracket or the end of the line, or blanks when the value is all on one line.
+// valid; inString says it is itself escaped inside a JSON string. For a bracket that is not closed by the value's last
+// line or the line after it, or that is followed by more of the value, it reports false and returns the lines it read
+// instead: up to the value's last line, or to the end of the line the bracket closes on. More of the value is anything
+// but a comma, a closing bracket or the end of the line, or blanks when the value is all on one line.
 func collectionSpan(b []byte, keyStart, start int, inString bool) (span, bool) {
 	end, ok := collectionEnd(b, start, inString, keyStart)
 	if !ok {
-		return span{}, false
+		return span{start: start, end: end}, false
 	}
 	blankFollows := end < len(b) && (b[end] == ' ' || b[end] == '\t') && !bytes.ContainsAny(b[start:end], "\r\n")
 	if !valueEndsAt(b, end) && !blankFollows {
-		return span{}, false
+		return span{start: start, end: lineEnd(b, end)}, false
 	}
 	return span{start: start, end: end, marker: stringMarker(inString)}, true
 }
@@ -495,10 +508,10 @@ func quotedEnd(b []byte, start int, quote byte, escaped bool) int {
 
 // collectionEnd returns where the JSON or YAML flow object or array that opens at start ends, past its closing
 // bracket, and whether it closes on a line of its value, indented more than its key, which starts at keyStart, or on
-// the line after the last one. Brackets in its strings do not count; inString says it is itself escaped inside a JSON string, so that its
+// the line after the last one. When it does not, it returns the end of the value's last line. Brackets in its strings do not count; inString says it is itself escaped inside a JSON string, so that its
 // strings are quoted with a backslash and a quote.
 func collectionEnd(b []byte, start int, inString bool, keyStart int) (int, bool) {
-	depth, lastLine, keyColumn := 0, false, -1
+	depth, keyColumn, valueLinesEnd := 0, -1, -1
 	for i := start; i < len(b); i++ {
 		switch c := b[i]; {
 		case c == '{' || c == '[':
@@ -510,16 +523,21 @@ func collectionEnd(b []byte, start int, inString bool, keyStart int) (int, bool)
 		case (c == '"' || c == '\'') && !inString, c == '\\' && inString && i+1 < len(b) && b[i+1] == '"':
 			i = stringEnd(b, i, inString)
 		case c == '\r' || c == '\n':
-			if lastLine {
-				return i, false
+			if valueLinesEnd >= 0 {
+				return valueLinesEnd, false
 			}
 			if keyColumn < 0 {
 				keyColumn = column(b, keyStart)
 			}
 			next, ok := nextLine(b, i, keyColumn)
-			lastLine = !ok
+			if !ok {
+				valueLinesEnd = i
+			}
 			i = next - 1
 		}
+	}
+	if valueLinesEnd >= 0 {
+		return valueLinesEnd, false
 	}
 	return len(b), false
 }

@@ -492,3 +492,32 @@ func TestScrubRedactsACookieCollectionWhole(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubMeasuresAnUnclosedCollectionOnce(t *testing.T) {
+	// Every collection is open to the end of the input, so each one measured scans the rest of it: only the first may be.
+	var stairs strings.Builder
+	for i := range 2000 {
+		stairs.WriteString(strings.Repeat(" ", i) + "cookie: [a\n")
+	}
+	inputs := map[string]string{
+		"one line":  strings.Repeat(`Cookie: [a" `, 2000),
+		"staircase": stairs.String(),
+	}
+	for name, in := range inputs {
+		if spans := cookieSpans([]byte(in)); len(spans) != 1 {
+			t.Errorf("%s: %d cookie values measured, want only the first", name, len(spans))
+		}
+		if spans := keyValueSpans([]byte(strings.ReplaceAll(in, "ookie", "token"))); len(spans) > 1 {
+			t.Errorf("%s: %d values measured, want only the first", name, len(spans))
+		}
+	}
+}
+
+func TestScrubRedactsTheLinesOfABracketThatClosesBelow(t *testing.T) {
+	for _, in := range []string{"x token=[a\n  b] S3CRET\nnext", "x password: {a\n  b} S3CRET\nnext", `Cookie: x"S3CRET`} {
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("S3CRET")) || bytes.Contains(out, []byte("b]")) || bytes.Contains(out, []byte("b}")) {
+			t.Errorf("Scrub(%q) = %q, want the whole value redacted", in, out)
+		}
+	}
+}
