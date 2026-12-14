@@ -35,7 +35,7 @@ var (
 	base64PEMRe     = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/_=-]*`)
 	jwtRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	urlUserinfoRe   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s/]*)@`)
-	keyValueRe      = regexp.MustCompile(`([A-Za-z0-9_.-]+)\\?["']?[ \t]*[:=][ \t]*(\\?["'])?`)
+	keyValueRe      = regexp.MustCompile(`([A-Za-z0-9_.-]+)(?:\\(?:\\\\)*)?["']?[ \t]*[:=][ \t]*((?:\\(?:\\\\)*)?["'])?`)
 	// digestRe matches the start of the parameters of a Digest authorization.
 	digestRe = regexp.MustCompile(`(?i)\bdigest[ \t]+([A-Za-z0-9_-]+[ \t]*=)`)
 )
@@ -270,13 +270,18 @@ func digestEnd(b []byte, m []int) int {
 	if q < 0 || b[q] != '"' {
 		return headerValueEnd(b, m[2])
 	}
-	run := backslashesBefore(b, q, 0)
-	for i := m[2]; i < len(b); i++ {
+	return escapedStringEnd(b, m[2], backslashesBefore(b, q, 0))
+}
+
+// escapedStringEnd returns where the rest of a string, from from, ends whose quotes are escaped by run backslashes: at
+// the backslashes of its first quote escaped by no more than run, or at the end of its line.
+func escapedStringEnd(b []byte, from, run int) int {
+	for i := from; i < len(b); i++ {
 		switch b[i] {
 		case '\n', '\r':
 			return i
 		case '"':
-			if k := backslashesBefore(b, i, m[2]); k <= run {
+			if k := backslashesBefore(b, i, from); k <= run {
 				return i - k
 			}
 		}
@@ -400,7 +405,7 @@ func keyValueSpans(b []byte) []span {
 func valueSpan(b []byte, m []int) span {
 	start, keyStart := m[1], quotedKeyStart(b, m[2])
 	if m[4] >= 0 {
-		return quotedSpan(b, keyStart, m[5], m[5]-m[4] == 2)
+		return quotedSpan(b, keyStart, m[5], m[5]-m[4]-1)
 	}
 	if sp, ok := jsonScalarSpan(b, m); ok {
 		return sp
@@ -443,11 +448,15 @@ func quotedKeyStart(b []byte, nameStart int) int {
 
 // quotedSpan returns the quoted value that starts at start, after its quote, of the key that starts at keyStart. A
 // YAML value with no closing quote on its line goes on over the lines indented more than its key, up to the first
-// closing quote.
-func quotedSpan(b []byte, keyStart, start int, escaped bool) span {
+// closing quote. A value in a string escaped more than once ends at its first quote escaped no more than its opening
+// quote, which follows run backslashes.
+func quotedSpan(b []byte, keyStart, start, run int) span {
 	quote := b[start-1]
-	end := quotedEnd(b, start, quote, escaped)
-	if escaped {
+	if run > 1 && quote == '"' {
+		return span{start: start, end: escapedStringEnd(b, start, run)}
+	}
+	end := quotedEnd(b, start, quote, run > 0)
+	if run > 0 {
 		return span{start: start, end: end}
 	}
 	keyColumn := -1
@@ -565,8 +574,9 @@ func sequenceItem(b []byte, start, keyColumn int) bool {
 // a variable so that tests can count the lines read.
 var nextLine = nextContinuation
 
-// nextContinuation returns the start of the first line after the one ending at eol that is not blank, or the end of b
-// when there is none, and whether that line is indented more than keyColumn, which makes it part of the value.
+// nextContinuation returns the start of the first line after the one ending at eol that is not blank or a comment, or
+// the end of b when there is none, and whether that line is indented more than keyColumn, which makes it part of the
+// value.
 func nextContinuation(b []byte, eol, keyColumn int) (int, bool) {
 	for pos := eol; pos < len(b); {
 		start := pos + 1
@@ -575,7 +585,7 @@ func nextContinuation(b []byte, eol, keyColumn int) (int, bool) {
 		}
 		next := lineEnd(b, start)
 		line := b[start:next]
-		if len(bytes.TrimSpace(line)) > 0 {
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 && trimmed[0] != '#' {
 			return start, len(line)-len(bytes.TrimLeft(line, " ")) > keyColumn
 		}
 		pos = next

@@ -246,9 +246,11 @@ func TestTalosLogsAreBoundedAndTrimmed(t *testing.T) {
 }
 
 func TestTalosLogOfOneCutLineIsDropped(t *testing.T) {
+	cutSequence := []byte("\n- SECRETTAIL\n  SECRETTAIL\n- SECRETTAIL\nnext: kept\n")
 	for name, log := range map[string][]byte{
-		"no newline":    append(bytes.Repeat([]byte("y"), MaxFileBytes-10), []byte("SECRETTAIL")...),
-		"final newline": append(bytes.Repeat([]byte("y"), MaxFileBytes-10), []byte("SECRETTAI\n")...),
+		"no newline":     append(bytes.Repeat([]byte("y"), MaxFileBytes-10), []byte("SECRETTAIL")...),
+		"final newline":  append(bytes.Repeat([]byte("y"), MaxFileBytes-10), []byte("SECRETTAI\n")...),
+		"sequence items": append(bytes.Repeat([]byte("y"), MaxFileBytes-len(cutSequence)), cutSequence...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeDiagnostics{node: "ilm", longLog: append([]byte("z"), log...)}

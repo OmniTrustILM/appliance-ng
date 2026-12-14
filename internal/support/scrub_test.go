@@ -649,3 +649,20 @@ func TestScrubRedactsASequenceAfterAComment(t *testing.T) {
 		t.Errorf("Scrub(%q) = %q, want the sequence redacted", in, out)
 	}
 }
+
+func TestScrubRedactsAKeyInJSONEmbeddedTwice(t *testing.T) {
+	inner, _ := json.Marshal(map[string]string{"msg": `{"password":"unlisted-credential-123","u":"keep"}`})
+	outer, _ := json.Marshal(map[string]string{"annotation": string(inner)})
+	out, _ := NewScrubber(nil).Scrub(outer)
+	if bytes.Contains(out, []byte("unlisted-credential-123")) || !bytes.Contains(out, []byte("keep")) || !json.Valid(out) {
+		t.Errorf("Scrub(%s) = %s, want the value redacted in valid JSON", outer, out)
+	}
+}
+
+func TestScrubRedactsAContinuationAfterACommentLine(t *testing.T) {
+	in := "credentials:\n# client configuration\n  value: UNLISTED-CREDENTIAL-123\nuser: admin"
+	out, _ := NewScrubber(nil).Scrub([]byte(in))
+	if bytes.Contains(out, []byte("UNLISTED")) || !bytes.Contains(out, []byte("user: admin")) {
+		t.Errorf("Scrub(%q) = %q, want the value redacted", in, out)
+	}
+}

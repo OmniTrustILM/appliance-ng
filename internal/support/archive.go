@@ -146,10 +146,10 @@ func (a *Archive) write(name string, data []byte) error {
 }
 
 // dropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and the indented
-// lines after it: what is left of it could hide the start of a secret from the scrubber, and the indented lines may
-// go on with a value whose key was cut away. A log of only such lines is dropped whole.
+// lines and sequence items after it: what is left of it could hide the start of a secret from the scrubber, and the
+// lines after it may go on with a value whose key was cut away. A log of only such lines is dropped whole.
 func dropPartialFirstLine(data []byte) []byte {
-	for first := true; first || len(data) > 0 && (data[0] == ' ' || data[0] == '\t'); first = false {
+	for first := true; first || len(data) > 0 && (data[0] == ' ' || data[0] == '\t' || bytes.HasPrefix(data, []byte("- "))); first = false {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
 			return nil
