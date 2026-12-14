@@ -141,6 +141,30 @@ describe('SetupFlow', () => {
     expect(await screen.findByRole('heading', { name: 'Installing' })).toBeInTheDocument();
   });
 
+  it('shows the install page when the setup state is gone but the readiness answers', async () => {
+    stubApi({
+      'GET /appliance/api/v1/setup/state': [404, { code: 'not_found', message: 'x' }],
+      'GET /appliance/api/v1/readiness': [200, { signIn: false, stage: 'bootstrapping' }],
+    });
+    render(<SetupFlow />);
+    expect(await screen.findByRole('heading', { name: 'Installing' })).toBeInTheDocument();
+    await vi.waitFor(() => {
+      const kubernetes = screen.getAllByRole('listitem').find((li) => li.textContent?.startsWith('Starting Kubernetes'));
+      expect(kubernetes).toHaveAttribute('aria-current', 'step');
+    });
+  });
+
+  it('opens the console when the setup state is gone and the appliance is ready', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    stubApi({
+      'GET /appliance/api/v1/setup/state': [404, { code: 'not_found', message: 'x' }],
+      'GET /appliance/api/v1/readiness': [200, { signIn: true, stage: 'handover' }],
+    });
+    render(<SetupFlow />);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/appliance/'));
+  });
+
   it('shows a generic message when the appliance cannot be reached', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('network'); }));
     render(<SetupFlow />);

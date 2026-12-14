@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -124,12 +126,12 @@ func (tl *testListener) addr(t *testing.T) string {
 
 func discardLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// startBridge serves a bridge for store with a fresh certificate and returns a client that trusts it.
-func startBridge(t *testing.T, store *StatusStore, startedAt time.Time) (*http.Client, string, []byte) {
+// startBridge serves a bridge for store and the console files with a fresh certificate and returns a client that trusts it.
+func startBridge(t *testing.T, store *StatusStore, startedAt time.Time, files fs.FS) (*http.Client, string, []byte) {
 	t.Helper()
 	file, der := bridgeFile(t, startedAt)
 	tl := &testListener{}
-	b, err := newBridge(file, store, tl.listen, discardLog())
+	b, err := newBridge(file, store, files, tl.listen, discardLog())
 	if err != nil || b == nil {
 		t.Fatalf("newBridge = %v, %v, want a bridge", b, err)
 	}
@@ -148,7 +150,7 @@ func startBridge(t *testing.T, store *StatusStore, startedAt time.Time) (*http.C
 func TestBridgeServesReadiness(t *testing.T) {
 	store := NewStatusStore()
 	store.set(StateBootstrapping, "", "checking etcd")
-	client, base, der := startBridge(t, store, time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+	client, base, der := startBridge(t, store, time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC), nil)
 
 	resp, err := client.Get(base + auth.APIBase + "/readiness")
 	if err != nil {
@@ -181,7 +183,7 @@ func TestBridgeServesReadiness(t *testing.T) {
 func TestBridgeOmitsAnUnknownStartTime(t *testing.T) {
 	store := NewStatusStore()
 	store.set(StateInstalling, "", "")
-	client, base, _ := startBridge(t, store, time.Time{})
+	client, base, _ := startBridge(t, store, time.Time{}, nil)
 
 	resp, err := client.Get(base + auth.APIBase + "/readiness")
 	if err != nil {
@@ -194,23 +196,60 @@ func TestBridgeOmitsAnUnknownStartTime(t *testing.T) {
 	}
 }
 
-func TestBridgeServesNothingElse(t *testing.T) {
-	client, base, _ := startBridge(t, NewStatusStore(), time.Now())
-	for _, path := range []string{auth.APIBase + "/status", "/", "/appliance/setup/"} {
+func TestBridgeAnswersOtherAPIPathsWithNotFound(t *testing.T) {
+	client, base, _ := startBridge(t, NewStatusStore(), time.Now(), nil)
+	for _, path := range []string{auth.APIBase + "/status", auth.APIBase + "/setup/state"} {
 		resp, err := client.Get(base + path)
 		if err != nil {
 			t.Fatal(err)
 		}
+		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", path, resp.StatusCode)
 		}
+		if !strings.Contains(string(body), `"not_found"`) {
+			t.Errorf("GET %s body %s, want a not_found error", path, body)
+		}
+		for header, value := range map[string]string{
+			"Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+		} {
+			if got := resp.Header.Get(header); got != value {
+				t.Errorf("GET %s %s %q, want %q", path, header, got, value)
+			}
+		}
+	}
+}
+
+func TestBridgeServesTheInstallPage(t *testing.T) {
+	files := fstest.MapFS{"index.html": {Data: []byte("<html>install</html>")}}
+	client, base, _ := startBridge(t, NewStatusStore(), time.Now(), files)
+	resp, err := client.Get(base + auth.BasePath + "/setup/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "install") {
+		t.Errorf("GET /appliance/setup/ = %d %q, want 200 with the index", resp.StatusCode, body)
+	}
+}
+
+func TestBridgeServesNoPagesWithoutFiles(t *testing.T) {
+	client, base, _ := startBridge(t, NewStatusStore(), time.Now(), nil)
+	resp, err := client.Get(base + auth.BasePath + "/setup/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /appliance/setup/ = %d, want 404", resp.StatusCode)
 	}
 }
 
 func TestBridgeWithoutTLSDoesNotStart(t *testing.T) {
 	tl := &testListener{}
-	b, err := newBridge([]byte(`{"version":1}`), NewStatusStore(), tl.listen, discardLog())
+	b, err := newBridge([]byte(`{"version":1}`), NewStatusStore(), nil, tl.listen, discardLog())
 	if b != nil || err != nil {
 		t.Errorf("newBridge = %v, %v, want nil, nil", b, err)
 	}
@@ -225,7 +264,7 @@ func TestBridgeCloseIsIdempotent(t *testing.T) {
 
 	file, _ := bridgeFile(t, time.Now())
 	tl := &testListener{}
-	b, err := newBridge(file, NewStatusStore(), tl.listen, discardLog())
+	b, err := newBridge(file, NewStatusStore(), nil, tl.listen, discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}

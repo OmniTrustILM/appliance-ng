@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -68,6 +69,8 @@ type Deps struct {
 	ConsoleInterval time.Duration
 	// BridgeListen opens the setup port, on which the setup readiness is served until the hand-over; nil serves none.
 	BridgeListen func() (net.Listener, error)
+	// ConsoleFiles are the console pages the bridge serves next to the readiness; nil serves none.
+	ConsoleFiles fs.FS
 }
 
 func (d Deps) validate() error {

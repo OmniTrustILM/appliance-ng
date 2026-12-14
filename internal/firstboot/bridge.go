@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
+	"github.com/OmniTrustILM/appliance-ng/internal/console"
 	"github.com/OmniTrustILM/appliance-ng/internal/setup"
 )
 
@@ -35,9 +37,9 @@ type readiness struct {
 	StartedAt time.Time `json:"startedAt,omitzero"`
 }
 
-// newBridge serves the readiness of store on the listener listen opens, with the setup certificate of the hand-over
-// file. It returns nil when the file holds no certificate. Errors never quote the file: it holds the hand-over.
-func newBridge(file []byte, store *StatusStore, listen func() (net.Listener, error), log *slog.Logger) (*bridge, error) {
+// newBridge serves the readiness of store and, when files is not nil, the console pages on the listener listen opens,
+// with the setup certificate of the hand-over file, so that a reloaded install page still loads. It returns nil when the file holds no certificate. Errors never quote the file: it holds the hand-over.
+func newBridge(file []byte, store *StatusStore, files fs.FS, listen func() (net.Listener, error), log *slog.Logger) (*bridge, error) {
 	var h setup.HandoverFile
 	if err := json.Unmarshal(file, &h); err != nil {
 		return nil, errors.New("read the hand-over file failed")
@@ -61,7 +63,16 @@ func newBridge(file []byte, store *StatusStore, listen func() (net.Listener, err
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		_ = json.NewEncoder(w).Encode(readiness{Stage: stageOf(store.Get().State), StartedAt: startedAt})
 	})
-	// The status server's timeouts, with a private mux that serves the readiness only.
+	// Every other API path answers 404, so that none of them falls through to the pages.
+	mux.HandleFunc(auth.APIBase+"/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		auth.WriteError(w, http.StatusNotFound, "not_found", "The appliance is installing.")
+	})
+	if files != nil {
+		console.Mount(mux, files)
+	}
+	// The status server's timeouts, with a private mux that serves the readiness and the pages.
 	srv := NewServer("", store)
 	srv.Handler = mux
 	srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
@@ -118,7 +129,7 @@ func (r *runner) openBridge(ctx context.Context, file []byte) {
 		r.d.Log.Debug("not serving the setup readiness: the node may have been ready", "error", err)
 		return
 	}
-	b, err := newBridge(file, r.s, r.d.BridgeListen, r.d.Log)
+	b, err := newBridge(file, r.s, r.d.ConsoleFiles, r.d.BridgeListen, r.d.Log)
 	if err != nil {
 		r.d.Log.Warn("could not serve the setup readiness", "error", err)
 		return
