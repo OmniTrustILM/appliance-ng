@@ -1,7 +1,6 @@
 package support
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -512,13 +511,16 @@ func (c *Collector) collectAudit(a *Archive, w Window) {
 	if w.Since != nil {
 		from = *w.Since
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	if err := c.d.Audit.Range(from, c.d.Now(), func(e audit.Entry) error { return enc.Encode(e) }); err != nil {
-		a.Error("audit", err)
-		return
-	}
-	if err := a.Add("audit/appliance-audit.jsonl", buf.Bytes()); err != nil {
+	err := a.AddLines("audit/appliance-audit.jsonl", func(add func([]byte) error) error {
+		return c.d.Audit.Range(from, c.d.Now(), func(e audit.Entry) error {
+			line, err := json.Marshal(e)
+			if err != nil {
+				return err
+			}
+			return add(line)
+		})
+	})
+	if err != nil {
 		a.Error("audit", err)
 	}
 }

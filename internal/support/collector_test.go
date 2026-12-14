@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -785,5 +787,51 @@ func TestCollectorStopsABundleWhenTheManagerStops(t *testing.T) {
 	cancel()
 	if st := waitSettled(t, c); st.State != StateFailed {
 		t.Errorf("status = %+v, want failed once the manager stopped", st)
+	}
+}
+
+func TestCollectAuditStreamsTheHistory(t *testing.T) {
+	// A few MB of short audit lines, each with many key-like fields: the memory collecting them takes must not grow with
+	// the history. Other tests' goroutines may still allocate, so the bound leaves room for them.
+	const entries, sampleEvery = 60000, 2000
+	d := testDeps(t, "x\n")
+	var base, peak uint64
+	sample := func() uint64 {
+		goruntime.GC()
+		var ms goruntime.MemStats
+		goruntime.ReadMemStats(&ms)
+		return ms.HeapAlloc
+	}
+	written := 0
+	d.Audit = auditFunc(func(_, _ time.Time, fn func(audit.Entry) error) error {
+		base = sample()
+		for i := range entries {
+			if i%sampleEvery == 0 {
+				peak = max(peak, sample())
+			}
+			e := audit.Entry{Time: time.Now(), User: "admin", Action: "a=1 b=2 c=3 d=4 e=5 f=6 g=7 h=8", Result: "ok"}
+			line, _ := json.Marshal(e)
+			written += len(line) + 1
+			if err := fn(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	a := NewArchive(io.Discard, "bundle", NewScrubber(nil))
+	a.partBytes = 64 << 10
+	NewCollector(d).collectAudit(a, Window{})
+	if growth := int64(peak) - int64(base); growth > int64(written)/2 {
+		t.Errorf("collecting %d bytes of audit history grew the heap by %d bytes", written, growth)
+	}
+	total := int64(0)
+	for i, f := range a.files {
+		total += f.SizeBytes
+		if i > 0 && f.Name != fmt.Sprintf("audit/appliance-audit-%d.jsonl", i+1) || f.SizeBytes > a.partBytes {
+			t.Errorf("part %d is %s of %d bytes", i, f.Name, f.SizeBytes)
+		}
+	}
+	if total != int64(written) || a.files[0].Name != "audit/appliance-audit.jsonl" {
+		t.Errorf("the audit history was written as %v, want all %d bytes in parts", a.files, written)
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -836,6 +838,57 @@ func TestScrubDecodesTheEscapesOfAQuotedKey(t *testing.T) {
 			if bytes.Contains(out, []byte("UNLISTED")) || !bytes.Contains(out, []byte("keep")) || !json.Valid(out) {
 				t.Errorf("Scrub(%s) = %s, want the value redacted in valid JSON", in, out)
 			}
+		}
+	}
+}
+
+func TestScrubRedactsTheContinuationLinesOfACookie(t *testing.T) {
+	for _, header := range []string{"Cookie", "Set-Cookie"} {
+		in := header + ": session=FIRSTSECRET;\n  refresh=SECONDSECRET\nuser: admin"
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("user: admin")) {
+			t.Errorf("Scrub(%q) = %q, want both cookies redacted", in, out)
+		}
+	}
+	in := `{"msg":"Cookie: session=FIRSTSECRET"}` + "\n  user: admin"
+	if out, _ := NewScrubber(nil).Scrub([]byte(in)); !bytes.Contains(out, []byte("user: admin")) {
+		t.Errorf("Scrub(%q) = %q, want the line after the string kept", in, out)
+	}
+}
+
+func TestScrubCommentedKeysInLinearTime(t *testing.T) {
+	// Every line is a commented key whose value may go on below it: looking for its next line must not read the whole
+	// run of comments after it.
+	const keys = 2000
+	for _, line := range []string{"# password: a\n", "# password:\n", "# Cookie: a\n", "# Cookie:\n"} {
+		in := bytes.Repeat([]byte(line), keys)
+		lines := 0
+		saved := lineEnd
+		lineEnd = func(b []byte, from int) int {
+			lines++
+			return saved(b, from)
+		}
+		NewScrubber(nil).Scrub(in)
+		lineEnd = saved
+		if lines > 10*keys {
+			t.Errorf("%d lines read for %d keys %q", lines, keys, line)
+		}
+	}
+}
+
+func TestMatchesFindsWhatFindAllFinds(t *testing.T) {
+	in := []byte("xCookie: a=1 Cookie: b bearer abcdefgh_bearer abcdefghi digest a=1,digest b=2 Authorization: [x]" +
+		"authorization: {y} password=a,token: b \"secret\":\"c\" -----END RSA PRIVATE KEY----- LS0tLS1CRUdJTiBx eyJa.b.c")
+	for _, re := range []*regexp.Regexp{
+		pemPrivateKeyRe, pemEndRe, authorizationRe, authListRe, bearerRe, cookieRe, base64PEMRe, jwtRe, urlUserinfoRe,
+		keyValueRe, digestRe,
+	} {
+		var got [][]int
+		for m := range matches(re, in) {
+			got = append(got, m)
+		}
+		if want := re.FindAllSubmatchIndex(in, -1); !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("matches(%s) = %v, want %v", re, got, want)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"iter"
 	"net/url"
 	"regexp"
 	"slices"
@@ -171,7 +172,7 @@ func inWord(b []byte, i int) bool {
 // start of b up to the first END line outside the private keys in pem.
 func headlessPEMSpans(b []byte, pem []span) []span {
 	i := 0
-	for _, m := range pemEndRe.FindAllIndex(b, -1) {
+	for m := range matches(pemEndRe, b) {
 		for i < len(pem) && pem[i].end < m[1] {
 			i++
 		}
@@ -203,9 +204,33 @@ type span struct {
 	marker     string
 }
 
+// matches yields the submatch indexes of each match of re in b, left to right as FindAllSubmatchIndex finds them, but
+// one at a time, so that only the matches a pass keeps are held. Each search reads b from the end of the last match
+// on, which leaves a \b that starts a pattern as it is: no match here ends between two word characters.
+func matches(re *regexp.Regexp, b []byte) iter.Seq[[]int] {
+	return func(yield func([]int) bool) {
+		for from := 0; from <= len(b); {
+			m := re.FindSubmatchIndex(b[from:])
+			if m == nil {
+				return
+			}
+			for i := range m {
+				if m[i] >= 0 {
+					m[i] += from
+				}
+			}
+			next := max(m[1], from+1)
+			if !yield(m) {
+				return
+			}
+			from = next
+		}
+	}
+}
+
 func wholeMatches(re *regexp.Regexp, b []byte) []span {
 	var spans []span
-	for _, m := range re.FindAllIndex(b, -1) {
+	for m := range matches(re, b) {
 		spans = append(spans, span{start: m[0], end: m[1]})
 	}
 	return spans
@@ -214,7 +239,7 @@ func wholeMatches(re *regexp.Regexp, b []byte) []span {
 // groupMatches returns the first capture group of each match.
 func groupMatches(re *regexp.Regexp, b []byte) []span {
 	var spans []span
-	for _, m := range re.FindAllSubmatchIndex(b, -1) {
+	for m := range matches(re, b) {
 		spans = append(spans, span{start: m[2], end: m[3]})
 	}
 	return spans
@@ -225,7 +250,7 @@ func groupMatches(re *regexp.Regexp, b []byte) []span {
 func cookieSpans(b []byte) []span {
 	var spans []span
 	lastEnd, budget := 0, jsonCollectionBudget(b)
-	for _, m := range cookieRe.FindAllSubmatchIndex(b, -1) {
+	for m := range matches(cookieRe, b) {
 		if m[4] < lastEnd {
 			continue
 		}
@@ -250,7 +275,8 @@ func cookieValue(b []byte, m []int, budget *int) span {
 
 // yamlHeaderEnd returns where the value of the cookieRe match m, which starts at start and ends on its line at end,
 // ends when it goes on over the lines after it as YAML: a value that starts on the line after its key, such as a
-// sequence, which a comment may come before, or a block scalar.
+// sequence, which a comment may come before, a block scalar, or a plain value that runs to the end of its line and
+// goes on over the lines indented more than its key.
 func yamlHeaderEnd(b []byte, m []int, start, end int) int {
 	if bytes.IndexByte(b[m[3]:start], ':') < 0 {
 		return end
@@ -259,7 +285,7 @@ func yamlHeaderEnd(b []byte, m []int, start, end int) int {
 	value := bytes.TrimSpace(b[skipNodeProperties(b, start, end):end])
 	block := len(value) > 0 && len(value) <= 3 && (value[0] == '|' || value[0] == '>')
 	empty := keyEOL < start || emptyValue(b, start, keyEOL)
-	if !empty && !block {
+	if !empty && !block && end != keyEOL {
 		return end
 	}
 	return max(end, continuationEnd(b, m[0], keyEOL, empty))
@@ -292,7 +318,7 @@ func skipNodeProperties(b []byte, start, eol int) int {
 func digestSpans(b []byte) []span {
 	var spans []span
 	lastEnd := 0
-	for _, m := range digestRe.FindAllSubmatchIndex(b, -1) {
+	for m := range matches(digestRe, b) {
 		if m[2] < lastEnd {
 			continue
 		}
@@ -352,7 +378,7 @@ func backslashesBefore(b []byte, i, from int) int {
 func authListSpans(b []byte) []span {
 	var spans []span
 	lastEnd, budget := 0, jsonCollectionBudget(b)
-	for _, m := range authListRe.FindAllSubmatchIndex(b, -1) {
+	for m := range matches(authListRe, b) {
 		if m[4] < lastEnd {
 			continue
 		}
@@ -420,7 +446,7 @@ func btoi(v bool) int {
 // base64PEMSpans finds base64-encoded PEM private keys, as kubeconfig and talosconfig embed them.
 func base64PEMSpans(b []byte) []span {
 	var spans []span
-	for _, m := range base64PEMRe.FindAllIndex(b, -1) {
+	for m := range matches(base64PEMRe, b) {
 		head := b[m[0]:min(m[1], m[0]+64)]
 		head = head[:len(head)/4*4]
 		dec, _ := base64.StdEncoding.DecodeString(urlSafeToStd.Replace(string(head)))
@@ -438,7 +464,7 @@ func keyValueSpans(b []byte) []span {
 	var spans []span
 	lastEnd := 0
 	budget := jsonCollectionBudget(b)
-	for _, m := range keyValueRe.FindAllSubmatchIndex(b, -1) {
+	for m := range matches(keyValueRe, b) {
 		// The quote of the value of a quoted key, which may be on another line, or of an unquoted key.
 		if m[4] < 0 {
 			m = append(m[:4], m[6:]...)
@@ -746,8 +772,11 @@ var nextLine = nextContinuation
 
 // nextContinuation returns the start of the first line after the one ending at eol that is not blank or a comment, or
 // the end of b when there is none, and whether that line is indented more than keyColumn, which makes it part of the
-// value.
+// value. After a line that is itself a comment, such as a key commented out, comments are not skipped: a run of
+// commented keys would otherwise each read the whole run.
 func nextContinuation(b []byte, eol, keyColumn int) (int, bool) {
+	line := bytes.TrimLeft(b[bytes.LastIndexByte(b[:eol], '\n')+1:eol], " \t")
+	skipComments := len(line) == 0 || line[0] != '#'
 	for pos := eol; pos < len(b); {
 		start := pos + 1
 		if b[pos] == '\r' && start < len(b) && b[start] == '\n' {
@@ -755,7 +784,7 @@ func nextContinuation(b []byte, eol, keyColumn int) (int, bool) {
 		}
 		next := lineEnd(b, start)
 		line := b[start:next]
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 && trimmed[0] != '#' {
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 && (trimmed[0] != '#' || !skipComments) {
 			return start, len(line)-len(bytes.TrimLeft(line, " ")) > keyColumn
 		}
 		pos = next

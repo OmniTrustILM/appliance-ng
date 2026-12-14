@@ -57,11 +57,13 @@ type Archive struct {
 	scrub    *Scrubber
 	created  time.Time
 	maxTotal int64
-	total    int64
-	cut      bool
-	files    []FileRecord
-	errors   []string
-	names    map[string]bool
+	// partBytes is the most one part of a file added line by line holds.
+	partBytes int64
+	total     int64
+	cut       bool
+	files     []FileRecord
+	errors    []string
+	names     map[string]bool
 }
 
 // NewArchive returns an Archive that writes to w and places every file under root.
@@ -69,7 +71,7 @@ func NewArchive(w io.Writer, root string, s *Scrubber) *Archive {
 	gz := gzip.NewWriter(w)
 	return &Archive{
 		gz: gz, tw: tar.NewWriter(gz), root: root, scrub: s,
-		created: time.Now().UTC(), maxTotal: MaxTotalBytes, names: map[string]bool{},
+		created: time.Now().UTC(), maxTotal: MaxTotalBytes, partBytes: MaxFileBytes, names: map[string]bool{},
 	}
 }
 
@@ -83,6 +85,38 @@ func (a *Archive) Add(name string, data []byte) error {
 // truncated when the caller already dropped older bytes.
 func (a *Archive) AddLog(name string, data []byte, since *time.Time, truncated bool) error {
 	return a.add(FileRecord{Name: name, Since: since, Truncated: truncated}, data, true)
+}
+
+// AddLines adds the lines that lines passes to its add function as name, scrubbing one line at a time, so that a long
+// file of lines, such as the audit history, is never held whole. It is written in parts of at most partBytes, the
+// second named name-2 and so on. Neither cap applies.
+func (a *Archive) AddLines(name string, lines func(add func(line []byte) error) error) error {
+	var part []byte
+	redactions, parts := 0, 0
+	flush := func() error {
+		parts++
+		err := a.put(FileRecord{Name: a.entryName(name), Redactions: redactions}, part)
+		part, redactions = part[:0], 0
+		return err
+	}
+	err := lines(func(line []byte) error {
+		out, n := a.scrub.Scrub(line)
+		if len(part) > 0 && int64(len(part)+len(out)+1) > a.partBytes {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		part = append(append(part, out...), '\n')
+		redactions += n
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(part) > 0 || parts == 0 {
+		return flush()
+	}
+	return nil
 }
 
 // Error records a part of the bundle that could not be collected.
@@ -166,6 +200,11 @@ func (a *Archive) add(rec FileRecord, data []byte, capped bool) error {
 		a.files = append(a.files, rec)
 		return nil
 	}
+	return a.put(rec, data)
+}
+
+// put writes data as the file rec names and records it.
+func (a *Archive) put(rec FileRecord, data []byte) error {
 	if err := a.write(rec.Name, data); err != nil {
 		return err
 	}
