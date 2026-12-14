@@ -33,7 +33,7 @@ describe('ApplyingPage on the host the browser used', () => {
   it('lists the four stages in order', () => {
     stubApi({});
     render(<ApplyingPage />);
-    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(stepNames);
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent?.split(',')[0])).toEqual(stepNames);
     expect(currentStep()).toHaveTextContent('Applying the settings');
   });
 

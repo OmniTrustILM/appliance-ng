@@ -62,7 +62,7 @@ describe('ProgressPage', () => {
     expect(state('cilium')).toHaveTextContent('✓');
     expect(state('storage')).not.toHaveTextContent('✓');
     expect(state('ILM platform')).not.toHaveAttribute('aria-current');
-    expect(screen.getAllByRole('listitem').slice(0, 4).map((item) => item.textContent?.replace('✓', '').trim()))
+    expect(screen.getAllByRole('listitem').slice(0, 4).map((item) => item.textContent?.replace('✓', '').split(',')[0].trim()))
       .toEqual(['cilium', 'coredns', 'storage', 'ILM platform']);
     expect(screen.getByRole('progressbar', { name: 'Installation progress' })).toHaveAttribute('value', '1');
     expect(screen.getByRole('progressbar')).toHaveAttribute('max', '4');

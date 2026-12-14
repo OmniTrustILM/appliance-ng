@@ -8,6 +8,8 @@ export function stateOf(index: number, current: number): StepState {
   return index === current ? 'current' : 'pending';
 }
 
+const stateText: Record<StepState, string> = { done: 'done', current: 'in progress', pending: 'not started' };
+
 const MARKER = 'grid size-[22px] flex-none place-items-center rounded-full';
 
 /** A tick for a done step, a spinner for the current one and an empty dot for one still to come. */
@@ -28,6 +30,7 @@ export function StepList({ steps }: Readonly<{ steps: { label: string; state: St
           <Marker state={state} />
           <div className="min-w-0 [overflow-wrap:anywhere]">
             {label}
+            <span className="sr-only">, {stateText[state]}</span>
             {note && <p className="mt-0.5 text-content-muted">{note}</p>}
           </div>
         </li>
