@@ -34,11 +34,9 @@ var (
 	jwtRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	urlUserinfoRe   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s/]*)@`)
 	keyValueRe      = regexp.MustCompile(`([A-Za-z0-9_.-]+)\\?["']?[ \t]*[:=][ \t]*(\\?["'])?`)
-	// digestRe matches every parameter of a Digest authorization, quoted values with escaped quotes included.
-	digestRe = regexp.MustCompile(`(?i)\bdigest[ \t]+(` + digestParam + `(?:[ \t]*,[ \t]*` + digestParam + `)*)`)
+	// digestRe matches the start of the parameters of a Digest authorization.
+	digestRe = regexp.MustCompile(`(?i)\bdigest[ \t]+([A-Za-z0-9_-]+[ \t]*=)`)
 )
-
-const digestParam = `[A-Za-z0-9_-]+[ \t]*=[ \t]*(?:\\*"[^"\\]*\\*"|[^\s,"\\\]]+)`
 
 var urlSafeToStd = strings.NewReplacer("-", "+", "_", "/")
 
@@ -122,7 +120,7 @@ func (s *Scrubber) Scrub(p []byte) (out []byte, n int) {
 	}
 	passes := []func([]byte) []span{
 		func(b []byte) []span { return wholeMatches(pemPrivateKeyRe, b) },
-		func(b []byte) []span { return groupMatches(digestRe, b) },
+		digestSpans,
 		authListSpans,
 		func(b []byte) []span { return groupMatches(authorizationRe, b) },
 		func(b []byte) []span { return groupMatches(bearerRe, b) },
@@ -207,7 +205,23 @@ func cookieValue(b []byte, m []int) span {
 	if m[7] > m[6] {
 		return span{start: start, end: quotedEnd(b, start, b[start-1], m[7]-m[6] == 2)}
 	}
-	return span{start: start, end: cookieEnd(b, start)}
+	return span{start: start, end: headerValueEnd(b, start)}
+}
+
+// digestSpans finds the parameters of every Digest authorization, up to the end of the string that holds them or of
+// the line.
+func digestSpans(b []byte) []span {
+	var spans []span
+	lastEnd := 0
+	for _, m := range digestRe.FindAllSubmatchIndex(b, -1) {
+		if m[2] < lastEnd {
+			continue
+		}
+		sp := span{start: m[2], end: headerValueEnd(b, m[2])}
+		spans = append(spans, sp)
+		lastEnd = sp.end
+	}
+	return spans
 }
 
 // authListSpans finds every Authorization and Proxy-Authorization header given as a list of values, and redacts the
@@ -234,10 +248,10 @@ func headerList(b []byte, m []int) span {
 	return sp
 }
 
-// cookieEnd returns where an unquoted cookie value ends: at the end of its line, or at a quote that closes the string
-// the header is written in, which a blank, a delimiter or the end of the line follows. A quote after '=' opens a quoted
-// cookie value, which is skipped.
-func cookieEnd(b []byte, start int) int {
+// headerValueEnd returns where an unquoted header value, such as a cookie, ends: at the end of its line, or at a quote
+// that closes the string the header is written in, which a blank, a delimiter or the end of the line follows. A quote
+// after '=' opens a quoted value, which is skipped.
+func headerValueEnd(b []byte, start int) int {
 	for i := start; i < len(b); i++ {
 		c := b[i]
 		escaped := c == '\\' && i+1 < len(b) && b[i+1] == '"'
@@ -315,18 +329,18 @@ func keyValueSpans(b []byte) []span {
 
 // valueSpan returns the value of the keyValueRe match m.
 func valueSpan(b []byte, m []int) span {
+	start, keyStart := m[1], quotedKeyStart(b, m[2])
 	if m[4] >= 0 {
-		return quotedSpan(b, m[2], m[5], m[5]-m[4] == 2)
+		return quotedSpan(b, keyStart, m[5], m[5]-m[4] == 2)
 	}
-	start := m[1]
 	if sp, ok := jsonScalarSpan(b, m); ok {
 		return sp
 	}
 	if start < len(b) && (b[start] == '{' || b[start] == '[') {
-		sp, ok := collectionSpan(b, m[2], start, b[m[3]] == '\\')
+		sp, ok := collectionSpan(b, keyStart, start, b[m[3]] == '\\')
 		if !ok {
 			// What follows a bracket that is not a whole value may still be inside it.
-			sp.end = max(sp.end, continuationEnd(b, m[2], lineEnd(b, start), false))
+			sp.end = max(sp.end, continuationEnd(b, keyStart, lineEnd(b, start), false))
 		}
 		return sp
 	}
@@ -337,11 +351,24 @@ func valueSpan(b []byte, m []int) span {
 	if separator(b, m[3], start) == ':' {
 		eol := sp.end
 		// A value that starts on the next line may be a sequence at the key's own indentation.
-		if sp.end = continuationEnd(b, m[2], eol, eol == start); eol == start {
+		if sp.end = continuationEnd(b, keyStart, eol, eol == start); eol == start {
 			sp.marker = " " + redacted
 		}
 	}
 	return sp
+}
+
+// quotedKeyStart returns where the key whose name starts at nameStart starts, its opening quote included, so that its
+// indentation is measured from there.
+func quotedKeyStart(b []byte, nameStart int) int {
+	start := nameStart
+	if start > 0 && (b[start-1] == '"' || b[start-1] == '\'') {
+		start--
+		if start > 0 && b[start-1] == '\\' {
+			start--
+		}
+	}
+	return start
 }
 
 // quotedSpan returns the quoted value that starts at start, after its quote, of the key that starts at keyStart. A

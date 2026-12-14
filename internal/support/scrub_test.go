@@ -553,3 +553,32 @@ func TestScrubTakesBackslashesLiterallyInYAMLSingleQuotes(t *testing.T) {
 		t.Errorf("Scrub(%q) = %q, want the whole value redacted", in, out)
 	}
 }
+
+func TestScrubRedactsADigestWithAnEscapedQuote(t *testing.T) {
+	plain := `Authorization: Digest username="bo\"b", realm="x", nonce="n1", response="6629fae49393a05397450978507c4ef1"`
+	encoded, err := json.Marshal(map[string]string{"Authorization": plain[len("Authorization: "):], "user": "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{plain, string(encoded)} {
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("6629fae49393a05397450978507c4ef1")) {
+			t.Errorf("Scrub(%q) = %q, want the response redacted", in, out)
+		}
+		if in != plain && (!json.Valid(out) || !bytes.Contains(out, []byte(`"user":"admin"`))) {
+			t.Errorf("Scrub(%q) = %q, want valid JSON that keeps the user", in, out)
+		}
+	}
+}
+
+func TestScrubMeasuresTheIndentOfAQuotedKeyFromItsQuote(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"\"password\": |\n FIRSTSECRET\n SECONDSECRET\nuser: admin\n", "\"password\": <redacted>\nuser: admin\n"},
+		{"'credentials':\n- FIRSTSECRET\n- SECONDSECRET\nuser: admin\n", "'credentials': <redacted>\nuser: admin\n"},
+	}
+	for _, tt := range tests {
+		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+		}
+	}
+}
