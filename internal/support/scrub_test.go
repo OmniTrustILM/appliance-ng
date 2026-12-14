@@ -823,3 +823,19 @@ func TestScrubRedactsAHeaderObject(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubDecodesTheEscapesOfAQuotedKey(t *testing.T) {
+	for _, plain := range []string{
+		`{"pass\u0077ord":"UNLISTED-ONE","u":"keep"}`,
+		`{"Co\u006fkie":"session=UNLISTED-ONE","u":"keep"}`,
+		`{"api\u005fkey":"UNLISTED-ONE","u":"keep"}`,
+	} {
+		nested, _ := json.Marshal(map[string]string{"msg": plain})
+		for _, in := range []string{plain, string(nested)} {
+			out, _ := NewScrubber(nil).Scrub([]byte(in))
+			if bytes.Contains(out, []byte("UNLISTED")) || !bytes.Contains(out, []byte("keep")) || !json.Valid(out) {
+				t.Errorf("Scrub(%s) = %s, want the value redacted in valid JSON", in, out)
+			}
+		}
+	}
+}

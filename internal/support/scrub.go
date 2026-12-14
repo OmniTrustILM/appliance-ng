@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -35,7 +36,7 @@ var (
 	base64PEMRe     = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/_=-]*`)
 	jwtRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	urlUserinfoRe   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s/]*)@`)
-	keyValueRe      = regexp.MustCompile(`([A-Za-z0-9_.-]+)(?:(?:\\(?:\\\\)*)?["']\s*[:=](?:\s*((?:\\(?:\\\\)*)?["'])|[ \t]*)|[ \t]*[:=][ \t]*((?:\\(?:\\\\)*)?["'])?)`)
+	keyValueRe      = regexp.MustCompile(`((?:[A-Za-z0-9_.-]|\\+(?:u[0-9A-Fa-f]{4}|[/bfnrt]))+)(?:(?:\\(?:\\\\)*)?["']\s*[:=](?:\s*((?:\\(?:\\\\)*)?["'])|[ \t]*)|[ \t]*[:=][ \t]*((?:\\(?:\\\\)*)?["'])?)`)
 	// digestRe matches the start of the parameters of a Digest authorization.
 	digestRe = regexp.MustCompile(`(?i)\bdigest[ \t]+([A-Za-z0-9_-]+[ \t]*=)`)
 )
@@ -451,7 +452,7 @@ func keyValueSpans(b []byte) []span {
 		}
 		// A value that starts inside one already redacted, such as a block scalar's body, is skipped as replaceSpans
 		// would skip it; measuring it would make nested block scalars quadratic.
-		if start < lastEnd || !IsSecretKey(string(b[m[2]:m[3]])) {
+		if start < lastEnd || !secretName(b[m[2]:m[3]]) {
 			continue
 		}
 		sp := valueSpan(b, m, &budget)
@@ -460,6 +461,43 @@ func keyValueSpans(b []byte) []span {
 	}
 	return spans
 }
+
+// secretName reports whether the key name raw, its JSON escapes decoded, names a secret. A name spelled with escapes
+// may also be that of a cookie header, which the cookie pass does not see.
+func secretName(raw []byte) bool {
+	name := keyName(raw)
+	return IsSecretKey(name) || name != string(raw) && isCookieHeader(name)
+}
+
+// keyName returns the key name raw with its JSON escapes, \uXXXX and the simple ones, decoded at any escape depth.
+func keyName(raw []byte) string {
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return string(raw)
+	}
+	var name strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			name.WriteByte(raw[i])
+			continue
+		}
+		for i < len(raw) && raw[i] == '\\' {
+			i++
+		}
+		switch {
+		case i == len(raw):
+		case raw[i] == 'u' && i+4 < len(raw):
+			r, _ := strconv.ParseUint(string(raw[i+1:i+5]), 16, 32)
+			name.WriteRune(rune(r))
+			i += 4
+		default:
+			name.WriteByte(simpleEscapes[raw[i]])
+		}
+	}
+	return name.String()
+}
+
+// simpleEscapes are the characters that a backslash and a letter or slash stand for in a JSON string.
+var simpleEscapes = map[byte]byte{'/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
 
 // nextLineJSONValue returns where the unquoted value of the keyValueRe match m starts: for a quoted key whose colon ends
 // its line, at the number, true, false, null, object or array that starts the next line, and otherwise right after the
