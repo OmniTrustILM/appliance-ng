@@ -606,3 +606,54 @@ func TestIsFile(t *testing.T) {
 		}
 	}
 }
+
+func TestRangeAcrossRotatedFiles(t *testing.T) {
+	l, dir := open(t)
+	at := func(day int) Entry {
+		e := entry(day)
+		e.Time = time.Date(2026, 11, day, 12, 0, 0, 0, time.UTC)
+		return e
+	}
+	// Three files, oldest to newest: audit.log.2, audit.log.1, audit.log; the middle one has a torn line.
+	files := map[string][]byte{}
+	for name, days := range map[string][]int{FileName + ".2": {1, 2, 3}, FileName + ".1": {4, 5}, FileName: {6, 7}} {
+		var data []byte
+		for _, day := range days {
+			line, err := encode(at(day))
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = append(data, line...)
+		}
+		files[name] = data
+	}
+	files[FileName+".1"] = append([]byte(`{"time":"2026-11-04T`+"\n"), files[FileName+".1"]...)
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, fileMode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+
+	var got []Entry
+	from, to := at(3).Time, at(7).Time
+	if err := l.Range(from, to, func(e Entry) error { got = append(got, e); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if want := []Entry{at(3), at(4), at(5), at(6)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Range = %+v, want %+v", got, want)
+	}
+
+	stop := errors.New("stop")
+	calls := 0
+	if err := l.Range(from, to, func(Entry) error { calls++; return stop }); !errors.Is(err, stop) || calls != 1 {
+		t.Errorf("Range = %v after %d calls, want the callback's error after one", err, calls)
+	}
+}

@@ -115,6 +115,7 @@ const (
 	AuditEntryActionAdminCredential        AuditEntryAction = "admin-credential"
 	AuditEntryActionAdminPasswordReset     AuditEntryAction = "admin-password-reset"
 	AuditEntryActionAdminPasswordShown     AuditEntryAction = "admin-password-shown"
+	AuditEntryActionAuditExport            AuditEntryAction = "audit-export"
 	AuditEntryActionBackup                 AuditEntryAction = "backup"
 	AuditEntryActionBackupDownload         AuditEntryAction = "backup-download"
 	AuditEntryActionBackupHostKeyScan      AuditEntryAction = "backup-host-key-scan"
@@ -168,6 +169,9 @@ const (
 	AuditEntryActionShutdown               AuditEntryAction = "shutdown"
 	AuditEntryActionSignIn                 AuditEntryAction = "sign-in"
 	AuditEntryActionSignOut                AuditEntryAction = "sign-out"
+	AuditEntryActionSupportBundleCreate    AuditEntryAction = "support-bundle-create"
+	AuditEntryActionSupportBundleDelete    AuditEntryAction = "support-bundle-delete"
+	AuditEntryActionSupportBundleDownload  AuditEntryAction = "support-bundle-download"
 	AuditEntryActionSystemUpdate           AuditEntryAction = "system-update"
 	AuditEntryActionSystemUpdateStart      AuditEntryAction = "system-update-start"
 	AuditEntryActionTalosconfigIssue       AuditEntryAction = "talosconfig-issue"
@@ -187,6 +191,8 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionAdminPasswordReset:
 		return true
 	case AuditEntryActionAdminPasswordShown:
+		return true
+	case AuditEntryActionAuditExport:
 		return true
 	case AuditEntryActionBackup:
 		return true
@@ -293,6 +299,12 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionSignIn:
 		return true
 	case AuditEntryActionSignOut:
+		return true
+	case AuditEntryActionSupportBundleCreate:
+		return true
+	case AuditEntryActionSupportBundleDelete:
+		return true
+	case AuditEntryActionSupportBundleDownload:
 		return true
 	case AuditEntryActionSystemUpdate:
 		return true
@@ -1250,6 +1262,105 @@ func (e StatusSetup) Valid() bool {
 	}
 }
 
+// Defines values for SupportBundleRequestWindow.
+const (
+	SupportBundleRequestWindowAll  SupportBundleRequestWindow = "all"
+	SupportBundleRequestWindowN1h  SupportBundleRequestWindow = "1h"
+	SupportBundleRequestWindowN24h SupportBundleRequestWindow = "24h"
+	SupportBundleRequestWindowN6h  SupportBundleRequestWindow = "6h"
+)
+
+// Valid indicates whether the value is a known member of the SupportBundleRequestWindow enum.
+func (e SupportBundleRequestWindow) Valid() bool {
+	switch e {
+	case SupportBundleRequestWindowAll:
+		return true
+	case SupportBundleRequestWindowN1h:
+		return true
+	case SupportBundleRequestWindowN24h:
+		return true
+	case SupportBundleRequestWindowN6h:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SupportBundleStatusState.
+const (
+	SupportStateFailed  SupportBundleStatusState = "failed"
+	SupportStateNone    SupportBundleStatusState = "none"
+	SupportStateReady   SupportBundleStatusState = "ready"
+	SupportStateRunning SupportBundleStatusState = "running"
+)
+
+// Valid indicates whether the value is a known member of the SupportBundleStatusState enum.
+func (e SupportBundleStatusState) Valid() bool {
+	switch e {
+	case SupportStateFailed:
+		return true
+	case SupportStateNone:
+		return true
+	case SupportStateReady:
+		return true
+	case SupportStateRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SupportBundleStatusStep.
+const (
+	SupportStepAppliance  SupportBundleStatusStep = "appliance"
+	SupportStepAudit      SupportBundleStatusStep = "audit"
+	SupportStepKubernetes SupportBundleStatusStep = "kubernetes"
+	SupportStepLogs       SupportBundleStatusStep = "logs"
+	SupportStepTalos      SupportBundleStatusStep = "talos"
+)
+
+// Valid indicates whether the value is a known member of the SupportBundleStatusStep enum.
+func (e SupportBundleStatusStep) Valid() bool {
+	switch e {
+	case SupportStepAppliance:
+		return true
+	case SupportStepAudit:
+		return true
+	case SupportStepKubernetes:
+		return true
+	case SupportStepLogs:
+		return true
+	case SupportStepTalos:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SupportBundleStatusWindow.
+const (
+	SupportBundleStatusWindowAll  SupportBundleStatusWindow = "all"
+	SupportBundleStatusWindowN1h  SupportBundleStatusWindow = "1h"
+	SupportBundleStatusWindowN24h SupportBundleStatusWindow = "24h"
+	SupportBundleStatusWindowN6h  SupportBundleStatusWindow = "6h"
+)
+
+// Valid indicates whether the value is a known member of the SupportBundleStatusWindow enum.
+func (e SupportBundleStatusWindow) Valid() bool {
+	switch e {
+	case SupportBundleStatusWindowAll:
+		return true
+	case SupportBundleStatusWindowN1h:
+		return true
+	case SupportBundleStatusWindowN24h:
+		return true
+	case SupportBundleStatusWindowN6h:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TagWarning.
 const (
 	TagMatchesNoNode  TagWarning = "tagMatchesNoNode"
@@ -1361,6 +1472,24 @@ func (e UpdatesLastCheckError) Valid() bool {
 	}
 }
 
+// Defines values for GetAuditExportParamsFormat.
+const (
+	Csv   GetAuditExportParamsFormat = "csv"
+	Jsonl GetAuditExportParamsFormat = "jsonl"
+)
+
+// Valid indicates whether the value is a known member of the GetAuditExportParamsFormat enum.
+func (e GetAuditExportParamsFormat) Valid() bool {
+	switch e {
+	case Csv:
+		return true
+	case Jsonl:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetBackupsParamsXBackgroundRefresh.
 const (
 	GetBackupsParamsXBackgroundRefreshN1 GetBackupsParamsXBackgroundRefresh = "1"
@@ -1460,6 +1589,21 @@ const (
 func (e GetStatusParamsXBackgroundRefresh) Valid() bool {
 	switch e {
 	case GetStatusParamsXBackgroundRefreshN1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetSupportBundleParamsXBackgroundRefresh.
+const (
+	GetSupportBundleParamsXBackgroundRefreshN1 GetSupportBundleParamsXBackgroundRefresh = "1"
+)
+
+// Valid indicates whether the value is a known member of the GetSupportBundleParamsXBackgroundRefresh enum.
+func (e GetSupportBundleParamsXBackgroundRefresh) Valid() bool {
+	switch e {
+	case GetSupportBundleParamsXBackgroundRefreshN1:
 		return true
 	default:
 		return false
@@ -3218,6 +3362,56 @@ type StatusCluster struct {
 	Voting int `json:"voting"`
 }
 
+// SupportBundleRequest defines model for SupportBundleRequest.
+type SupportBundleRequest struct {
+	// Encrypt Whether the bundle is encrypted to the support key; only when `encryptAvailable`.
+	Encrypt *bool `json:"encrypt,omitempty"`
+
+	// IncludeIlmLogs Whether the logs of the ILM platform's pods are included.
+	IncludeIlmLogs *bool `json:"includeIlmLogs,omitempty"`
+
+	// Window How far back the logs, events and audit entries reach.
+	Window *SupportBundleRequestWindow `json:"window,omitempty"`
+}
+
+// SupportBundleRequestWindow How far back the logs, events and audit entries reach.
+type SupportBundleRequestWindow string
+
+// SupportBundleStatus defines model for SupportBundleStatus.
+type SupportBundleStatus struct {
+	// Created When the bundle was started.
+	Created *time.Time `json:"created,omitempty"`
+
+	// EncryptAvailable Whether the manager holds a support key a bundle can be encrypted to.
+	EncryptAvailable bool  `json:"encryptAvailable"`
+	Encrypted        *bool `json:"encrypted,omitempty"`
+
+	// Error Why the collection failed; only when `failed`.
+	Error *string `json:"error,omitempty"`
+
+	// FileName The name of the finished bundle; only when `ready`.
+	FileName       *string `json:"fileName,omitempty"`
+	IncludeIlmLogs *bool   `json:"includeIlmLogs,omitempty"`
+	Progress       int     `json:"progress"`
+
+	// SizeBytes The size of the finished bundle.
+	SizeBytes *int64                   `json:"sizeBytes,omitempty"`
+	State     SupportBundleStatusState `json:"state"`
+
+	// Step The part being collected; only while `running`.
+	Step   *SupportBundleStatusStep   `json:"step,omitempty"`
+	Window *SupportBundleStatusWindow `json:"window,omitempty"`
+}
+
+// SupportBundleStatusState defines model for SupportBundleStatus.State.
+type SupportBundleStatusState string
+
+// SupportBundleStatusStep The part being collected; only while `running`.
+type SupportBundleStatusStep string
+
+// SupportBundleStatusWindow defines model for SupportBundleStatus.Window.
+type SupportBundleStatusWindow string
+
 // SystemPower defines model for SystemPower.
 type SystemPower struct {
 	// Confirm Must be true.
@@ -3417,6 +3611,9 @@ type SignInFailed = SignInError
 // SignInLocked defines model for SignInLocked.
 type SignInLocked = LockedError
 
+// SupportUnavailable defines model for SupportUnavailable.
+type SupportUnavailable = Error
+
 // TargetFailed defines model for TargetFailed.
 type TargetFailed = Error
 
@@ -3434,6 +3631,21 @@ type GetAuditParams struct {
 	// Limit The maximum number of entries.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
+
+// GetAuditExportParams defines parameters for GetAuditExport.
+type GetAuditExportParams struct {
+	// From The start of the range, included.
+	From time.Time `form:"from" json:"from"`
+
+	// To The end of the range, not included; it must be after `from`.
+	To time.Time `form:"to" json:"to"`
+
+	// Format The format of the file.
+	Format *GetAuditExportParamsFormat `form:"format,omitempty" json:"format,omitempty"`
+}
+
+// GetAuditExportParamsFormat defines parameters for GetAuditExport.
+type GetAuditExportParamsFormat string
 
 // GetBackupsParams defines parameters for GetBackups.
 type GetBackupsParams struct {
@@ -3489,6 +3701,15 @@ type GetStatusParams struct {
 
 // GetStatusParamsXBackgroundRefresh defines parameters for GetStatus.
 type GetStatusParamsXBackgroundRefresh string
+
+// GetSupportBundleParams defines parameters for GetSupportBundle.
+type GetSupportBundleParams struct {
+	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
+	XBackgroundRefresh *GetSupportBundleParamsXBackgroundRefresh `json:"X-Background-Refresh,omitempty"`
+}
+
+// GetSupportBundleParamsXBackgroundRefresh defines parameters for GetSupportBundle.
+type GetSupportBundleParamsXBackgroundRefresh string
 
 // GetUpdatesParams defines parameters for GetUpdates.
 type GetUpdatesParams struct {
@@ -3612,6 +3833,9 @@ type PostRestoreStartJSONRequestBody = RestoreStart
 
 // PostSessionJSONRequestBody defines body for PostSession for application/json ContentType.
 type PostSessionJSONRequestBody = SignIn
+
+// PostSupportBundleJSONRequestBody defines body for PostSupportBundle for application/json ContentType.
+type PostSupportBundleJSONRequestBody = SupportBundleRequest
 
 // PostSystemRebootJSONRequestBody defines body for PostSystemReboot for application/json ContentType.
 type PostSystemRebootJSONRequestBody = SystemPower
@@ -3748,6 +3972,9 @@ type ServerInterface interface {
 	// GetAudit The audit entries, newest first, a page at a time
 	// (GET /audit)
 	GetAudit(w http.ResponseWriter, r *http.Request, params GetAuditParams)
+	// GetAuditExport Download the audit entries of a time range
+	// (GET /audit/export)
+	GetAuditExport(w http.ResponseWriter, r *http.Request, params GetAuditExportParams)
 	// GetBackups The local backups and the backup targets
 	// (GET /backups)
 	GetBackups(w http.ResponseWriter, r *http.Request, params GetBackupsParams)
@@ -3940,6 +4167,18 @@ type ServerInterface interface {
 	// GetStatus The state of the appliance
 	// (GET /status)
 	GetStatus(w http.ResponseWriter, r *http.Request, params GetStatusParams)
+	// DeleteSupportBundle Delete the support bundle
+	// (DELETE /support/bundle)
+	DeleteSupportBundle(w http.ResponseWriter, r *http.Request)
+	// GetSupportBundle The state of the support bundle
+	// (GET /support/bundle)
+	GetSupportBundle(w http.ResponseWriter, r *http.Request, params GetSupportBundleParams)
+	// PostSupportBundle Collect a support bundle
+	// (POST /support/bundle)
+	PostSupportBundle(w http.ResponseWriter, r *http.Request)
+	// GetSupportBundleFile Download the support bundle
+	// (GET /support/bundle/file)
+	GetSupportBundleFile(w http.ResponseWriter, r *http.Request)
 	// PostSystemReboot Reboot the appliance
 	// (POST /system/reboot)
 	PostSystemReboot(w http.ResponseWriter, r *http.Request)
@@ -4115,6 +4354,65 @@ func (siw *ServerInterfaceWrapper) GetAudit(w http.ResponseWriter, r *http.Reque
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetAudit(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAuditExport operation middleware
+func (siw *ServerInterfaceWrapper) GetAuditExport(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetAuditExportParams
+
+	// ------------- Required query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "format" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "format", r.URL.Query(), &params.Format, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "format"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "format", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAuditExport(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5315,6 +5613,89 @@ func (siw *ServerInterfaceWrapper) GetStatus(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// DeleteSupportBundle operation middleware
+func (siw *ServerInterfaceWrapper) DeleteSupportBundle(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteSupportBundle(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSupportBundle operation middleware
+func (siw *ServerInterfaceWrapper) GetSupportBundle(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSupportBundleParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "X-Background-Refresh" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Background-Refresh")]; found {
+		var XBackgroundRefresh GetSupportBundleParamsXBackgroundRefresh
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-Background-Refresh", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Background-Refresh", valueList[0], &XBackgroundRefresh, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-Background-Refresh", Err: err})
+			return
+		}
+
+		params.XBackgroundRefresh = &XBackgroundRefresh
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSupportBundle(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostSupportBundle operation middleware
+func (siw *ServerInterfaceWrapper) PostSupportBundle(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostSupportBundle(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSupportBundleFile operation middleware
+func (siw *ServerInterfaceWrapper) GetSupportBundleFile(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSupportBundleFile(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // PostSystemReboot operation middleware
 func (siw *ServerInterfaceWrapper) PostSystemReboot(w http.ResponseWriter, r *http.Request) {
 
@@ -5732,6 +6113,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/wizard/platform", wrapper.PutWizardPlatform)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/catalogue", wrapper.GetCatalogue)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit", wrapper.GetAudit)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit/export", wrapper.GetAuditExport)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/support/bundle", wrapper.DeleteSupportBundle)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/support/bundle", wrapper.GetSupportBundle)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/support/bundle", wrapper.PostSupportBundle)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/support/bundle/file", wrapper.GetSupportBundleFile)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/readiness", wrapper.GetReadiness)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/ca.pem", wrapper.GetCaPem)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/certificate", wrapper.GetCertificate)
@@ -5841,6 +6227,8 @@ type ServiceUnavailableJSONResponse Error
 type SignInFailedJSONResponse SignInError
 
 type SignInLockedJSONResponse LockedError
+
+type SupportUnavailableJSONResponse Error
 
 type TargetFailedJSONResponse Error
 
@@ -6227,6 +6615,117 @@ func (response GetAudit400JSONResponse) VisitGetAuditResponse(w http.ResponseWri
 type GetAudit401JSONResponse struct{ UnauthorizedJSONResponse }
 
 func (response GetAudit401JSONResponse) VisitGetAuditResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAuditExportRequestObject struct {
+	Params GetAuditExportParams
+}
+
+type GetAuditExportResponseObject interface {
+	VisitGetAuditExportResponse(w http.ResponseWriter) error
+}
+
+type GetAuditExport200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type GetAuditExport200ApplicationxNdjsonResponse struct {
+	Body          io.Reader
+	Headers       GetAuditExport200ResponseHeaders
+	ContentLength int64
+}
+
+func (response GetAuditExport200ApplicationxNdjsonResponse) VisitGetAuditExportResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		// If w doesn't support flushing, fall back to io.Copy.
+		_, err := io.Copy(w, response.Body)
+		return err
+	}
+	// text/event-stream messages are typically small; use a
+	// modest buffer and flush after each chunk so clients see
+	// events immediately instead of waiting on OS buffering.
+	buf := make([]byte, 4096)
+	for {
+		n, err := response.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return writeErr
+			}
+			flusher.Flush()
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+type GetAuditExport200TextcsvResponse struct {
+	Body          io.Reader
+	Headers       GetAuditExport200ResponseHeaders
+	ContentLength int64
+}
+
+func (response GetAuditExport200TextcsvResponse) VisitGetAuditExportResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/csv")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type GetAuditExport400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetAuditExport400JSONResponse) VisitGetAuditExportResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAuditExport401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetAuditExport401JSONResponse) VisitGetAuditExportResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -10766,6 +11265,304 @@ func (response GetStatus401JSONResponse) VisitGetStatusResponse(w http.ResponseW
 	return err
 }
 
+type DeleteSupportBundleRequestObject struct {
+}
+
+type DeleteSupportBundleResponseObject interface {
+	VisitDeleteSupportBundleResponse(w http.ResponseWriter) error
+}
+
+type DeleteSupportBundle204Response struct {
+}
+
+func (response DeleteSupportBundle204Response) VisitDeleteSupportBundleResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteSupportBundle401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DeleteSupportBundle401JSONResponse) VisitDeleteSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSupportBundle403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response DeleteSupportBundle403JSONResponse) VisitDeleteSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSupportBundle404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response DeleteSupportBundle404JSONResponse) VisitDeleteSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSupportBundle409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DeleteSupportBundle409JSONResponse) VisitDeleteSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSupportBundle503JSONResponse struct{ SupportUnavailableJSONResponse }
+
+func (response DeleteSupportBundle503JSONResponse) VisitDeleteSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSupportBundleRequestObject struct {
+	Params GetSupportBundleParams
+}
+
+type GetSupportBundleResponseObject interface {
+	VisitGetSupportBundleResponse(w http.ResponseWriter) error
+}
+
+type GetSupportBundle200JSONResponse SupportBundleStatus
+
+func (response GetSupportBundle200JSONResponse) VisitGetSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSupportBundle401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSupportBundle401JSONResponse) VisitGetSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSupportBundle503JSONResponse struct{ SupportUnavailableJSONResponse }
+
+func (response GetSupportBundle503JSONResponse) VisitGetSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSupportBundleRequestObject struct {
+	Body *PostSupportBundleJSONRequestBody
+}
+
+type PostSupportBundleResponseObject interface {
+	VisitPostSupportBundleResponse(w http.ResponseWriter) error
+}
+
+type PostSupportBundle202Response struct {
+}
+
+func (response PostSupportBundle202Response) VisitPostSupportBundleResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PostSupportBundle400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PostSupportBundle400JSONResponse) VisitPostSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSupportBundle401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PostSupportBundle401JSONResponse) VisitPostSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSupportBundle403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PostSupportBundle403JSONResponse) VisitPostSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSupportBundle409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PostSupportBundle409JSONResponse) VisitPostSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSupportBundle503JSONResponse struct{ SupportUnavailableJSONResponse }
+
+func (response PostSupportBundle503JSONResponse) VisitPostSupportBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSupportBundleFileRequestObject struct {
+}
+
+type GetSupportBundleFileResponseObject interface {
+	VisitGetSupportBundleFileResponse(w http.ResponseWriter) error
+}
+
+type GetSupportBundleFile200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type GetSupportBundleFile200ApplicationoctetStreamResponse struct {
+	Body          io.Reader
+	Headers       GetSupportBundleFile200ResponseHeaders
+	ContentLength int64
+}
+
+func (response GetSupportBundleFile200ApplicationoctetStreamResponse) VisitGetSupportBundleFileResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type GetSupportBundleFile401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSupportBundleFile401JSONResponse) VisitGetSupportBundleFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSupportBundleFile404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetSupportBundleFile404JSONResponse) VisitGetSupportBundleFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSupportBundleFile503JSONResponse struct{ SupportUnavailableJSONResponse }
+
+func (response GetSupportBundleFile503JSONResponse) VisitGetSupportBundleFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type PostSystemRebootRequestObject struct {
 	Body *PostSystemRebootJSONRequestBody
 }
@@ -11972,6 +12769,9 @@ type StrictServerInterface interface {
 	// GetAudit The audit entries, newest first, a page at a time
 	// (GET /audit)
 	GetAudit(ctx context.Context, request GetAuditRequestObject) (GetAuditResponseObject, error)
+	// GetAuditExport Download the audit entries of a time range
+	// (GET /audit/export)
+	GetAuditExport(ctx context.Context, request GetAuditExportRequestObject) (GetAuditExportResponseObject, error)
 	// GetBackups The local backups and the backup targets
 	// (GET /backups)
 	GetBackups(ctx context.Context, request GetBackupsRequestObject) (GetBackupsResponseObject, error)
@@ -12164,6 +12964,18 @@ type StrictServerInterface interface {
 	// GetStatus The state of the appliance
 	// (GET /status)
 	GetStatus(ctx context.Context, request GetStatusRequestObject) (GetStatusResponseObject, error)
+	// DeleteSupportBundle Delete the support bundle
+	// (DELETE /support/bundle)
+	DeleteSupportBundle(ctx context.Context, request DeleteSupportBundleRequestObject) (DeleteSupportBundleResponseObject, error)
+	// GetSupportBundle The state of the support bundle
+	// (GET /support/bundle)
+	GetSupportBundle(ctx context.Context, request GetSupportBundleRequestObject) (GetSupportBundleResponseObject, error)
+	// PostSupportBundle Collect a support bundle
+	// (POST /support/bundle)
+	PostSupportBundle(ctx context.Context, request PostSupportBundleRequestObject) (PostSupportBundleResponseObject, error)
+	// GetSupportBundleFile Download the support bundle
+	// (GET /support/bundle/file)
+	GetSupportBundleFile(ctx context.Context, request GetSupportBundleFileRequestObject) (GetSupportBundleFileResponseObject, error)
 	// PostSystemReboot Reboot the appliance
 	// (POST /system/reboot)
 	PostSystemReboot(ctx context.Context, request PostSystemRebootRequestObject) (PostSystemRebootResponseObject, error)
@@ -12405,6 +13217,32 @@ func (sh *strictHandler) GetAudit(w http.ResponseWriter, r *http.Request, params
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetAuditResponseObject); ok {
 		if err := validResponse.VisitGetAuditResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAuditExport operation middleware
+func (sh *strictHandler) GetAuditExport(w http.ResponseWriter, r *http.Request, params GetAuditExportParams) {
+	var request GetAuditExportRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetAuditExport(ctx, request.(GetAuditExportRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAuditExport")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAuditExportResponseObject); ok {
+		if err := validResponse.VisitGetAuditExportResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -14222,6 +15060,114 @@ func (sh *strictHandler) GetStatus(w http.ResponseWriter, r *http.Request, param
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetStatusResponseObject); ok {
 		if err := validResponse.VisitGetStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteSupportBundle operation middleware
+func (sh *strictHandler) DeleteSupportBundle(w http.ResponseWriter, r *http.Request) {
+	var request DeleteSupportBundleRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteSupportBundle(ctx, request.(DeleteSupportBundleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteSupportBundle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteSupportBundleResponseObject); ok {
+		if err := validResponse.VisitDeleteSupportBundleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSupportBundle operation middleware
+func (sh *strictHandler) GetSupportBundle(w http.ResponseWriter, r *http.Request, params GetSupportBundleParams) {
+	var request GetSupportBundleRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSupportBundle(ctx, request.(GetSupportBundleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSupportBundle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSupportBundleResponseObject); ok {
+		if err := validResponse.VisitGetSupportBundleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostSupportBundle operation middleware
+func (sh *strictHandler) PostSupportBundle(w http.ResponseWriter, r *http.Request) {
+	var request PostSupportBundleRequestObject
+
+	var body PostSupportBundleJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostSupportBundle(ctx, request.(PostSupportBundleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostSupportBundle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostSupportBundleResponseObject); ok {
+		if err := validResponse.VisitPostSupportBundleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSupportBundleFile operation middleware
+func (sh *strictHandler) GetSupportBundleFile(w http.ResponseWriter, r *http.Request) {
+	var request GetSupportBundleFileRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSupportBundleFile(ctx, request.(GetSupportBundleFileRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSupportBundleFile")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSupportBundleFileResponseObject); ok {
+		if err := validResponse.VisitGetSupportBundleFileResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

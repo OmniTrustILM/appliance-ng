@@ -1,0 +1,168 @@
+package support
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path"
+	"time"
+)
+
+const (
+	// MaxFileBytes is the most one log keeps; a longer one is cut to its newest lines.
+	MaxFileBytes = 10 << 20
+	// MaxTotalBytes is the most a bundle holds before compression. Every file added counts toward it, but only logs
+	// are left out once it is reached; the other files are always kept.
+	MaxTotalBytes = 200 << 20
+
+	manifestName = "manifest.json"
+)
+
+// FileRecord describes one file of a bundle in the manifest.
+type FileRecord struct {
+	Name       string     `json:"name"`
+	SizeBytes  int64      `json:"sizeBytes"`
+	Redactions int        `json:"redactions"`
+	Truncated  bool       `json:"truncated"`
+	Since      *time.Time `json:"since,omitempty"`
+}
+
+// Manifest describes a bundle: how it was requested, what it holds and what was left out.
+type Manifest struct {
+	Appliance       string            `json:"appliance"`
+	Created         time.Time         `json:"created"`
+	Window          string            `json:"window"`
+	From            *time.Time        `json:"from,omitempty"`
+	IncludeILMLogs  bool              `json:"includeIlmLogs"`
+	Encrypted       bool              `json:"encrypted"`
+	Versions        map[string]string `json:"versions"`
+	DebugComponents []string          `json:"debugComponents"`
+	Files           []FileRecord      `json:"files"`
+	Errors          []string          `json:"errors"`
+	TotalCut        bool              `json:"totalCut"`
+}
+
+// Archive writes scrubbed files to a gzip-compressed tar stream, followed by the manifest.
+type Archive struct {
+	gz       *gzip.Writer
+	tw       *tar.Writer
+	root     string
+	scrub    *Scrubber
+	created  time.Time
+	maxTotal int64
+	total    int64
+	cut      bool
+	files    []FileRecord
+	errors   []string
+}
+
+// NewArchive returns an Archive that writes to w and places every file under root.
+func NewArchive(w io.Writer, root string, s *Scrubber) *Archive {
+	gz := gzip.NewWriter(w)
+	return &Archive{
+		gz: gz, tw: tar.NewWriter(gz), root: root, scrub: s,
+		created: time.Now().UTC(), maxTotal: MaxTotalBytes,
+	}
+}
+
+// Add scrubs data and writes it whole as name, so that structured content stays parseable. Neither cap applies.
+func (a *Archive) Add(name string, data []byte) error {
+	return a.add(FileRecord{Name: name}, data, false)
+}
+
+// AddLog is Add for a log, which keeps the newest MaxFileBytes and which the total cap applies to. It records since,
+// and truncated when the caller already dropped older bytes.
+func (a *Archive) AddLog(name string, data []byte, since *time.Time, truncated bool) error {
+	return a.add(FileRecord{Name: name, Since: since, Truncated: truncated}, data, true)
+}
+
+// Error records a part of the bundle that could not be collected.
+func (a *Archive) Error(part string, err error) {
+	msg, _ := a.scrub.Scrub([]byte(fmt.Sprintf("%s: %v", part, err)))
+	a.errors = append(a.errors, string(msg))
+}
+
+// Close writes the manifest, with the files and errors recorded so far, and ends the stream.
+func (a *Archive) Close(m Manifest) error {
+	m.Files = append([]FileRecord{}, a.files...)
+	m.Errors = append([]string{}, a.errors...)
+	if m.DebugComponents == nil {
+		m.DebugComponents = []string{}
+	}
+	m.TotalCut = a.cut
+	body, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode manifest: %w", err)
+	}
+	if err := a.write(manifestName, body); err != nil {
+		return err
+	}
+	if err := a.tw.Close(); err != nil {
+		return fmt.Errorf("close tar: %w", err)
+	}
+	if err := a.gz.Close(); err != nil {
+		return fmt.Errorf("close gzip: %w", err)
+	}
+	return nil
+}
+
+func (a *Archive) add(rec FileRecord, data []byte, capped bool) error {
+	data, rec.Redactions = a.scrub.Scrub(data)
+	if capped {
+		var cut bool
+		data, cut = keepTail(data, MaxFileBytes)
+		rec.Truncated = rec.Truncated || cut
+	}
+	if capped && (a.cut || a.total+int64(len(data)) > a.maxTotal) {
+		a.cut = true
+		rec.Truncated, rec.SizeBytes, rec.Redactions = true, 0, 0
+		a.files = append(a.files, rec)
+		return nil
+	}
+	if err := a.write(rec.Name, data); err != nil {
+		return err
+	}
+	rec.SizeBytes = int64(len(data))
+	a.total += rec.SizeBytes
+	a.files = append(a.files, rec)
+	return nil
+}
+
+func (a *Archive) write(name string, data []byte) error {
+	hdr := &tar.Header{
+		Name: path.Join(a.root, name), Mode: 0o600, Size: int64(len(data)),
+		ModTime: a.created, Typeflag: tar.TypeReg,
+	}
+	if err := a.tw.WriteHeader(hdr); err != nil {
+		return fmt.Errorf("write header of %s: %w", name, err)
+	}
+	if _, err := a.tw.Write(data); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	return nil
+}
+
+// dropPartialFirstLine drops the first line of a log whose start was cut away, its newline included: what is left of
+// it could hide the start of a secret from the scrubber. A log of a single line is dropped whole.
+func dropPartialFirstLine(data []byte) []byte {
+	i := bytes.IndexByte(data, '\n')
+	if i < 0 {
+		return nil
+	}
+	return data[i+1:]
+}
+
+// keepTail returns the last limit bytes of data, starting at a line boundary, and whether it cut.
+func keepTail(data []byte, limit int) ([]byte, bool) {
+	if len(data) <= limit {
+		return data, false
+	}
+	tail := data[len(data)-limit:]
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 && i+1 < len(tail) {
+		tail = tail[i+1:]
+	}
+	return tail, true
+}

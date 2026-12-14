@@ -1,0 +1,281 @@
+package support
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+const (
+	knownValue = "Tr0ub4dor&3-horse/staple"
+	pemBody    = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+)
+
+func pemBlock(label string) string {
+	return "-----BEGIN " + label + "-----\n" + pemBody + "\nabcdef0123456789\n-----END " + label + "-----\n"
+}
+
+func TestScrubRedacts(t *testing.T) {
+	known := []byte(knownValue)
+	tests := []struct {
+		name   string
+		input  string
+		secret string
+	}{
+		{"pem rsa", "key:\n" + pemBlock("RSA PRIVATE KEY") + "after", pemBody},
+		{"pem ec", pemBlock("EC PRIVATE KEY"), pemBody},
+		{"pem pkcs8", pemBlock("PRIVATE KEY"), pemBody},
+		{"pem encrypted", pemBlock("ENCRYPTED PRIVATE KEY"), pemBody},
+		{"pem openssh", pemBlock("OPENSSH PRIVATE KEY"), pemBody},
+		{"pem without end", "-----BEGIN RSA PRIVATE KEY-----\n" + pemBody + "\nmore lines\nfinal", "final"},
+		{"pem headless tail", pemBody + "\nabcdef0123456789\n-----END RSA PRIVATE KEY-----\nafter", pemBody},
+		{"pem headless tail after text", "log line\n" + pemBody + "\n-----END PRIVATE KEY-----\n", pemBody},
+		{"pem headless tail after block", pemBlock("PRIVATE KEY") + pemBody + "\n-----END EC PRIVATE KEY-----\n", pemBody},
+		{"pem in json", `{"key":"-----BEGIN PRIVATE KEY-----\n` + pemBody + `\n-----END PRIVATE KEY-----\n"}`, pemBody},
+		{"pem in json without end", `{"key":"-----BEGIN PRIVATE KEY-----\n` + pemBody + `\n"}`, pemBody},
+		{"bearer", "Authorization: Bearer s3cr3tt0ken", "s3cr3tt0ken"},
+		{"bearer short", "authorization: bearer x", "bearer x"},
+		{"header map", "map[Authorization:[Bearer opaque-tok-123]]", "opaque-tok-123"},
+		{"token scheme", "Authorization: Token opaque-tok-123", "opaque-tok-123"},
+		{"apikey scheme", "Authorization: ApiKey opaque-tok-123", "opaque-tok-123"},
+		{"digest scheme", "Authorization: Digest opaque-tok-123", "opaque-tok-123"},
+		{"bare bearer", "sent Bearer opaque-tok-123 upstream", "opaque-tok-123"},
+		{"cookie", "Cookie: session=opaque-tok-123; theme=dark", "opaque-tok-123"},
+		{"set-cookie", "Set-Cookie: session=opaque-tok-123; Path=/", "opaque-tok-123"},
+		{"cookie header map", "map[Cookie:[session=opaque-tok-123]]", "opaque-tok-123"},
+		{"base64 pem key", "client-key-data: " + base64.StdEncoding.EncodeToString([]byte(pemBlock("RSA PRIVATE KEY"))), "LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVk"},
+		{"base64 pem key pkcs8", "key: " + base64.StdEncoding.EncodeToString([]byte(pemBlock("PRIVATE KEY"))), "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS"},
+		{"yaml plain scalar with spaces", "passphrase: correct horse battery", "battery"},
+		{"yaml plain scalar then next key", "secret: a b c\nname: x", "a b c"},
+		{"env assignment with spaces", "first\nPASSWORD=correct horse battery\nlast", "battery"},
+		{"basic", "Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+		{"json authorization", `{"Authorization":"Bearer abcdef123456"}`, "abcdef123456"},
+		{"jwt", "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r", "eyJhbGci"},
+		{"password equals", "password=hunter2", "hunter2"},
+		{"password json", `{"password":"hunter2"}`, "hunter2"},
+		{"password json spaced", `{"password" : "hun ter2"}`, "ter2"},
+		{"password yaml", "password: hunter2", "hunter2"},
+		{"password yaml quoted", "password: 'hunter2'", "hunter2"},
+		{"password escaped json", `{\"password\":\"hunter2\"}`, "hunter2"},
+		{"password json escaped quote", `{"password":"hun\"ter2"}`, "ter2"},
+		{"secret key named in a quoted value", `password: "my_token": SECRET`, "SECRET"},
+		{"secret", "client_secret=abc123xyz", "abc123xyz"},
+		{"token", "access_token: abc123xyz", "abc123xyz"},
+		{"token upper", "X_AUTH_TOKEN=abc123xyz", "abc123xyz"},
+		{"apikey", "apikey=abc123xyz", "abc123xyz"},
+		{"api_key", "api_key=abc123xyz", "abc123xyz"},
+		{"apiKey", `{"apiKey":"abc123xyz"}`, "abc123xyz"},
+		{"pin", "pin=987654", "987654"},
+		{"query password encoded", "GET /x?password=a%40b&x=1", "a%40b"},
+		{"url userinfo", "see https://alice:p4ssw0rd@host/path", "p4ssw0rd"},
+		{"url userinfo with at", "see https://alice:p4ss@w0rd@host/path", "w0rd"},
+		{"jdbc", "jdbc:postgresql://h/db?user=u&password=p4ssw0rd", "p4ssw0rd"},
+		{"amqp", "amqp://guest:g4est@broker:5672", "g4est"},
+		{"known literal", "connecting with " + knownValue + " now", knownValue},
+		{"known base64", "blob " + base64.StdEncoding.EncodeToString(known), base64.StdEncoding.EncodeToString(known)},
+		{"known base64 url", "blob " + base64.URLEncoding.EncodeToString(known), base64.URLEncoding.EncodeToString(known)},
+		{"known base64 raw", "blob " + base64.RawStdEncoding.EncodeToString(known), base64.RawStdEncoding.EncodeToString(known)},
+		{"known hex", "blob " + hex.EncodeToString(known), hex.EncodeToString(known)},
+		{"known hex upper", "blob " + strings.ToUpper(hex.EncodeToString(known)), strings.ToUpper(hex.EncodeToString(known))},
+		{"known query escaped", "q=" + url.QueryEscape(knownValue), url.QueryEscape(knownValue)},
+		{"known path escaped", "p=" + url.PathEscape(knownValue), url.PathEscape(knownValue)},
+	}
+	s := NewScrubber([][]byte{known})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, n := s.Scrub([]byte(tt.input))
+			if bytes.Contains(out, []byte(tt.secret)) {
+				t.Errorf("secret %q still present in %q", tt.secret, out)
+			}
+			if n < 1 {
+				t.Errorf("n = %d, want >= 1 (output %q)", n, out)
+			}
+			if !bytes.Contains(out, []byte("<redacted>")) {
+				t.Errorf("no replacement marker in %q", out)
+			}
+		})
+	}
+}
+
+func TestScrubKeeps(t *testing.T) {
+	inputs := []string{
+		"CN=ilm.example.com,O=Acme",
+		"-----BEGIN CERTIFICATE-----\n" + pemBody + "\n-----END CERTIFICATE-----\n",
+		"node cp-1.example.com at 10.0.0.12:6443 and [fd00::1]:50000",
+		"user=admin",
+		"password changed for admin",
+		"the password was rotated",
+		"secretName: ilm-tls",
+		"tokenType: Bearer",
+		"spinning pinned",
+		"password=",
+		"password:",
+		"Authorization failed for user",
+		"https://host:8443/path?a=1",
+		"ssh://git@host/repo",
+		"short value " + "abc1234",
+		"tokenType: Bearer\nnext: line",
+		"bearer token missing",
+		"name: secret\nnext: value",
+		"cookie policy accepted",
+		"-----BEGIN CERTIFICATE-----\nLS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t\n-----END CERTIFICATE-----\n",
+		"cert: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM=",
+	}
+	s := NewScrubber([][]byte{[]byte("short"), []byte("abc1234")})
+	for _, in := range inputs {
+		out, n := s.Scrub([]byte(in))
+		if n != 0 || string(out) != in {
+			t.Errorf("Scrub(%q) = %q, %d; want unchanged", in, out, n)
+		}
+	}
+}
+
+func TestScrubCountsAndIdempotent(t *testing.T) {
+	s := NewScrubber([][]byte{[]byte(knownValue)})
+	in := "password=one\ntoken=two " + knownValue + " " + knownValue
+	out, n := s.Scrub([]byte(in))
+	if n != 4 {
+		t.Errorf("n = %d, want 4 (output %q)", n, out)
+	}
+	again, n2 := s.Scrub(out)
+	if n2 != 0 || !bytes.Equal(again, out) {
+		t.Errorf("second pass changed %q to %q (%d)", out, again, n2)
+	}
+}
+
+func TestScrubDoesNotModifyInput(t *testing.T) {
+	in := []byte("password=hunter2")
+	NewScrubber(nil).Scrub(in)
+	if string(in) != "password=hunter2" {
+		t.Errorf("input modified: %q", in)
+	}
+}
+
+func TestScrubKeepsKeyNameAndKnownOrder(t *testing.T) {
+	out, _ := NewScrubber(nil).Scrub([]byte(`{"password":"x","user":"admin"}`))
+	if got, want := string(out), `{"password":"<redacted>","user":"admin"}`; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	long := []byte("longer-secret-value-1234")
+	out, _ = NewScrubber([][]byte{[]byte("longer-secret"), long}).Scrub(long)
+	if string(out) != "<redacted>" {
+		t.Errorf("overlapping known values: got %q", out)
+	}
+}
+
+func TestIsSecretKey(t *testing.T) {
+	yes := []string{"password", "Password", "X_PASSWORD", "db.password", "passwd", "secret", "client_secret",
+		"token", "accessToken", "apikey", "api_key", "api-key", "apiKey", "APIKey", "privateKey", "pin", "PIN",
+		"passphrase", "credentials"}
+	no := []string{"", "secretName", "tokenType", "pinned", "spinning", "user", "key", "keyUsage", "passwordPolicy",
+		"tokens_total", "CN", "tokenizer"}
+	for _, k := range yes {
+		if !IsSecretKey(k) {
+			t.Errorf("IsSecretKey(%q) = false, want true", k)
+		}
+	}
+	for _, k := range no {
+		if IsSecretKey(k) {
+			t.Errorf("IsSecretKey(%q) = true, want false", k)
+		}
+	}
+}
+
+func FuzzScrub(f *testing.F) {
+	known := []string{"s3cr3t-Value_123456", "An0ther/Secret+Value=9"}
+	s := NewScrubber([][]byte{[]byte(known[0]), []byte(known[1])})
+	for _, seed := range []string{
+		"", "password=" + known[0], known[1], base64.StdEncoding.EncodeToString([]byte(known[0])),
+		pemBlock("PRIVATE KEY"), `{\"password\":\"x\"}`, "https://u:p@h/", "Authorization: Bearer abc",
+		"-----BEGIN PRIVATE KEY-----", "token=\"unterminated",
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		out, n := s.Scrub(in)
+		if n < 0 {
+			t.Fatalf("negative count %d", n)
+		}
+		for _, k := range known {
+			if bytes.Contains(out, []byte(k)) {
+				t.Fatalf("known value %q survived in %q", k, out)
+			}
+		}
+	})
+}
+
+func TestScrubRedactsTheTailAfterAKnownPrefix(t *testing.T) {
+	s := NewScrubber([][]byte{[]byte("known-prefix")})
+	out, _ := s.Scrub([]byte("login user=admin password=known-prefixTAILSECRET next"))
+	if bytes.Contains(out, []byte("TAILSECRET")) {
+		t.Errorf("Scrub left the tail of a secret after its known prefix: %q", out)
+	}
+	if !bytes.Contains(out, []byte(" next")) {
+		t.Errorf("Scrub removed text after the secret: %q", out)
+	}
+}
+
+func TestScrubRedactsJSONEscapedKnownValues(t *testing.T) {
+	known := `pa"ss\word<&>` + "\t1"
+	s := NewScrubber([][]byte{[]byte(known)})
+	for _, escapeHTML := range []bool{true, false} {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(escapeHTML)
+		if err := enc.Encode(map[string]string{"detail": known}); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := s.Scrub(buf.Bytes())
+		if !bytes.Contains(out, []byte(`"detail":"<redacted>"`)) {
+			t.Errorf("escape HTML %v: the JSON-escaped known value survived in %q", escapeHTML, out)
+		}
+	}
+}
+
+func TestScrubRedactsEveryParameterOfADigestHeader(t *testing.T) {
+	inputs := []string{
+		`Authorization: Digest username="bob", realm="x", nonce="n1", uri="/", response="6629fae49393a05397450978507c4ef1"`,
+		`{"Authorization":"Digest username=\"bob\", realm=\"x\", response=\"6629fae49393a05397450978507c4ef1\""}`,
+		`map[Authorization:[Digest username="bob", response="6629fae49393a05397450978507c4ef1"]]`,
+	}
+	for _, in := range inputs {
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("6629fae49393a05397450978507c4ef1")) {
+			t.Errorf("the digest response survived in %q", out)
+		}
+	}
+}
+
+func TestScrubRedactsYAMLBlockScalarsOfSecretKeys(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"password: |\n  line-one\n  line-two\nuser: admin\n", "password: <redacted>\nuser: admin\n"},
+		{"auth:\n  token: >-\n    folded\n\n    more\n  user: admin\n", "auth:\n  token: <redacted>\n  user: admin\n"},
+		{"- secret: |2\n    body\n- name: x\n", "- secret: <redacted>\n- name: x\n"},
+		{"password: |\n  tail-at-end", "password: <redacted>"},
+	}
+	for _, tt := range tests {
+		out, _ := NewScrubber(nil).Scrub([]byte(tt.in))
+		if string(out) != tt.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+		}
+	}
+}
+
+func TestScrubBlockScalarsInLinearTime(t *testing.T) {
+	// Every line opens a block scalar that holds all the lines below it, indented further each time. Each block
+	// scalar measured scans the rest of the input, so only the outermost one may be.
+	var in strings.Builder
+	for i := range 2000 {
+		in.WriteString(strings.Repeat(" ", i) + "password: |\n")
+	}
+	if spans := keyValueSpans([]byte(in.String())); len(spans) != 1 {
+		t.Errorf("%d block scalars measured, want only the outermost one", len(spans))
+	}
+	if out, _ := NewScrubber(nil).Scrub([]byte(in.String())); string(out) != "password: <redacted>\n" {
+		t.Errorf("Scrub kept %d bytes of the nested block scalars", len(out))
+	}
+}

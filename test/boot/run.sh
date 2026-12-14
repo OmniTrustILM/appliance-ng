@@ -265,7 +265,7 @@ utimaco_cfg="$dir/cs_pkcs11_R3.cfg"
 registry_password_file="$dir/registry.password"
 restored_kit_file="$restore_dir/recovery-kit.tar.age"
 # A failed connector registration keeps the edge's state in registration_dir, read with view_kubeconfig.
-registration_dir="$dir/registration" view_kubeconfig="$dir/view.kubeconfig" registering="" restoring=""
+registration_dir="$dir/registration" support_dir="$dir/support" view_kubeconfig="$dir/view.kubeconfig" registering="" restoring=""
 client_secret_file="$restore_dir/oidc-client.secret"
 backup_file=""
 # serve-targets keeps the SFTP and S3 files and the CA of the S3 server's certificate in targets_dir.
@@ -469,7 +469,7 @@ capture_setup_certificate() {
   fail "could not read the certificate of the first-boot service"
 }
 
-drive_wizard() { # drive_wizard <part1|part2|check|kit|backup|access|restore|restore-in-place|bundle-load|credential|update|rollback|system-update|reboot> [<SFTP host key fingerprint>]
+drive_wizard() { # drive_wizard <part1|part2|check|kit|backup|access|support|restore|restore-in-place|bundle-load|credential|update|rollback|system-update|reboot> [<SFTP host key fingerprint>]
   local part="$1" cmd="$1"
   local fingerprint="${2:-}"
   local args=(--url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" --seed-file "$seed_file"
@@ -489,6 +489,8 @@ drive_wizard() { # drive_wizard <part1|part2|check|kit|backup|access|restore|res
       --s3-secret-file "$s3_secret_file" --sftp "$SFTP_ADDR" --s3 "$S3_ADDR" --kube-addr "$KUBE_API" --apid "$APID"
       --first-node "$first_node") ;;
     access) args+=(--kube-addr "$KUBE_API" --apid "$APID") ;;
+    support) args+=(--code-file "$code_file" --kit "$kit_file" --passphrase-file "$kit_passphrase_file"
+      --dir "$support_dir" --kube-addr "$KUBE_API") ;;
     restore) args+=(--backup "$backup_file" --kit "$kit_file" --passphrase-file "$kit_passphrase_file"
       --ilm-host "$RESTORE_HOST" --out "$restored_kit_file" --kube-addr "$KUBE_API" --apid "$APID"
       --ca-file "$setup_cert") ;;
@@ -1453,6 +1455,9 @@ else
   drive_wizard backup "$targets_fingerprint"
 fi
 drive_wizard access
+# The bundle and the audit export are collected once the setup is complete and checked for every secret of the wizard.
+# A system update from a tag skips them, as it skips the encryption checks: the release FROM may predate them.
+if [[ "$SYSTEM_UPDATE" != 1 || "$FROM" == test ]]; then drive_wizard support; fi
 if [[ "$CLUSTER" == 1 ]]; then cluster_test; fi
 if [[ "$BUNDLE" == 1 ]]; then drive_wizard bundle-load; fi
 if [[ "$PLATFORM_UPDATE" == 1 ]]; then platform_update_test; fi

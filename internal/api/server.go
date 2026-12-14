@@ -54,6 +54,8 @@ type AuditStore interface {
 	Write(e audit.Entry) error
 	// Page returns up to n entries, newest first, written before the cursor before, and the cursor of the next page.
 	Page(before string, n int) (entries []audit.Entry, next string, err error)
+	// Range calls fn with each entry from from up to, not including, to, oldest first.
+	Range(from, to time.Time, fn func(audit.Entry) error) error
 }
 
 // BackupRunner takes backups, serves the local ones and reaches the targets.
@@ -135,6 +137,8 @@ type Deps struct {
 	// AddonSteps names the add-on steps of the running release in apply order; the status lists them for the setup
 	// progress.
 	AddonSteps []string
+	// Support collects the support bundle; without it the support operations are unavailable.
+	Support SupportBundles
 }
 
 // Server serves the manager's API under auth.APIBase.
@@ -242,6 +246,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/platform/admin-credential"), change(AuditEntryActionAdminCredential))
 	mux.Handle(route(http.MethodPost, adminPasswordPath), change(AuditEntryActionAdminPasswordShown))
 	mux.Handle(route(http.MethodPut, adminPasswordPath), change(AuditEntryActionAdminPasswordReset))
+	mux.Handle(route(http.MethodPost, supportBundlePath), change(AuditEntryActionSupportBundleCreate))
+	mux.Handle(route(http.MethodDelete, supportBundlePath), change(AuditEntryActionSupportBundleDelete))
 	mux.Handle(route(http.MethodPut, auth.APIBase+"/node"), change(AuditEntryActionNodeSettings))
 	mux.Handle(route(http.MethodPut, auth.APIBase+"/cluster/address"), change(AuditEntryActionClusterAddress))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes/fingerprint"), withWriteDeadline(probeWriteTimeout, change(AuditEntryActionClusterNodeFingerprint)))

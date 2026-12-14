@@ -94,6 +94,9 @@ type fakeMachine struct {
 	memErr   error
 	// mounts are the file systems the node reports.
 	mounts []*machineapi.MountStat
+	// logChunks are the chunks Logs and Dmesg send; logErr fails Logs.
+	logChunks []string
+	logErr    error
 }
 
 // authorize admits a caller with a verified client certificate, as apid does, or with the admin role metadata that

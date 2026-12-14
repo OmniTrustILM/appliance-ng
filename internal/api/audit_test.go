@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
@@ -153,6 +155,9 @@ func (failingAudit) Write(audit.Entry) error { return errors.New("disk full") }
 func (failingAudit) Page(string, int) ([]audit.Entry, string, error) {
 	return nil, "", errors.New("disk gone")
 }
+func (failingAudit) Range(time.Time, time.Time, func(audit.Entry) error) error {
+	return errors.New("disk gone")
+}
 
 func TestAuditFailureStillAnswers(t *testing.T) {
 	h := newHarness(t)
@@ -247,5 +252,202 @@ func TestAuditKeepsTheHandlersDetails(t *testing.T) {
 	want := map[string]string{"name": "a", "code": "from-handler", "status": "409", "message": "Try again later."}
 	if !maps.Equal(e.Details, want) {
 		t.Errorf("details = %v, want %v", e.Details, want)
+	}
+}
+
+const auditExportPath = "/appliance/api/v1/audit/export"
+
+// exportedAudit is an audit log that fails a read of a range for which the audit entry of the export is not yet
+// written, as the newest entry.
+type exportedAudit struct {
+	*audit.Log
+	t *testing.T
+}
+
+func (a exportedAudit) Range(from, to time.Time, fn func(audit.Entry) error) error {
+	newest, err := a.Tail(1)
+	if err != nil || len(newest) != 1 || newest[0].Action != string(AuditEntryActionAuditExport) {
+		a.t.Errorf("the export started before its audit entry: %+v, %v", newest, err)
+	}
+	return a.Log.Range(from, to, fn)
+}
+
+// exportHarness has an Appliance and entries on three days of November 2026.
+func exportHarness(t *testing.T) (*harness, *session) {
+	t.Helper()
+	h := newHarness(t)
+	createAppliance(t, v1alpha1.SetupRestore)
+	s := h.signIn()
+	h.srv.deps.Audit = exportedAudit{Log: h.audit, t: t}
+	for _, e := range []audit.Entry{
+		{Time: time.Date(2026, 10, 31, 23, 59, 59, 0, time.UTC), User: "old", Action: "reboot", Result: "success"},
+		{Time: time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC), User: "admin", Action: "node-settings", Result: "success",
+			Paths: []string{"spec.dns", "spec.ntp"}, Details: map[string]string{"b": "2", "a": "1"}},
+		{Time: time.Date(2026, 11, 3, 23, 0, 0, 0, time.UTC), User: "=admin", Action: "reboot", Result: "failure",
+			Details: map[string]string{"message": "no, \"quote\""}},
+		{Time: time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC), User: "new", Action: "reboot", Result: "success"},
+	} {
+		if err := h.audit.Write(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h, s
+}
+
+func TestGetAuditExportJSONL(t *testing.T) {
+	h, s := exportHarness(t)
+	rec := h.request(http.MethodGet, auditExportPath+"?from=2026-11-01T00:00:00Z&to=2026-11-04T00:00:00Z", nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	if ct := rec.Header().Get("Content-Type"); ct != "application/x-ndjson" {
+		t.Errorf("Content-Type = %q, want application/x-ndjson", ct)
+	}
+	if got, want := rec.Header().Get("Content-Disposition"), `attachment; filename=appliance-audit-appliance.example.com-2026-11-01-2026-11-03.jsonl`; got != want {
+		t.Errorf("Content-Disposition = %q, want %q", got, want)
+	}
+	lines := strings.Split(strings.TrimSuffix(rec.Body.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("export = %q, want the two entries of the range", rec.Body)
+	}
+	var first, second audit.Entry
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil || first.User != "admin" || len(first.Paths) != 2 {
+		t.Errorf("first line = %q (%v), want the entry of 1 November", lines[0], err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &second); err != nil || second.User != "=admin" {
+		t.Errorf("second line = %q (%v), want the entry of 3 November", lines[1], err)
+	}
+	entry := h.entry(string(AuditEntryActionAuditExport))
+	want := map[string]string{"from": "2026-11-01T00:00:00Z", "to": "2026-11-04T00:00:00Z", "format": "jsonl"}
+	if entry.Result != string(Success) || !maps.Equal(entry.Details, want) {
+		t.Errorf("audit entry = %+v, want success with %v", entry, want)
+	}
+}
+
+func TestGetAuditExportCSV(t *testing.T) {
+	h, s := exportHarness(t)
+	rec := h.request(http.MethodGet, auditExportPath+"?from=2026-11-01T00:00:00Z&to=2026-11-04T00:00:00Z&format=csv", nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	if ct := rec.Header().Get("Content-Type"); ct != "text/csv" {
+		t.Errorf("Content-Type = %q, want text/csv", ct)
+	}
+	if got, want := rec.Header().Get("Content-Disposition"), `attachment; filename=appliance-audit-appliance.example.com-2026-11-01-2026-11-03.csv`; got != want {
+		t.Errorf("Content-Disposition = %q, want %q", got, want)
+	}
+	want := "time,user,action,result,paths,details\n" +
+		"2026-11-01T08:00:00Z,admin,node-settings,success,spec.dns;spec.ntp,a=1;b=2\n" +
+		"2026-11-03T23:00:00Z,'=admin,reboot,failure,,\"message=no, \"\"quote\"\"\"\n"
+	if got := rec.Body.String(); got != want {
+		t.Errorf("export =\n%s\nwant\n%s", got, want)
+	}
+	if got := h.entry(string(AuditEntryActionAuditExport)).Details["format"]; got != "csv" {
+		t.Errorf("audited format = %q, want csv", got)
+	}
+}
+
+func TestGetAuditExportIncludesLastDay(t *testing.T) {
+	h, s := exportHarness(t)
+	// The console sends the start of the day after the chosen end date, 3 November.
+	rec := h.request(http.MethodGet, auditExportPath+"?from=2026-11-03T00:00:00Z&to=2026-11-04T00:00:00Z", nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	if body := rec.Body.String(); !strings.Contains(body, `"user":"=admin"`) || strings.Contains(body, `"user":"new"`) {
+		t.Errorf("export = %q, want the entry at 23:00 and not the one at `to`", body)
+	}
+	if got, want := rec.Header().Get("Content-Disposition"), `attachment; filename=appliance-audit-appliance.example.com-2026-11-03-2026-11-03.jsonl`; got != want {
+		t.Errorf("Content-Disposition = %q, want %q", got, want)
+	}
+}
+
+func TestGetAuditExportBadRange(t *testing.T) {
+	h, s := exportHarness(t)
+	before := len(h.entries())
+	for _, q := range []string{
+		"from=2026-11-04T00:00:00Z&to=2026-11-04T00:00:00Z",
+		"from=2026-11-05T00:00:00Z&to=2026-11-04T00:00:00Z",
+		"from=2026-11-01T00:00:00Z&to=2026-11-04T00:00:00Z&format=xml",
+		"from=2026-11-01T00:00:00Z",
+		"to=2026-11-04T00:00:00Z",
+		"from=yesterday&to=2026-11-04T00:00:00Z",
+	} {
+		wantStatus(t, h.request(http.MethodGet, auditExportPath+"?"+q, nil, s), http.StatusBadRequest)
+	}
+	if after := len(h.entries()); after != before {
+		t.Errorf("refused exports wrote %d audit entries, want none", after-before)
+	}
+}
+
+func TestGetAuditExportWithoutAppliance(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	rec := h.request(http.MethodGet, auditExportPath+"?from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z", nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	if got, want := rec.Header().Get("Content-Disposition"), `attachment; filename=appliance-audit-appliance-2026-11-01-2026-11-01.jsonl`; got != want {
+		t.Errorf("Content-Disposition = %q, want %q", got, want)
+	}
+}
+
+func TestGetAuditExportAuditFailure(t *testing.T) {
+	h, s := exportHarness(t)
+	h.srv.deps.Audit = failingAudit{}
+	wantStatus(t, h.request(http.MethodGet, auditExportPath+"?from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z", nil, s), http.StatusInternalServerError)
+}
+
+func TestGetAuditExportNamesTheDaysOfTheRequestedZone(t *testing.T) {
+	h, s := exportHarness(t)
+	// 3 November in UTC+2, from midnight to the midnight after.
+	rec := h.request(http.MethodGet, auditExportPath+"?from=2026-11-03T00:00:00%2B02:00&to=2026-11-04T00:00:00%2B02:00", nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	if got, want := rec.Header().Get("Content-Disposition"), `attachment; filename=appliance-audit-appliance.example.com-2026-11-03-2026-11-03.jsonl`; got != want {
+		t.Errorf("Content-Disposition = %q, want %q", got, want)
+	}
+	// The entry at 23:00 UTC on 3 November is 01:00 on the 4th there, so it is outside the range.
+	if strings.Contains(rec.Body.String(), `"user":"=admin"`) {
+		t.Errorf("export = %q, want only the entries of the local day", rec.Body)
+	}
+	if got := h.entry(string(AuditEntryActionAuditExport)).Details["from"]; got != "2026-11-02T22:00:00Z" {
+		t.Errorf("audited from = %q, want it in UTC", got)
+	}
+}
+
+// failingRange is an audit log that gives one entry and then fails.
+type failingRange struct{ AuditStore }
+
+func (failingRange) Range(_, _ time.Time, fn func(audit.Entry) error) error {
+	if err := fn(audit.Entry{Time: time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC), User: "admin", Action: "reboot", Result: "success"}); err != nil {
+		return err
+	}
+	return errors.New("disk gone")
+}
+
+func TestGetAuditExportAbortsOnAMidStreamFailure(t *testing.T) {
+	for _, format := range []string{"jsonl", "csv"} {
+		t.Run(format, func(t *testing.T) {
+			h, s := exportHarness(t)
+			h.srv.deps.Audit = failingRange{h.audit}
+			h.handler = h.srv.Handler()
+			var rec *httptest.ResponseRecorder
+			var aborted any
+			func() {
+				defer func() { aborted = recover() }()
+				rec = h.request(http.MethodGet, auditExportPath+"?from=2026-11-01T00:00:00Z&to=2026-11-04T00:00:00Z&format="+format, nil, s)
+			}()
+			if aborted != http.ErrAbortHandler {
+				t.Errorf("handler ended with %v, want the connection aborted", aborted)
+			}
+			if got := strings.Count(h.logs.String(), "audit export failed"); got != 1 {
+				t.Errorf("the failure is logged %d times, want once: %s", got, h.logs)
+			}
+			if rec != nil && strings.Contains(rec.Body.String(), `"code"`) {
+				t.Errorf("an error was written into the file: %s", rec.Body)
+			}
+		})
+	}
+}
+
+func TestGetAuditExportRecordsFractionalBounds(t *testing.T) {
+	h, s := exportHarness(t)
+	rec := h.request(http.MethodGet, auditExportPath+"?from=2026-11-01T00:00:00.25Z&to=2026-11-04T00:00:00.5Z", nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	entry := h.entry(string(AuditEntryActionAuditExport))
+	if entry.Details["from"] != "2026-11-01T00:00:00.25Z" || entry.Details["to"] != "2026-11-04T00:00:00.5Z" {
+		t.Errorf("audit entry details = %v, want the bounds as asked", entry.Details)
 	}
 }

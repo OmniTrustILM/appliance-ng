@@ -10,6 +10,7 @@ import { PageWidth } from '../../components/PageWidth';
 import { Loading } from '../../components/Spinner';
 import { attempt, unreachable } from '../../setup/failure';
 import { useStatus, type Status } from '../dashboard/useStatus';
+import { SupportBundleCard } from './SupportBundleCard';
 
 type Action = 'reboot' | 'shutdown';
 type Outcome = { tone: 'success' | 'error'; text: string };
@@ -102,6 +103,7 @@ export function SystemPage() {
           </div>
         )}
       </Card>
+      <SupportBundleCard />
       {asking && (
         <ConfirmDialog
           title={actions[asking].title}

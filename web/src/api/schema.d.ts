@@ -321,6 +321,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download the audit entries of a time range
+         * @description The entries written from `from` up to, not including, `to`, oldest first, streamed as JSON lines or CSV with the header `time,user,action,result,paths,details`; paths are joined with `;`, details are `key=value` joined with `;`. The file name carries the dates of `from` and of the last included day, in the time zone offset of `from` and `to` as the client sent them. Every export is audited with its range and format before the first line is sent.
+         */
+        get: operations["getAuditExport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/support/bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The state of the support bundle
+         * @description The bundle of this manager: whether one is being collected, is ready, failed or does not exist, how far the collection is and, for a finished one, its file name and size. A bundle is kept for 24 hours.
+         */
+        get: operations["getSupportBundle"];
+        put?: never;
+        /**
+         * Collect a support bundle
+         * @description Starts collecting a bundle in the background and answers before it ends; a finished bundle is replaced. The bundle holds the appliance's configuration without secrets, the audit log, the state and logs of the cluster and the logs and state of the nodes. Every request is audited with its options. 409 when a bundle is being collected; 400 for an unknown window, or for `encrypt` while the manager has no support key.
+         */
+        post: operations["postSupportBundle"];
+        /**
+         * Delete the support bundle
+         * @description Deletes a finished bundle, or forgets a failed one. 409 while a bundle is being collected.
+         */
+        delete: operations["deleteSupportBundle"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/support/bundle/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download the support bundle
+         * @description The finished bundle, streamed. Every download is audited before the first byte is sent.
+         */
+        get: operations["getSupportBundleFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/readiness": {
         parameters: {
             query?: never;
@@ -1916,6 +1984,54 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SupportBundleRequest: {
+            /**
+             * @description How far back the logs, events and audit entries reach.
+             * @default 24h
+             * @enum {string}
+             */
+            window: "1h" | "6h" | "24h" | "all";
+            /**
+             * @description Whether the logs of the ILM platform's pods are included.
+             * @default false
+             */
+            includeIlmLogs: boolean;
+            /**
+             * @description Whether the bundle is encrypted to the support key; only when `encryptAvailable`.
+             * @default false
+             */
+            encrypt: boolean;
+        };
+        SupportBundleStatus: {
+            /** @enum {string} */
+            state: "none" | "running" | "ready" | "failed";
+            /**
+             * @description The part being collected; only while `running`.
+             * @enum {string}
+             */
+            step?: "appliance" | "audit" | "kubernetes" | "logs" | "talos";
+            progress: number;
+            /**
+             * Format: date-time
+             * @description When the bundle was started.
+             */
+            created?: string;
+            /**
+             * Format: int64
+             * @description The size of the finished bundle.
+             */
+            sizeBytes?: number;
+            /** @description The name of the finished bundle; only when `ready`. */
+            fileName?: string;
+            /** @description Why the collection failed; only when `failed`. */
+            error?: string;
+            /** @enum {string} */
+            window?: "1h" | "6h" | "24h" | "all";
+            includeIlmLogs?: boolean;
+            encrypted?: boolean;
+            /** @description Whether the manager holds a support key a bundle can be encrypted to. */
+            encryptAvailable: boolean;
+        };
         /** @enum {string} */
         BundleKind: "system" | "platform";
         UpdateFetch: {
@@ -2523,7 +2639,7 @@ export interface components {
             /** @description The signed-in user, or the existing account a sign-in attempt named; `system:manager` for what the manager did on its own, an expired kubeconfig revoked or a backup it started; empty otherwise. */
             user: string;
             /** @enum {string} */
-            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-test" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight";
+            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-test" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight" | "audit-export" | "support-bundle-create" | "support-bundle-download" | "support-bundle-delete";
             /**
              * @description `denied` when the request had a missing or wrong CSRF token or its session expired mid-request, `failure` when it was refused for another reason.
              * @enum {string}
@@ -3548,6 +3664,15 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /** @description The manager runs without support bundles. */
+        SupportUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description The target failed; the code is a fixed reason, never the target's error text. */
         TargetFailed: {
             headers: {
@@ -4018,6 +4143,136 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    getAuditExport: {
+        parameters: {
+            query: {
+                /** @description The start of the range, included. */
+                from: string;
+                /** @description The end of the range, not included; it must be after `from`. */
+                to: string;
+                /** @description The format of the file. */
+                format?: "jsonl" | "csv";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The audit entries of the range. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                    "text/csv": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    getSupportBundle: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 1 marks a read the console makes on its own, which does not keep the session from going idle. */
+                "X-Background-Refresh"?: "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the bundle. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportBundleStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SupportUnavailable"];
+        };
+    };
+    postSupportBundle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SupportBundleRequest"];
+            };
+        };
+        responses: {
+            /** @description The collection started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["SupportUnavailable"];
+        };
+    };
+    deleteSupportBundle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The bundle is deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["SupportUnavailable"];
+        };
+    };
+    getSupportBundleFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The bundle, a gzip-compressed tar archive, or an age file when it is encrypted. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["SupportUnavailable"];
         };
     };
     getReadiness: {

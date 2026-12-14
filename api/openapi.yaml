@@ -31,6 +31,8 @@ tags:
     description: The platform components that can be installed.
   - name: audit
     description: The audit log.
+  - name: support
+    description: The support bundle, a file of diagnostics for support.
   - name: certificate
     description: The appliance's TLS certificate and its built-in certificate authority.
   - name: platform
@@ -491,6 +493,167 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /audit/export:
+    get:
+      tags: [audit]
+      operationId: getAuditExport
+      summary: Download the audit entries of a time range
+      description: >-
+        The entries written from `from` up to, not including, `to`, oldest first, streamed as JSON lines or CSV with
+        the header `time,user,action,result,paths,details`; paths are joined with `;`, details are `key=value`
+        joined with `;`. The file name carries the dates of `from` and of the last included day, in the time zone
+        offset of `from` and `to` as the client sent them. Every export is audited with its range and format before
+        the first line is sent.
+      security:
+        - session: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: The start of the range, included.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          description: The end of the range, not included; it must be after `from`.
+          schema:
+            type: string
+            format: date-time
+        - name: format
+          in: query
+          required: false
+          description: The format of the file.
+          schema:
+            type: string
+            enum: [jsonl, csv]
+            default: jsonl
+      responses:
+        '200':
+          description: The audit entries of the range.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+                format: binary
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /support/bundle:
+    get:
+      tags: [support]
+      operationId: getSupportBundle
+      summary: The state of the support bundle
+      description: >-
+        The bundle of this manager: whether one is being collected, is ready, failed or does not exist, how far the
+        collection is and, for a finished one, its file name and size. A bundle is kept for 24 hours.
+      security:
+        - session: []
+      parameters:
+        - name: X-Background-Refresh
+          in: header
+          required: false
+          description: 1 marks a read the console makes on its own, which does not keep the session from going idle.
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: The state of the bundle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportBundleStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/SupportUnavailable'
+    post:
+      tags: [support]
+      operationId: postSupportBundle
+      summary: Collect a support bundle
+      description: >-
+        Starts collecting a bundle in the background and answers before it ends; a finished bundle is replaced.
+        The bundle holds the appliance's configuration without secrets, the audit log, the state and logs of the
+        cluster and the logs and state of the nodes. Every request is audited with its options. 409 when a bundle is
+        being collected; 400 for an unknown window, or for `encrypt` while the manager has no support key.
+      security:
+        - session: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupportBundleRequest'
+      responses:
+        '202':
+          description: The collection started.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SupportUnavailable'
+    delete:
+      tags: [support]
+      operationId: deleteSupportBundle
+      summary: Delete the support bundle
+      description: Deletes a finished bundle, or forgets a failed one. 409 while a bundle is being collected.
+      security:
+        - session: []
+      responses:
+        '204':
+          description: The bundle is deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SupportUnavailable'
+  /support/bundle/file:
+    get:
+      tags: [support]
+      operationId: getSupportBundleFile
+      summary: Download the support bundle
+      description: The finished bundle, streamed. Every download is audited before the first byte is sent.
+      security:
+        - session: []
+      responses:
+        '200':
+          description: The bundle, a gzip-compressed tar archive, or an age file when it is encrypted.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SupportUnavailable'
   /readiness:
     get:
       tags: [status]
@@ -2960,6 +3123,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    SupportUnavailable:
+      description: The manager runs without support bundles.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     TargetFailed:
       description: The target failed; the code is a fixed reason, never the target's error text.
       content:
@@ -2967,6 +3136,63 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
+    SupportBundleRequest:
+      type: object
+      properties:
+        window:
+          type: string
+          enum: ['1h', '6h', '24h', all]
+          default: 24h
+          description: How far back the logs, events and audit entries reach.
+        includeIlmLogs:
+          type: boolean
+          default: false
+          description: Whether the logs of the ILM platform's pods are included.
+        encrypt:
+          type: boolean
+          default: false
+          description: Whether the bundle is encrypted to the support key; only when `encryptAvailable`.
+    SupportBundleStatus:
+      type: object
+      required: [state, progress, encryptAvailable]
+      properties:
+        state:
+          type: string
+          enum: [none, running, ready, failed]
+          x-enum-varnames: [SupportStateNone, SupportStateRunning, SupportStateReady, SupportStateFailed]
+        step:
+          type: string
+          enum: [appliance, audit, kubernetes, logs, talos]
+          x-enum-varnames: [SupportStepAppliance, SupportStepAudit, SupportStepKubernetes, SupportStepLogs, SupportStepTalos]
+          description: The part being collected; only while `running`.
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        created:
+          type: string
+          format: date-time
+          description: When the bundle was started.
+        sizeBytes:
+          type: integer
+          format: int64
+          description: The size of the finished bundle.
+        fileName:
+          type: string
+          description: The name of the finished bundle; only when `ready`.
+        error:
+          type: string
+          description: Why the collection failed; only when `failed`.
+        window:
+          type: string
+          enum: ['1h', '6h', '24h', all]
+        includeIlmLogs:
+          type: boolean
+        encrypted:
+          type: boolean
+        encryptAvailable:
+          type: boolean
+          description: Whether the manager holds a support key a bundle can be encrypted to.
     BundleKind:
       type: string
       enum: [system, platform]
@@ -4071,7 +4297,8 @@ components:
             platform-update-start, platform-update, platform-rollback-start, system-update-start,
             system-update, cluster-address, cluster-node-fingerprint, cluster-node-probe, cluster-node-add,
             node-join, cluster-node-action, cluster-node-tags, cluster-shutdown, node-action, hsm-set, hsm-test,
-            hsm-preflight]
+            hsm-preflight, audit-export, support-bundle-create, support-bundle-download,
+            support-bundle-delete]
         result:
           type: string
           enum: [success, failure, denied]

@@ -90,6 +90,7 @@ A session ends after 30 minutes without activity or after 8 hours, and when the 
 The console shows the state of the appliance on its start page, the settings below, a system page and the audit log.
 The audit log lists every change with the user, the time, the action and the settings changed, never their values. It
 is kept as `audit.log` in `/var/mnt/data/appliance` on the node, rotated at 10 MB, 10 files kept.
+Its "Export" button downloads a range of days (see Troubleshooting).
 
 When a change needs a restart, the start page and the system page say so. Restart or shut down the node from the system
 page; on a cluster with several voting nodes, from the Cluster page (see Clusters).
@@ -440,6 +441,67 @@ node; the confirmation says so.
 - Passkeys are not offered; the administrator uses a password and an authenticator app. There is one role.
 - The CBOM repository is reachable only by ILM, so ILM's platform settings page shows it as not reachable from the
   browser.
+
+## Troubleshooting
+
+### Where to look first
+
+The start page shows what needs attention. The Components page shows whether each ILM component is ready. The Cluster
+page shows the state of every node. Start there before you collect anything.
+
+### Support bundle
+
+The System page has a "Support bundle" card. It collects the appliance's state and logs into one file for OmniTrust
+support.
+
+1. Choose how far back the logs go with "Logs of the last": "Last hour", "Last 6 hours", "Last 24 hours" or
+   "Everything still kept". The default is the last 24 hours.
+2. Leave "Include ILM application logs" on to add all logs of the ILM namespace, including PostgreSQL, RabbitMQ and
+   Keycloak. Turn it off if you do not want them in the file.
+3. Select "Create bundle". The card shows the step it is on: appliance state, audit log, Kubernetes objects, Talos
+   nodes and container logs.
+4. Select "Download" when the bundle is ready.
+
+The bundle holds the appliance's state, the audit log, Kubernetes objects, container logs and logs of the Talos nodes.
+It never holds Secrets, the recovery kit or disk keys. Passwords, keys and tokens found in logs are replaced with
+`<redacted>`. The file is a `.tar.gz`; you can open it and read it before you send it.
+
+Each log is cut to its newest 10 MB. The bundle holds at most 200 MB before compression: the appliance state, the
+audit log, the Kubernetes objects and the state and logs of the Talos nodes are collected first, and the container
+logs fill what remains, the most recently active pods first. Every cut is recorded in `manifest.json` in the bundle.
+
+If the release carries an OmniTrust support key, the card also offers "Encrypt for OmniTrust support". The file is then
+a `.tar.gz.age` that only OmniTrust support can open. Without that key the option is not shown.
+
+The appliance keeps one bundle at a time. It deletes the bundle after 24 hours, when you select "Delete", and when you
+create a new one. A bundle is not copied to the other nodes of a cluster, so it is not available while another node is
+the active manager.
+Send the downloaded file to OmniTrust support, for example with your support request.
+
+### Audit export
+
+The audit page has an "Export" button. The dialog "Export audit log" asks for "From" and "To" and a "Format": "JSON
+lines" or "CSV". The dates are days in your local time and the end date is included. The default is the last 30 days.
+
+### When the console is down
+
+Use the recovery kit. Its talosconfig reaches the Talos API on port 50000:
+
+- `talosctl support` collects a bundle of node logs and state.
+- `talosctl logs <service>` shows the log of one Talos service.
+- `talosctl dmesg` shows the kernel log.
+
+Pass the talosconfig with `--talosconfig`, and the node with `--nodes`. Its kubeconfig reaches the Kubernetes API, for
+example `kubectl logs -n <namespace> <pod>`.
+
+### Common problems
+
+| Symptom | Fix |
+|---|---|
+| A pod is in `ImagePullBackOff` | The node cannot pull the image. Check the Registries page for the credentials, and the Trusted CAs and Node pages for a private registry's CA and the proxy. On an offline appliance, check that the offline update file was installed. |
+| A connector is not registered | See the Components page. Connectors that implement only the v1 interface do not register on their own; see Limitations. |
+| Certificates fail or the logs show wrong times | The time is not in sync. Check the NTP servers on the Node page. |
+| The browser warns that the certificate does not match | The certificate does not cover the names you use. Upload a certificate that covers the node's and ILM's host names on the Certificate page. |
 
 ## Build
 
