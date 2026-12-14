@@ -399,8 +399,8 @@ func TestScrubRedactsTheWholeCookieHeader(t *testing.T) {
 		{`Cookie: session="opaque-tok-123"; theme=dark`, `Cookie: <redacted>`},
 		{"Set-Cookie: session=\"opaque-tok-123\"; Path=/\nnext", "Set-Cookie: <redacted>\nnext"},
 		{`{"Cookie":"session=\"opaque-tok-123\"; theme=dark","user":"admin"}`, `{"Cookie":"<redacted>","user":"admin"}`},
-		{`{"Set-Cookie":["session=\"opaque-tok-123\"; Path=/"],"user":"admin"}`, `{"Set-Cookie":["<redacted>"],"user":"admin"}`},
-		{`map[Cookie:[session="opaque-tok-123"] User:[admin]]`, `map[Cookie:[<redacted>] User:[admin]]`},
+		{`{"Set-Cookie":["session=\"opaque-tok-123\"; Path=/"],"user":"admin"}`, `{"Set-Cookie":"<redacted>","user":"admin"}`},
+		{`map[Cookie:[session="opaque-tok-123"] User:[admin]]`, `map[Cookie:"<redacted>" User:[admin]]`},
 	}
 	for _, tt := range tests {
 		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
@@ -427,6 +427,68 @@ func TestScrubReplacesAJSONScalarWithAString(t *testing.T) {
 	for _, tt := range tests {
 		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
 			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+		}
+	}
+}
+
+func TestScrubCookiesInLinearTime(t *testing.T) {
+	inputs := []string{
+		`{"reqs":[` + strings.Repeat(`{"Cookie":"sid=abc","path":"/x"},`, 2000) + `{}]}`,
+		strings.Repeat(`"cookie=a "`, 2000),
+		strings.Repeat(`{"Cookie":["sid=abc"],"path":"/x"},`, 2000),
+	}
+	for _, in := range inputs {
+		read := 0
+		saved := lineEnd
+		lineEnd = func(b []byte, from int) int {
+			end := saved(b, from)
+			read += end - from
+			return end
+		}
+		NewScrubber(nil).Scrub([]byte(in))
+		lineEnd = saved
+		if read > 4*len(in) {
+			t.Errorf("%d bytes read to find line ends in %d bytes of %.40q", read, len(in), in)
+		}
+	}
+}
+
+func TestScrubEndsACookieValueWithItsString(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{`{"msg":"Cookie: a=1","user":"keep","n":1}`, `{"msg":"Cookie: <redacted>","user":"keep","n":1}`},
+		{`time=1 msg="got Cookie: a=1" user=keep`, `time=1 msg="got Cookie: <redacted>" user=keep`},
+		{`{"msg":"{\"x\":\"Cookie: a=1\",\"user\":\"keep\"}"}`, `{"msg":"{\"x\":\"Cookie: <redacted>\",\"user\":\"keep\"}"}`},
+		{`Cookie: session="opaque-tok-123"; theme=dark`, `Cookie: <redacted>`},
+	}
+	for _, tt := range tests {
+		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+		}
+	}
+}
+
+func TestScrubRedactsBracketValuesWithinALine(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{`level=info password={"v":"S3CRET"} msg=ok`, `level=info password="<redacted>" msg=ok`},
+		{`level=info token=[S3CRET, S3CRET2] msg=ok`, `level=info token="<redacted>" msg=ok`},
+		{"level=info password=[S3CRET, S3CRET2 msg=ok\nnext", "level=info password=<redacted>\nnext"},
+	}
+	for _, tt := range tests {
+		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+		}
+	}
+}
+
+func TestScrubRedactsACookieCollectionWhole(t *testing.T) {
+	for _, in := range []string{
+		"cookie: [\n  sid=S3CRET]", `{"Cookie":["a=1","b=S3CRET"]}`, `Cookie: ["a=1", "b=S3CRET"]`,
+		`{"Set-Cookie":["session=first-S3CRET","refresh=second-S3CRET"]}`,
+		`{"log":"{\"Cookie\":[\"a=first-S3CRET\",\"b=second-S3CRET\"]}"}`,
+		`{"log":"{\"Set-Cookie\":[\"session=first-S3CRET\",\"refresh=second-S3CRET\"]}"}`,
+	} {
+		if out, _ := NewScrubber(nil).Scrub([]byte(in)); bytes.Contains(out, []byte("S3CRET")) {
+			t.Errorf("Scrub(%q) = %q, want the whole collection redacted", in, out)
 		}
 	}
 }

@@ -28,7 +28,7 @@ var (
 	pemBeginRe      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----`)
 	authorizationRe = regexp.MustCompile(`(?i)authorization["'\\]*\s*[:=]\s*[\["'\\]*(?:bearer|basic|token|apikey|api-key|digest|negotiate|ntlm|bot)\s+([^\s"'\\,;\]]+)`)
 	bearerRe        = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	cookieRe        = regexp.MustCompile(`(?i)\b(?:set-)?cookie["'\\]*\s*[:=]\s*(\[?)(\\?["']?)`)
+	cookieRe        = regexp.MustCompile(`(?i)\b(?:set-)?cookie(["'\\]*)\s*[:=]\s*(\[?)(\\?["']?)`)
 	base64PEMRe     = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/_=-]*`)
 	jwtRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	urlUserinfoRe   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s/]*)@`)
@@ -180,24 +180,60 @@ func groupMatches(re *regexp.Regexp, b []byte) []span {
 	return spans
 }
 
-// cookieSpans finds the whole value of every Cookie and Set-Cookie header: up to the end of the string that holds it,
-// the bracket of a header map or the end of the line. The quotes of cookie values do not end it.
+// cookieSpans finds the whole value of every Cookie and Set-Cookie header: a collection whole, and otherwise up to the
+// end of the string that holds it or of the line. The quotes of cookie values do not end it.
 func cookieSpans(b []byte) []span {
 	var spans []span
+	lastEnd := 0
 	for _, m := range cookieRe.FindAllSubmatchIndex(b, -1) {
-		start := m[1]
-		end := lineEnd(b, start)
-		switch {
-		case m[5] > m[4]:
-			end = quotedEnd(b, start, b[start-1], m[5]-m[4] == 2)
-		case m[3] > m[2]:
-			if i := bytes.IndexByte(b[start:end], ']'); i >= 0 {
-				end = start + i
-			}
+		if m[4] < lastEnd {
+			continue
 		}
-		spans = append(spans, span{start: start, end: end})
+		sp := cookieValue(b, m)
+		spans = append(spans, sp)
+		lastEnd = max(sp.end, m[1])
 	}
 	return spans
+}
+
+// cookieValue returns the value of the cookieRe match m.
+func cookieValue(b []byte, m []int) span {
+	if m[5] > m[4] {
+		if sp, ok := collectionSpan(b, m[0], m[4], bytes.IndexByte(b[m[2]:m[3]], '\\') >= 0); ok {
+			return sp
+		}
+	}
+	start := m[1]
+	if m[7] > m[6] {
+		return span{start: start, end: quotedEnd(b, start, b[start-1], m[7]-m[6] == 2)}
+	}
+	return span{start: start, end: cookieEnd(b, start)}
+}
+
+// cookieEnd returns where an unquoted cookie value ends: at the end of its line, or at a quote that does not follow
+// '=', which closes the string the header is written in. A quote after '=' opens a quoted cookie value, which is
+// skipped.
+func cookieEnd(b []byte, start int) int {
+	for i := start; i < len(b); i++ {
+		c := b[i]
+		escaped := c == '\\' && i+1 < len(b) && b[i+1] == '"'
+		switch {
+		case c == '\n' || c == '\r':
+			return i
+		case c != '"' && c != '\'' && !escaped:
+			continue
+		case i == start || b[i-1] != '=':
+			return i
+		case escaped:
+			i = quotedEnd(b, i+2, '"', true) + 1
+		default:
+			i = quotedEnd(b, i+1, c, false)
+		}
+		if i < len(b) && b[i] == '\n' {
+			return i
+		}
+	}
+	return len(b)
 }
 
 // base64PEMSpans finds base64-encoded PEM private keys, as kubeconfig and talosconfig embed them.
@@ -246,12 +282,18 @@ func valueSpan(b []byte, m []int) span {
 	if sp, ok := jsonScalarSpan(b, m); ok {
 		return sp
 	}
-	if start < len(b) && (b[start] == '{' || b[start] == '[') {
+	bracket := start < len(b) && (b[start] == '{' || b[start] == '[')
+	if bracket {
 		if sp, ok := collectionSpan(b, m[2], start, b[m[3]] == '\\'); ok {
 			return sp
 		}
 	}
-	if !plainScalar(b, m[2], m[3], start) {
+	plain := plainScalar(b, m[2], m[3], start)
+	switch {
+	case bracket && !plain:
+		// What follows a bracket that does not close may still be inside it.
+		return span{start: start, end: lineEnd(b, start)}
+	case !plain:
 		return span{start: start, end: valueEnd(b, start)}
 	}
 	sp := span{start: start, end: lineEnd(b, start)}
@@ -273,8 +315,11 @@ func quotedSpan(b []byte, keyStart, start int, escaped bool) span {
 	if escaped {
 		return span{start: start, end: end}
 	}
-	keyColumn := column(b, keyStart)
+	keyColumn := -1
 	for end < len(b) && b[end] == '\n' {
+		if keyColumn < 0 {
+			keyColumn = column(b, keyStart)
+		}
 		next, ok := nextLine(b, end, keyColumn)
 		if !ok {
 			break
@@ -286,10 +331,15 @@ func quotedSpan(b []byte, keyStart, start int, escaped bool) span {
 
 // collectionSpan returns the object or array value that opens at start, replaced with a string so that JSON stays
 // valid; inString says it is itself escaped inside a JSON string. It reports false for a bracket that is not closed
-// by the value's last line or the line after it, or that is followed by more of the value.
+// by the value's last line or the line after it, or that is followed by more of the value: anything but a comma, a
+// closing bracket or the end of the line, or blanks when the value is all on one line.
 func collectionSpan(b []byte, keyStart, start int, inString bool) (span, bool) {
-	end, ok := collectionEnd(b, start, inString, column(b, keyStart))
-	if !ok || !valueEndsAt(b, end) {
+	end, ok := collectionEnd(b, start, inString, keyStart)
+	if !ok {
+		return span{}, false
+	}
+	blankFollows := end < len(b) && (b[end] == ' ' || b[end] == '\t') && !bytes.ContainsAny(b[start:end], "\r\n")
+	if !valueEndsAt(b, end) && !blankFollows {
 		return span{}, false
 	}
 	return span{start: start, end: end, marker: stringMarker(inString)}, true
@@ -392,7 +442,10 @@ func column(b []byte, pos int) int {
 	return pos - (bytes.LastIndexByte(b[:pos], '\n') + 1)
 }
 
-func lineEnd(b []byte, from int) int {
+// lineEnd returns where the line that from lies in ends; a variable so that tests can count the bytes read.
+var lineEnd = endOfLine
+
+func endOfLine(b []byte, from int) int {
 	for i := from; i < len(b); i++ {
 		if b[i] == '\n' || b[i] == '\r' {
 			return i
@@ -441,11 +494,11 @@ func quotedEnd(b []byte, start int, quote byte, escaped bool) int {
 }
 
 // collectionEnd returns where the JSON or YAML flow object or array that opens at start ends, past its closing
-// bracket, and whether it closes on a line of its value, indented more than keyColumn, or on the line after the last
-// one. Brackets in its strings do not count; inString says it is itself escaped inside a JSON string, so that its
+// bracket, and whether it closes on a line of its value, indented more than its key, which starts at keyStart, or on
+// the line after the last one. Brackets in its strings do not count; inString says it is itself escaped inside a JSON string, so that its
 // strings are quoted with a backslash and a quote.
-func collectionEnd(b []byte, start int, inString bool, keyColumn int) (int, bool) {
-	depth, lastLine := 0, false
+func collectionEnd(b []byte, start int, inString bool, keyStart int) (int, bool) {
+	depth, lastLine, keyColumn := 0, false, -1
 	for i := start; i < len(b); i++ {
 		switch c := b[i]; {
 		case c == '{' || c == '[':
@@ -459,6 +512,9 @@ func collectionEnd(b []byte, start int, inString bool, keyColumn int) (int, bool
 		case c == '\r' || c == '\n':
 			if lastLine {
 				return i, false
+			}
+			if keyColumn < 0 {
+				keyColumn = column(b, keyStart)
 			}
 			next, ok := nextLine(b, i, keyColumn)
 			lastLine = !ok
