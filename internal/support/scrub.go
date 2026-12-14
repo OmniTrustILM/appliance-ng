@@ -223,12 +223,12 @@ func groupMatches(re *regexp.Regexp, b []byte) []span {
 // end of the string that holds it or of the line. The quotes of cookie values do not end it.
 func cookieSpans(b []byte) []span {
 	var spans []span
-	lastEnd := 0
+	lastEnd, budget := 0, jsonCollectionBudget(b)
 	for _, m := range cookieRe.FindAllSubmatchIndex(b, -1) {
 		if m[4] < lastEnd {
 			continue
 		}
-		sp := cookieValue(b, m)
+		sp := cookieValue(b, m, &budget)
 		spans = append(spans, sp)
 		lastEnd = max(sp.end, m[1])
 	}
@@ -236,9 +236,9 @@ func cookieSpans(b []byte) []span {
 }
 
 // cookieValue returns the value of the cookieRe match m.
-func cookieValue(b []byte, m []int) span {
+func cookieValue(b []byte, m []int, budget *int) span {
 	if m[5] > m[4] {
-		return headerList(b, m)
+		return headerList(b, m, budget)
 	}
 	start := m[1]
 	if m[7] > m[6] {
@@ -302,12 +302,12 @@ func backslashesBefore(b []byte, i, from int) int {
 // list whole.
 func authListSpans(b []byte) []span {
 	var spans []span
-	lastEnd := 0
+	lastEnd, budget := 0, jsonCollectionBudget(b)
 	for _, m := range authListRe.FindAllSubmatchIndex(b, -1) {
 		if m[4] < lastEnd {
 			continue
 		}
-		sp := headerList(b, m)
+		sp := headerList(b, m, &budget)
 		spans = append(spans, sp)
 		lastEnd = sp.end
 	}
@@ -315,10 +315,17 @@ func authListSpans(b []byte) []span {
 }
 
 // headerList returns the list value of a header, which opens at m[4]; the quotes after the header's name, at m[2] to
-// m[3], tell whether it is escaped inside a JSON string. A list that is not a whole value is redacted as far as it was
-// read.
-func headerList(b []byte, m []int) span {
-	sp, _ := collectionSpan(b, m[0], m[4], bytes.IndexByte(b[m[2]:m[3]], '\\') >= 0)
+// m[3], tell whether it is quoted, and escaped inside a JSON string. A list that is not a whole value is redacted as far
+// as it was read.
+func headerList(b []byte, m []int, budget *int) span {
+	quotes := b[m[2]:m[3]]
+	inString := bytes.IndexByte(quotes, '\\') >= 0
+	if bytes.IndexByte(quotes, '"') >= 0 {
+		if sp, ok := jsonCollectionSpan(b, m[4], inString, budget); ok {
+			return sp
+		}
+	}
+	sp, _ := collectionSpan(b, m[0], m[4], inString)
 	return sp
 }
 
@@ -384,8 +391,7 @@ func base64PEMSpans(b []byte) []span {
 func keyValueSpans(b []byte) []span {
 	var spans []span
 	lastEnd := 0
-	// budget bounds the bytes read matching the brackets of JSON collections, so that the scan stays linear.
-	budget := 2*len(b) + jsonCollectionLimit
+	budget := jsonCollectionBudget(b)
 	for _, m := range keyValueRe.FindAllSubmatchIndex(b, -1) {
 		// The quote of the value of a quoted key, which may be on another line, or of an unquoted key.
 		if m[4] < 0 {
@@ -438,8 +444,10 @@ func valueSpan(b []byte, m []int, budget *int) span {
 		return sp
 	}
 	if start < len(b) && (b[start] == '{' || b[start] == '[') {
-		if sp, ok := jsonCollectionSpan(b, m, start, budget); ok {
-			return sp
+		if b[m[3]] == '"' || b[m[3]] == '\\' {
+			if sp, ok := jsonCollectionSpan(b, start, b[m[3]] == '\\', budget); ok {
+				return sp
+			}
 		}
 		sp, ok := collectionSpan(b, keyStart, start, b[m[3]] == '\\')
 		if !ok {
@@ -551,15 +559,18 @@ func stringMarker(inString bool) string {
 // jsonCollectionLimit bounds how far the brackets of a quoted key's object or array are matched.
 const jsonCollectionLimit = 64 << 10
 
-// jsonCollectionSpan returns the object or array value that opens at start of the quoted key of the keyValueRe match
-// m, replaced with a string so that JSON stays valid. It matches brackets outside strings whatever the lines and their
-// indentation, and reports false when the brackets do not close within jsonCollectionLimit bytes or the budget left,
-// which it charges with the bytes it reads, or when more of the value follows.
-func jsonCollectionSpan(b []byte, m []int, start int, budget *int) (span, bool) {
-	inString := b[m[3]] == '\\'
-	if b[m[3]] != '"' && !inString {
-		return span{}, false
-	}
+// jsonCollectionBudget returns how many bytes the JSON collections of b may read in all, so that matching their
+// brackets keeps a scan of b linear.
+func jsonCollectionBudget(b []byte) int {
+	return 2*len(b) + jsonCollectionLimit
+}
+
+// jsonCollectionSpan returns the object or array value of a quoted key that opens at start, replaced with a string so
+// that JSON stays valid; inString says it is itself escaped inside a JSON string. It matches brackets outside strings
+// whatever the lines and their indentation, and reports false when the brackets do not close within
+// jsonCollectionLimit bytes or the budget left, which it charges with the bytes it reads, or when more of the value
+// follows.
+func jsonCollectionSpan(b []byte, start int, inString bool, budget *int) (span, bool) {
 	depth, stop := 0, min(len(b), start+jsonCollectionLimit, start+*budget)
 	for i := start; i < stop; i++ {
 		switch c := b[i]; {

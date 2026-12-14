@@ -703,3 +703,17 @@ func TestScrubRedactsAJSONCollectionWhateverItsIndentation(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubRedactsAMultiLineHeaderListInJSON(t *testing.T) {
+	for _, header := range []string{"Cookie", "Set-Cookie", "Authorization", "Proxy-Authorization"} {
+		for _, in := range []string{
+			"{\"" + header + "\":[\n\"session=FIRSTSECRET\",\n\"refresh=SECONDSECRET\"\n],\"user\":\"admin\"}",
+			"{\n\t\"" + header + "\": [\n\t\"Bearer FIRSTSECRET\",\n\t\"Basic SECONDSECRET\"\n\t],\n\t\"user\": \"admin\"\n}",
+		} {
+			out, _ := NewScrubber(nil).Scrub([]byte(in))
+			if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("admin")) || !json.Valid(out) {
+				t.Errorf("Scrub(%q) = %q, want the list redacted in valid JSON", in, out)
+			}
+		}
+	}
+}
