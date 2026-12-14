@@ -32,14 +32,19 @@ export function RestoreTestDialog({ onRecorded, onCancel }: Readonly<{ onRecorde
     onRecorded();
   }
 
+  // A request under way decides how the dialog closes.
+  function cancel() {
+    if (!busy) onCancel();
+  }
+
   return (
-    <Dialog title="Record a restore test" onCancel={onCancel}>
+    <Dialog title="Record a restore test" onCancel={cancel}>
       <form onSubmit={(event) => void submit(event)}>
         <p className="mb-4 text-content-muted">I restored a backup of this appliance onto another appliance and it worked.</p>
         {error && <Alert tone="error">{error}</Alert>}
         <Field label="Date of the restore test" name="testedAt" type="date" value={day} max={today} required onChange={(event) => setDay(event.target.value)} />
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
+          <Button type="button" variant="secondary" disabled={busy} onClick={cancel}>Cancel</Button>
           <Button type="submit" busy={busy}>Record the test</Button>
         </div>
       </form>
