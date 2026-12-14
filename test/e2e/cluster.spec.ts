@@ -10,8 +10,9 @@ test('node encryption', async ({ console: page }) => {
   await signIn(page);
   await page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Cluster', exact: true }).click();
   const toggle = page.getByRole('button', { name: `Show details of ${input('E2E_HOST_NAME')}`, exact: true });
-  await toggle.click();
+  // The button is named Hide details once it is open, so the details are found before the click.
   const details = page.locator(`[id="${await toggle.getAttribute('aria-controls')}"]`);
+  await toggle.click();
   if (encryption === 'tpm') {
     await expect(details.getByText('TPM', { exact: true })).toBeVisible();
     await expect(details).not.toContainText(NOT_PROTECTED);
