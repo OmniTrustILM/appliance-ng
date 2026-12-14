@@ -486,7 +486,7 @@ func keyName(raw []byte) string {
 		switch {
 		case i == len(raw):
 		case raw[i] == 'u' && i+4 < len(raw):
-			r, _ := strconv.ParseUint(string(raw[i+1:i+5]), 16, 32)
+			r, _ := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
 			name.WriteRune(rune(r))
 			i += 4
 		default:
