@@ -138,7 +138,7 @@ type Collector struct {
 	d CollectorDeps
 
 	mu      sync.Mutex
-	base    context.Context
+	stop    <-chan struct{}
 	status  Status
 	path    string
 	partial string
@@ -161,12 +161,12 @@ func NewCollector(d CollectorDeps) *Collector {
 	if d.Timeout <= 0 {
 		d.Timeout = collectTimeout
 	}
-	return &Collector{d: d, base: context.Background(), status: Status{State: StateNone}}
+	return &Collector{d: d, status: Status{State: StateNone}}
 }
 
-// Start begins a bundle and returns; the bundle is collected on the context of Run, never on ctx. A finished
-// bundle is replaced; one that cannot be removed is kept and nothing is started.
-func (c *Collector) Start(_ context.Context, o Options) error {
+// Start begins a bundle and returns; the bundle outlives ctx and stops when Run does. A finished bundle is replaced;
+// one that cannot be removed is kept and nothing is started.
+func (c *Collector) Start(ctx context.Context, o Options) error {
 	if o.Window == "" {
 		o.Window = defaultWindow
 	}
@@ -188,7 +188,18 @@ func (c *Collector) Start(_ context.Context, o Options) error {
 	}
 	c.status = Status{State: StateRunning, Step: StepAppliance, Progress: progressOf[StepAppliance], Created: now, Options: o}
 	c.d.Log.Info("support bundle started", "window", o.Window, "includeIlmLogs", o.IncludeILMLogs, "encrypt", o.Encrypt)
-	go c.collect(c.base, o, w, now)
+	bundle, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	go func(stop <-chan struct{}) {
+		select {
+		case <-stop:
+			cancel()
+		case <-bundle.Done():
+		}
+	}(c.stop)
+	go func() {
+		defer cancel()
+		c.collect(bundle, o, w, now)
+	}()
 	return nil
 }
 
@@ -234,10 +245,10 @@ func (c *Collector) Delete() error {
 }
 
 // Run removes the partial files of interrupted bundles, adopts a finished one and deletes the bundle once it
-// expires. Bundles started after Run are collected on ctx.
+// expires. Bundles started after Run stop when ctx ends.
 func (c *Collector) Run(ctx context.Context) error {
 	c.mu.Lock()
-	c.base = ctx
+	c.stop = ctx.Done()
 	c.adoptLocked()
 	c.mu.Unlock()
 	c.expire()

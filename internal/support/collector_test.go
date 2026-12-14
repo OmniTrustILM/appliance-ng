@@ -759,3 +759,31 @@ func TestCollectorKeepsABundleItCannotRemove(t *testing.T) {
 		t.Errorf("the bundle is still there: %v", err)
 	}
 }
+
+func TestCollectorStopsABundleWhenTheManagerStops(t *testing.T) {
+	d := testDeps(t, "x\n")
+	d.Known = func(ctx context.Context) ([][]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	stale := filepath.Join(d.Dir, "appliance-support-ilm-20261214T100000Z.tar.gz.partial")
+	if err := os.WriteFile(stale, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCollector(d)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = c.Run(ctx) }()
+	// Run has started once it removed the stale partial file.
+	waitFor(t, "the collector to run", func() bool {
+		_, err := os.Stat(stale)
+		return os.IsNotExist(err)
+	})
+	if err := c.Start(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if st := waitSettled(t, c); st.State != StateFailed {
+		t.Errorf("status = %+v, want failed once the manager stopped", st)
+	}
+}
