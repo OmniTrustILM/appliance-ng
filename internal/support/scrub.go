@@ -201,45 +201,64 @@ func keyValueSpans(b []byte) []span {
 	var spans []span
 	lastEnd := 0
 	for _, m := range keyValueRe.FindAllSubmatchIndex(b, -1) {
-		start, quote, escaped := m[1], byte(0), false
+		start := m[1]
 		if m[4] >= 0 {
 			start = m[5]
-			quote = b[start-1]
-			escaped = m[5]-m[4] == 2
 		}
 		// A value that starts inside one already redacted, such as a block scalar's body, is skipped as replaceSpans
 		// would skip it; measuring it would make nested block scalars quadratic.
 		if start < lastEnd || !IsSecretKey(string(b[m[2]:m[3]])) {
 			continue
 		}
-		sp := span{start: start}
-		switch {
-		case quote != 0:
-			sp.end = quotedEnd(b, start, quote, escaped, false)
-			if !escaped && sp.end < len(b) && b[sp.end] == '\n' {
-				if limit := continuationEnd(b, m[2], sp.end); limit > sp.end {
-					sp.end = quotedEnd(b[:limit], start, quote, false, true)
-				}
-			}
-		case start < len(b) && (b[start] == '{' || b[start] == '['):
-			inString := b[m[3]] == '\\'
-			sp.end, sp.marker = collectionEnd(b, start, inString), `"`+redacted+`"`
-			if inString {
-				sp.marker = `\"` + redacted + `\"`
-			}
-		case plainScalar(b, m[2], m[3], m[1]):
-			eol := lineEnd(b, start)
-			sp.end = continuationEnd(b, m[2], eol)
-			if eol == start {
-				sp.marker = " " + redacted
-			}
-		default:
-			sp.end = valueEnd(b, start)
-		}
+		sp := valueSpan(b, m)
 		spans = append(spans, sp)
 		lastEnd = sp.end
 	}
 	return spans
+}
+
+// valueSpan returns the value of the keyValueRe match m.
+func valueSpan(b []byte, m []int) span {
+	if m[4] >= 0 {
+		return quotedSpan(b, m[2], m[5], m[5]-m[4] == 2)
+	}
+	start := m[1]
+	switch {
+	case start < len(b) && (b[start] == '{' || b[start] == '['):
+		return collectionSpan(b, start, b[m[3]] == '\\')
+	case plainScalar(b, m[2], m[3], start):
+		eol := lineEnd(b, start)
+		sp := span{start: start, end: continuationEnd(b, m[2], eol)}
+		if eol == start {
+			sp.marker = " " + redacted
+		}
+		return sp
+	default:
+		return span{start: start, end: valueEnd(b, start)}
+	}
+}
+
+// quotedSpan returns the quoted value that starts at start, after its quote, of the key that starts at keyStart. A
+// YAML value with no closing quote on its line goes on over the lines indented more than its key.
+func quotedSpan(b []byte, keyStart, start int, escaped bool) span {
+	quote := b[start-1]
+	end := quotedEnd(b, start, quote, escaped, false)
+	if !escaped && end < len(b) && b[end] == '\n' {
+		if limit := continuationEnd(b, keyStart, end); limit > end {
+			end = quotedEnd(b[:limit], start, quote, false, true)
+		}
+	}
+	return span{start: start, end: end}
+}
+
+// collectionSpan returns the object or array value that opens at start, replaced with a string so that JSON stays
+// valid; inString says it is itself escaped inside a JSON string.
+func collectionSpan(b []byte, start int, inString bool) span {
+	marker := `"` + redacted + `"`
+	if inString {
+		marker = `\"` + redacted + `\"`
+	}
+	return span{start: start, end: collectionEnd(b, start, inString), marker: marker}
 }
 
 // plainScalar reports whether an unquoted value is a YAML plain scalar or a line-leading

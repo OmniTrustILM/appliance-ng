@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -50,6 +51,9 @@ func ParseWindow(name string, now time.Time) (Window, error) {
 }
 
 const redactedField = redacted
+
+// kubernetesDir is the directory of a bundle that holds the Kubernetes objects.
+const kubernetesDir = "kubernetes/"
 
 type customResource struct {
 	gvr  schema.GroupVersionResource
@@ -107,86 +111,51 @@ func (k KubeSource) CollectObjects(ctx context.Context, a *Archive, w Window) {
 func (k KubeSource) objectSets(w Window) []objectSet {
 	core, apps := k.Kube.CoreV1(), k.Kube.AppsV1()
 	sets := []objectSet{
-		{"nodes", false, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := core.Nodes().List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list nodes: %w", err)
-			}
-			return toMaps(l.Items)
-		}},
-		{"pods", true, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := core.Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list pods: %w", err)
-			}
-			return toMaps(l.Items)
-		}},
-		{"events", true, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := core.Events(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list events: %w", err)
-			}
-			var inWindow []corev1.Event
-			for _, e := range l.Items {
-				if w.Since == nil || !eventTime(e).Before(*w.Since) {
-					inWindow = append(inWindow, e)
-				}
-			}
-			return toMaps(inWindow)
-		}},
-		{"deployments", true, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := apps.Deployments(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list deployments: %w", err)
-			}
-			return toMaps(l.Items)
-		}},
-		{"statefulsets", true, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := apps.StatefulSets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list statefulsets: %w", err)
-			}
-			return toMaps(l.Items)
-		}},
-		{"daemonsets", true, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := apps.DaemonSets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list daemonsets: %w", err)
-			}
-			return toMaps(l.Items)
-		}},
-		{"services", true, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := core.Services(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list services: %w", err)
-			}
-			return toMaps(l.Items)
-		}},
-		{"persistentvolumeclaims", true, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := core.PersistentVolumeClaims(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list persistentvolumeclaims: %w", err)
-			}
-			return toMaps(l.Items)
-		}},
-		{"pvs", false, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := core.PersistentVolumes().List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list persistentvolumes: %w", err)
-			}
-			return toMaps(l.Items)
-		}},
+		{"nodes", false, listed("nodes", core.Nodes().List, func(l *corev1.NodeList) []corev1.Node { return l.Items })},
+		{"pods", true, listed("pods", core.Pods(metav1.NamespaceAll).List, func(l *corev1.PodList) []corev1.Pod { return l.Items })},
+		{"events", true, listed("events", core.Events(metav1.NamespaceAll).List, func(l *corev1.EventList) []corev1.Event {
+			return eventsIn(l.Items, w)
+		})},
+		{"deployments", true, listed("deployments", apps.Deployments(metav1.NamespaceAll).List,
+			func(l *appsv1.DeploymentList) []appsv1.Deployment { return l.Items })},
+		{"statefulsets", true, listed("statefulsets", apps.StatefulSets(metav1.NamespaceAll).List,
+			func(l *appsv1.StatefulSetList) []appsv1.StatefulSet { return l.Items })},
+		{"daemonsets", true, listed("daemonsets", apps.DaemonSets(metav1.NamespaceAll).List,
+			func(l *appsv1.DaemonSetList) []appsv1.DaemonSet { return l.Items })},
+		{"services", true, listed("services", core.Services(metav1.NamespaceAll).List,
+			func(l *corev1.ServiceList) []corev1.Service { return l.Items })},
+		{"persistentvolumeclaims", true, listed("persistentvolumeclaims", core.PersistentVolumeClaims(metav1.NamespaceAll).List,
+			func(l *corev1.PersistentVolumeClaimList) []corev1.PersistentVolumeClaim { return l.Items })},
+		{"pvs", false, listed("persistentvolumes", core.PersistentVolumes().List,
+			func(l *corev1.PersistentVolumeList) []corev1.PersistentVolume { return l.Items })},
 	}
 	for _, cr := range kubeCustomResources {
-		sets = append(sets, objectSet{cr.gvr.Resource, true, func(ctx context.Context) ([]map[string]any, error) {
-			l, err := k.Dynamic.Resource(cr.gvr).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list %s: %w", cr.gvr.Resource, err)
-			}
-			return toMaps(l.Items)
-		}})
+		sets = append(sets, objectSet{cr.gvr.Resource, true, listed(cr.gvr.Resource, k.Dynamic.Resource(cr.gvr).Namespace(metav1.NamespaceAll).List,
+			func(l *unstructured.UnstructuredList) []unstructured.Unstructured { return l.Items })})
 	}
 	return sets
+}
+
+// listed returns the function that lists the objects called what with list, and converts the items it keeps of them.
+func listed[L any, T any](what string, list func(context.Context, metav1.ListOptions) (L, error), items func(L) []T) func(context.Context) ([]map[string]any, error) {
+	return func(ctx context.Context) ([]map[string]any, error) {
+		l, err := list(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("list %s: %w", what, err)
+		}
+		return toMaps(items(l))
+	}
+}
+
+// eventsIn returns the events of the window w.
+func eventsIn(events []corev1.Event, w Window) []corev1.Event {
+	var inWindow []corev1.Event
+	for _, e := range events {
+		if w.Since == nil || !eventTime(e).Before(*w.Since) {
+			inWindow = append(inWindow, e)
+		}
+	}
+	return inWindow
 }
 
 // collectConfigMapNames lists the ConfigMaps by their metadata only, so that no data is ever read.
@@ -203,13 +172,13 @@ func (k KubeSource) collectConfigMapNames(ctx context.Context, a *Archive) {
 	for _, ns := range sortedKeys(byNamespace) {
 		names := byNamespace[ns]
 		sort.Strings(names)
-		addJSON(a, "kubernetes/"+ns+"/configmaps.json", names)
+		addJSON(a, kubernetesDir+ns+"/configmaps.json", names)
 	}
 }
 
 func writeObjects(a *Archive, set objectSet, items []map[string]any) {
 	if !set.namespaced {
-		addJSON(a, "kubernetes/"+set.file+".json", items)
+		addJSON(a, kubernetesDir+set.file+".json", items)
 		return
 	}
 	byNamespace := map[string][]map[string]any{}
@@ -218,7 +187,7 @@ func writeObjects(a *Archive, set objectSet, items []map[string]any) {
 		byNamespace[ns] = append(byNamespace[ns], item)
 	}
 	for _, ns := range sortedKeys(byNamespace) {
-		addJSON(a, "kubernetes/"+ns+"/"+set.file+".json", byNamespace[ns])
+		addJSON(a, kubernetesDir+ns+"/"+set.file+".json", byNamespace[ns])
 	}
 }
 
@@ -270,11 +239,7 @@ func cleanObject(m map[string]any) map[string]any {
 func redactInline(v any) {
 	switch x := v.(type) {
 	case map[string]any:
-		if name, ok := x["name"].(string); ok && IsSecretKey(name) {
-			if _, has := x["value"]; has {
-				x["value"] = redactedField
-			}
-		}
+		redactSecretValue(x)
 		for key, child := range x {
 			if (key == "data" || key == "stringData") && child != nil {
 				x[key] = redactedField
@@ -285,6 +250,15 @@ func redactInline(v any) {
 	case []any:
 		for _, child := range x {
 			redactInline(child)
+		}
+	}
+}
+
+// redactSecretValue redacts the value of an entry, such as an environment variable, whose name is that of a secret.
+func redactSecretValue(entry map[string]any) {
+	if name, ok := entry["name"].(string); ok && IsSecretKey(name) {
+		if _, has := entry["value"]; has {
+			entry["value"] = redactedField
 		}
 	}
 }
@@ -327,7 +301,7 @@ func addPodSummary(a *Archive, items []map[string]any) {
 		}
 		summaries = append(summaries, summarize(pod))
 	}
-	addJSON(a, "kubernetes/pods.json", summaries)
+	addJSON(a, kubernetesDir+"pods.json", summaries)
 }
 
 func summarize(pod corev1.Pod) podSummary {
@@ -358,7 +332,6 @@ func (k KubeSource) CollectLogs(ctx context.Context, a *Archive, w Window, inclu
 		a.Error("logs", fmt.Errorf("list pods: %w", err))
 		return
 	}
-	now := time.Now()
 	notReady := k.notReadyNodes(ctx, a, l.Items)
 	var pods []corev1.Pod
 	for _, pod := range l.Items {
@@ -366,6 +339,16 @@ func (k KubeSource) CollectLogs(ctx context.Context, a *Archive, w Window, inclu
 			pods = append(pods, pod)
 		}
 	}
+	sortByActivity(pods, time.Now())
+	for _, pod := range pods {
+		if !k.collectPodLogs(ctx, a, w, pod) {
+			return
+		}
+	}
+}
+
+// sortByActivity sorts pods by when they were last active, the most recent first, and then by creation.
+func sortByActivity(pods []corev1.Pod, now time.Time) {
 	active := make(map[string]time.Time, len(pods))
 	for _, pod := range pods {
 		active[pod.Namespace+"/"+pod.Name] = lastActivity(pod, now)
@@ -377,22 +360,26 @@ func (k KubeSource) CollectLogs(ctx context.Context, a *Archive, w Window, inclu
 		}
 		return pods[i].CreationTimestamp.After(pods[j].CreationTimestamp.Time)
 	})
-	for _, pod := range pods {
-		restarts := map[string]int32{}
-		for _, c := range append(append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...), pod.Status.ContainerStatuses...) {
-			restarts[c.Name] = c.RestartCount
+}
+
+// collectPodLogs adds the logs of every container of pod, and the previous log of each that restarted. It returns
+// false once ctx ends, recording that as an error.
+func (k KubeSource) collectPodLogs(ctx context.Context, a *Archive, w Window, pod corev1.Pod) bool {
+	restarts := map[string]int32{}
+	for _, c := range append(append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...), pod.Status.ContainerStatuses...) {
+		restarts[c.Name] = c.RestartCount
+	}
+	for _, c := range append(append([]corev1.Container{}, pod.Spec.InitContainers...), pod.Spec.Containers...) {
+		if ctx.Err() != nil {
+			a.Error("logs", ctx.Err())
+			return false
 		}
-		for _, c := range append(append([]corev1.Container{}, pod.Spec.InitContainers...), pod.Spec.Containers...) {
-			if ctx.Err() != nil {
-				a.Error("logs", ctx.Err())
-				return
-			}
-			k.collectLog(ctx, a, w, pod, c.Name, false)
-			if restarts[c.Name] > 0 {
-				k.collectLog(ctx, a, w, pod, c.Name, true)
-			}
+		k.collectLog(ctx, a, w, pod, c.Name, false)
+		if restarts[c.Name] > 0 {
+			k.collectLog(ctx, a, w, pod, c.Name, true)
 		}
 	}
+	return true
 }
 
 // notReadyNodes returns the nodes of pods that are not ready or no longer exist, and records each as one error.

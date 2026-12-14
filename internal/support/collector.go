@@ -276,28 +276,7 @@ func (c *Collector) adoptLocked() {
 		c.d.Log.Warn("cannot read the support bundle directory", "error", err)
 		return
 	}
-	var newest os.FileInfo
-	var stale []string
-	for _, e := range entries {
-		name := e.Name()
-		path := filepath.Join(c.d.Dir, name)
-		if !strings.HasPrefix(name, filePrefix) || path == c.partial || path == c.path {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil || strings.HasSuffix(name, partialSuffix) || !finishedName(name) || c.status.State != StateNone {
-			stale = append(stale, path)
-			continue
-		}
-		if newest != nil {
-			if !info.ModTime().After(newest.ModTime()) {
-				stale = append(stale, path)
-				continue
-			}
-			stale = append(stale, filepath.Join(c.d.Dir, newest.Name()))
-		}
-		newest = info
-	}
+	newest, stale := c.sortOutLocked(entries)
 	for _, path := range stale {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			c.d.Log.Warn("cannot remove a stale support bundle file", "file", filepath.Base(path), "error", err)
@@ -313,6 +292,32 @@ func (c *Collector) adoptLocked() {
 		Options: Options{Encrypt: strings.HasSuffix(name, encryptedSuffix)},
 	}
 	c.d.Log.Info("support bundle adopted", "file", name)
+}
+
+// sortOutLocked returns the newest finished bundle of entries that may be adopted, and the paths of the other bundle
+// files, which are stale; the partial file and the bundle being served are neither.
+func (c *Collector) sortOutLocked(entries []os.DirEntry) (newest os.FileInfo, stale []string) {
+	for _, e := range entries {
+		name := e.Name()
+		path := filepath.Join(c.d.Dir, name)
+		if !strings.HasPrefix(name, filePrefix) || path == c.partial || path == c.path {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || strings.HasSuffix(name, partialSuffix) || !finishedName(name) || c.status.State != StateNone {
+			stale = append(stale, path)
+			continue
+		}
+		if newest != nil && !info.ModTime().After(newest.ModTime()) {
+			stale = append(stale, path)
+			continue
+		}
+		if newest != nil {
+			stale = append(stale, filepath.Join(c.d.Dir, newest.Name()))
+		}
+		newest = info
+	}
+	return newest, stale
 }
 
 func finishedName(name string) bool {
@@ -381,8 +386,7 @@ func (c *Collector) write(ctx context.Context, o Options, w Window, created time
 		return "", scrub, fmt.Errorf("read the secrets to remove: %w", err)
 	}
 	scrub = NewScrubber(known)
-	root := filePrefix + name + "-" + created.UTC().Format(fileTimeLayout)
-	path := filepath.Join(c.d.Dir, root+archiveSuffix)
+	path := filepath.Join(c.d.Dir, bundleRoot(name, created)+archiveSuffix)
 	if o.Encrypt {
 		path += encryptedSuffix
 	}
@@ -394,7 +398,7 @@ func (c *Collector) write(ctx context.Context, o Options, w Window, created time
 	if err != nil {
 		return "", scrub, fmt.Errorf("create the support bundle: %w", err)
 	}
-	if err := c.fill(ctx, f, o, w, root, name, created, scrub); err != nil {
+	if err := c.fill(ctx, f, o, w, name, created, scrub); err != nil {
 		_ = f.Close()
 		if rmErr := os.Remove(partial); rmErr != nil && !os.IsNotExist(rmErr) {
 			c.d.Log.Warn("cannot remove a partial support bundle", "file", filepath.Base(partial), "error", rmErr)
@@ -412,9 +416,14 @@ func (c *Collector) write(ctx context.Context, o Options, w Window, created time
 	return path, scrub, nil
 }
 
+// bundleRoot is the name of a bundle's file, without its suffixes, and of the directory its files lie below.
+func bundleRoot(name string, created time.Time) string {
+	return filePrefix + name + "-" + created.UTC().Format(fileTimeLayout)
+}
+
 // fill writes the archive to f, encrypted if asked. A write error ends it. The node's logs are collected before the
 // containers' logs, so that the archive's total cap keeps them.
-func (c *Collector) fill(ctx context.Context, f io.Writer, o Options, w Window, root, name string, created time.Time, scrub *Scrubber) error {
+func (c *Collector) fill(ctx context.Context, f io.Writer, o Options, w Window, name string, created time.Time, scrub *Scrubber) error {
 	out := &stickyWriter{w: f}
 	var enc io.WriteCloser
 	var dst io.Writer = out
@@ -425,7 +434,7 @@ func (c *Collector) fill(ctx context.Context, f io.Writer, o Options, w Window, 
 		}
 		dst = enc
 	}
-	a := NewArchive(dst, root, scrub)
+	a := NewArchive(dst, bundleRoot(name, created), scrub)
 	m := Manifest{
 		Appliance: name, Created: created.UTC(), Window: w.Name, From: w.Since,
 		IncludeILMLogs: o.IncludeILMLogs, Encrypted: o.Encrypt,

@@ -325,26 +325,35 @@ func scanBundle(data []byte, secrets []knownSecret) (bundleReport, error) {
 		if _, rel, ok := strings.Cut(name, "/"); ok {
 			name = rel
 		}
-		if name == supportManifest {
-			var m support.Manifest
-			if json.Unmarshal(body, &m) == nil {
-				report.manifest, report.errors = true, len(m.Errors)
-			}
-		} else {
-			report.size += int64(len(body))
-			report.files++
-			report.dirs[strings.SplitN(path.Clean(name), "/", 2)[0]]++
-			if strings.HasSuffix(name, ".log") {
-				report.logs += int64(len(body))
-			}
-			if report.logs > supportSizeLimit {
-				return report, fmt.Errorf("the logs of the bundle are larger than %d bytes", supportSizeLimit)
-			}
-		}
-		for _, found := range leaksIn(body, secrets) {
-			report.leaks = append(report.leaks, found+" in "+name)
+		if err := report.add(name, body, secrets); err != nil {
+			return report, err
 		}
 	}
+}
+
+// add records the file name of a bundle, whose content is body. Logs that hold more than supportSizeLimit together
+// are an error.
+func (r *bundleReport) add(name string, body []byte, secrets []knownSecret) error {
+	if name == supportManifest {
+		var m support.Manifest
+		if json.Unmarshal(body, &m) == nil {
+			r.manifest, r.errors = true, len(m.Errors)
+		}
+	} else {
+		r.size += int64(len(body))
+		r.files++
+		r.dirs[strings.SplitN(path.Clean(name), "/", 2)[0]]++
+		if strings.HasSuffix(name, ".log") {
+			r.logs += int64(len(body))
+		}
+		if r.logs > supportSizeLimit {
+			return fmt.Errorf("the logs of the bundle are larger than %d bytes", supportSizeLimit)
+		}
+	}
+	for _, found := range leaksIn(body, secrets) {
+		r.leaks = append(r.leaks, found+" in "+name)
+	}
+	return nil
 }
 
 // keepFile writes data to dir/name, readable by the owner only.

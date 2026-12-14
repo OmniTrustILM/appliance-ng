@@ -479,14 +479,23 @@ func (o options) validateCommand(cmd string) error {
 	case cmd == cmdBackup && (o.kitFile == "" || o.passphraseFile == "" || o.dir == "" || o.guestHost == "" ||
 		o.sftpFingerprint == "" || o.sftpPasswordFile == "" || o.s3SecretFile == ""):
 		return errors.New("--kit, --passphrase-file, --dir, --guest-host, --sftp-fingerprint, --sftp-password-file and --s3-secret-file are required")
-	case cmd == cmdRestore && o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == ""):
-		return errors.New("--backup, --kit and --passphrase-file are required")
-	case cmd == cmdRestore && !o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == "" || o.ilmHost == "" || o.out == ""):
-		return errors.New("--backup, --kit, --passphrase-file, --ilm-host and --out are required")
+	case cmd == cmdRestore:
+		return o.validateRestore()
 	case cmd == cmdCluster:
 		return o.validateCluster()
 	}
 	return o.validateOperation(cmd)
+}
+
+// validateRestore checks the flags of a restore, in place or onto a new appliance.
+func (o options) validateRestore() error {
+	switch {
+	case o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == ""):
+		return errors.New("--backup, --kit and --passphrase-file are required")
+	case !o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == "" || o.ilmHost == "" || o.out == ""):
+		return errors.New("--backup, --kit, --passphrase-file, --ilm-host and --out are required")
+	}
+	return nil
 }
 
 // validateOperation checks the flags of the commands that drive a CBOM, a bundle, a credential, an update or a
