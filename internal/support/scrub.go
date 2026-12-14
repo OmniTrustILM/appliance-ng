@@ -223,61 +223,108 @@ func valueSpan(b []byte, m []int) span {
 		return quotedSpan(b, m[2], m[5], m[5]-m[4] == 2)
 	}
 	start := m[1]
-	switch {
-	case start < len(b) && (b[start] == '{' || b[start] == '['):
-		return collectionSpan(b, start, b[m[3]] == '\\')
-	case plainScalar(b, m[2], m[3], start):
-		eol := lineEnd(b, start)
-		sp := span{start: start, end: continuationEnd(b, m[2], eol)}
-		if eol == start {
-			sp.marker = " " + redacted
+	if start < len(b) && (b[start] == '{' || b[start] == '[') {
+		if sp, ok := collectionSpan(b, m[2], start, b[m[3]] == '\\'); ok {
+			return sp
 		}
-		return sp
-	default:
+	}
+	if !plainScalar(b, m[2], m[3], start) {
 		return span{start: start, end: valueEnd(b, start)}
 	}
+	sp := span{start: start, end: lineEnd(b, start)}
+	if separator(b, m[3], start) == ':' {
+		eol := sp.end
+		if sp.end = continuationEnd(b, m[2], eol); eol == start {
+			sp.marker = " " + redacted
+		}
+	}
+	return sp
 }
 
 // quotedSpan returns the quoted value that starts at start, after its quote, of the key that starts at keyStart. A
-// YAML value with no closing quote on its line goes on over the lines indented more than its key.
+// YAML value with no closing quote on its line goes on over the lines indented more than its key, up to the first
+// closing quote.
 func quotedSpan(b []byte, keyStart, start int, escaped bool) span {
 	quote := b[start-1]
-	end := quotedEnd(b, start, quote, escaped, false)
-	if !escaped && end < len(b) && b[end] == '\n' {
-		if limit := continuationEnd(b, keyStart, end); limit > end {
-			end = quotedEnd(b[:limit], start, quote, false, true)
+	end := quotedEnd(b, start, quote, escaped)
+	if escaped {
+		return span{start: start, end: end}
+	}
+	keyColumn := column(b, keyStart)
+	for end < len(b) && b[end] == '\n' {
+		next, ok := nextLine(b, end, keyColumn)
+		if !ok {
+			break
 		}
+		end = quotedEnd(b, next, quote, false)
 	}
 	return span{start: start, end: end}
 }
 
 // collectionSpan returns the object or array value that opens at start, replaced with a string so that JSON stays
-// valid; inString says it is itself escaped inside a JSON string.
-func collectionSpan(b []byte, start int, inString bool) span {
+// valid; inString says it is itself escaped inside a JSON string. It reports false for a bracket that is not closed
+// by the value's last line or the line after it, or that is followed by more of the value.
+func collectionSpan(b []byte, keyStart, start int, inString bool) (span, bool) {
+	end, ok := collectionEnd(b, start, inString, column(b, keyStart))
+	if !ok || !valueEndsAt(b, end) {
+		return span{}, false
+	}
 	marker := `"` + redacted + `"`
 	if inString {
 		marker = `\"` + redacted + `\"`
 	}
-	return span{start: start, end: collectionEnd(b, start, inString), marker: marker}
+	return span{start: start, end: end, marker: marker}, true
+}
+
+// valueEndsAt reports whether a value ends at end: only blanks follow before a comma, a closing bracket or the end of
+// the line.
+func valueEndsAt(b []byte, end int) bool {
+	for i := end; i < len(b); i++ {
+		switch b[i] {
+		case ' ', '\t':
+		case ',', '}', ']', '\r', '\n':
+			return true
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // plainScalar reports whether an unquoted value is a YAML plain scalar or a line-leading
-// assignment, which may contain spaces and so runs to the end of the line and over the lines indented more than its key. The key spans
+// assignment, which may contain spaces and so runs to the end of the line; a YAML one also runs over the lines indented
+// more than its key. The key spans
 // keyStart to keyEnd and the separator is found before valueStart.
 func plainScalar(b []byte, keyStart, keyEnd, valueStart int) bool {
-	switch b[keyEnd+bytes.IndexAny(b[keyEnd:valueStart], ":=")] {
-	case ':':
-		return true
-	default:
-		return keyStart == 0 || b[keyStart-1] == '\n'
-	}
+	return separator(b, keyEnd, valueStart) == ':' || keyStart == 0 || b[keyStart-1] == '\n'
+}
+
+// separator returns the ':' or '=' between a key that ends at keyEnd and its value, which starts at valueStart.
+func separator(b []byte, keyEnd, valueStart int) byte {
+	return b[keyEnd+bytes.IndexAny(b[keyEnd:valueStart], ":=")]
 }
 
 // continuationEnd returns where a YAML value that goes on past its key's line, such as a block scalar, ends: at the
 // end of its last line indented more than the key that starts at keyStart, the key's line ending at eol.
 func continuationEnd(b []byte, keyStart, eol int) int {
-	keyColumn := keyStart - (bytes.LastIndexByte(b[:keyStart], '\n') + 1)
+	keyColumn := column(b, keyStart)
 	end := eol
+	for {
+		start, ok := nextLine(b, end, keyColumn)
+		if !ok {
+			return end
+		}
+		end = lineEnd(b, start)
+	}
+}
+
+// nextLine returns where the line of a value after the one ending at eol starts, and whether it goes on with the value;
+// a variable so that tests can count the lines read.
+var nextLine = nextContinuation
+
+// nextContinuation returns the start of the first line after the one ending at eol that is not blank, or the end of b
+// when there is none, and whether that line is indented more than keyColumn, which makes it part of the value.
+func nextContinuation(b []byte, eol, keyColumn int) (int, bool) {
 	for pos := eol; pos < len(b); {
 		start := pos + 1
 		if b[pos] == '\r' && start < len(b) && b[start] == '\n' {
@@ -286,14 +333,16 @@ func continuationEnd(b []byte, keyStart, eol int) int {
 		next := lineEnd(b, start)
 		line := b[start:next]
 		if len(bytes.TrimSpace(line)) > 0 {
-			if len(line)-len(bytes.TrimLeft(line, " ")) <= keyColumn {
-				break
-			}
-			end = next
+			return start, len(line)-len(bytes.TrimLeft(line, " ")) > keyColumn
 		}
 		pos = next
 	}
-	return end
+	return len(b), false
+}
+
+// column returns the column of position pos in its line.
+func column(b []byte, pos int) int {
+	return pos - (bytes.LastIndexByte(b[:pos], '\n') + 1)
 }
 
 func lineEnd(b []byte, from int) int {
@@ -317,14 +366,14 @@ func valueEnd(b []byte, start int) int {
 }
 
 // quotedEnd returns where the quoted value starting at start ends: at its closing quote, or at the end of the line
-// when it has none there and multiline is not set. A backslash escapes the next character, and a YAML single quote is
+// when it has none there. A backslash escapes the next character, and a YAML single quote is
 // escaped by doubling it. In a value escaped inside a JSON string the closing quote is a backslash and the quote, and
 // a doubled backslash starts an escape of the value itself, which takes the next escaped character with it.
-func quotedEnd(b []byte, start int, quote byte, escaped, multiline bool) int {
+func quotedEnd(b []byte, start int, quote byte, escaped bool) int {
 	for i := start; i < len(b); i++ {
 		c := b[i]
 		switch {
-		case c == '\n' && !multiline:
+		case c == '\n':
 			return i
 		case c == '\'' && quote == '\'' && !escaped && i+1 < len(b) && b[i+1] == '\'':
 			i++
@@ -344,26 +393,46 @@ func quotedEnd(b []byte, start int, quote byte, escaped, multiline bool) int {
 	return len(b)
 }
 
-// collectionEnd returns where the JSON or YAML flow object or array that opens at start ends: past its closing
-// bracket, or at the end of b when it is not closed. Brackets in its strings do not count; inString says it is itself
-// escaped inside a JSON string, so that its strings are quoted with a backslash and a quote.
-func collectionEnd(b []byte, start int, inString bool) int {
-	depth := 0
+// collectionEnd returns where the JSON or YAML flow object or array that opens at start ends, past its closing
+// bracket, and whether it closes on a line of its value, indented more than keyColumn, or on the line after the last
+// one. Brackets in its strings do not count; inString says it is itself escaped inside a JSON string, so that its
+// strings are quoted with a backslash and a quote.
+func collectionEnd(b []byte, start int, inString bool, keyColumn int) (int, bool) {
+	depth, lastLine := 0, false
 	for i := start; i < len(b); i++ {
 		switch c := b[i]; {
 		case c == '{' || c == '[':
 			depth++
 		case c == '}' || c == ']':
 			if depth--; depth == 0 {
-				return i + 1
+				return i + 1, true
 			}
-		case c == '"' && !inString:
-			i = quotedEnd(b, i+1, '"', false, false)
-		case c == '\\' && inString && i+1 < len(b) && b[i+1] == '"':
-			i = quotedEnd(b, i+2, '"', true, false) + 1
+		case c == '"' && !inString, c == '\\' && inString && i+1 < len(b) && b[i+1] == '"':
+			i = stringEnd(b, i, inString)
+		case c == '\r' || c == '\n':
+			if lastLine {
+				return i, false
+			}
+			next, ok := nextLine(b, i, keyColumn)
+			lastLine = !ok
+			i = next - 1
 		}
 	}
-	return len(b)
+	return len(b), false
+}
+
+// stringEnd returns where the last byte of the string that opens at i lies, or the byte before the end of its line when
+// it is not closed there.
+func stringEnd(b []byte, i int, inString bool) int {
+	opening, closing := 1, 0
+	if inString {
+		opening, closing = 2, 1
+	}
+	end := quotedEnd(b, i+opening, '"', inString)
+	if end < len(b) && b[end] == '\n' {
+		return end - 1
+	}
+	return min(end+closing, len(b))
 }
 
 // replaceSpans replaces the spans in b with the marker. Empty spans, spans that overlap an earlier

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -85,7 +86,7 @@ func newSupport(s services, rel *release.Manifest, cfg *rest.Config, kubeClient 
 		Versions:  supportVersions(s.talos, rel),
 		Known:     func(ctx context.Context) ([][]byte, error) { return knownSecrets(ctx, reader) },
 		Kube:      supportKube(cfg, kubeClient),
-		Talos:     supportTalos(s.nodes, c),
+		Talos:     supportTalos(s.nodes, c, s.log),
 		Audit:     s.audit,
 		Recipient: recipient,
 	}
@@ -215,7 +216,7 @@ func supportKube(cfg *rest.Config, kubeClient kubernetes.Interface) func(context
 
 // supportTalos returns the function that resolves, for each bundle, the nodes of the Appliance by their host names
 // and the diagnostics of each through the Talos API of the cluster, which reaches a node by its Kubernetes node name.
-func supportTalos(nodes func(context.Context) (talos.Cluster, error), c client.Reader) support.TalosSource {
+func supportTalos(nodes func(context.Context) (talos.Cluster, error), c client.Reader, log *slog.Logger) support.TalosSource {
 	return func(ctx context.Context) ([]string, func(string) talos.Diagnostics, error) {
 		cluster, err := nodes(ctx)
 		if err != nil {
@@ -228,9 +229,10 @@ func supportTalos(nodes func(context.Context) (talos.Cluster, error), c client.R
 		if len(a.Spec.Cluster.Nodes) == 0 {
 			return nil, nil, errors.New("the Appliance has no nodes")
 		}
+		// Without the Kubernetes nodes, each node is reached by its host name.
 		kube := &corev1.NodeList{}
 		if err := c.List(ctx, kube); err != nil {
-			return nil, nil, fmt.Errorf("list the Kubernetes nodes: %w", err)
+			log.Warn("cannot list the Kubernetes nodes of the support bundle", "error", err)
 		}
 		names := make([]string, 0, len(a.Spec.Cluster.Nodes))
 		kubeNames := map[string]string{}

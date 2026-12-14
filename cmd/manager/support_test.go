@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -119,18 +120,18 @@ func TestSupportTalosNeedsNodes(t *testing.T) {
 	}
 	empty := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(&v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName}}).Build()
 	nodes := func(context.Context) (talos.Cluster, error) { return struct{ talos.Cluster }{}, nil }
-	if _, _, err := supportTalos(nodes, empty)(context.Background()); err == nil {
+	if _, _, err := supportTalos(nodes, empty, discardLog)(context.Background()); err == nil {
 		t.Error("no error for an Appliance without nodes")
 	}
 	down := func(context.Context) (talos.Cluster, error) { return nil, errors.New("unreachable") }
-	if _, _, err := supportTalos(down, empty)(context.Background()); err == nil {
+	if _, _, err := supportTalos(down, empty, discardLog)(context.Background()); err == nil {
 		t.Error("no error while the Talos API cannot be reached")
 	}
 	withNode := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(&v1alpha1.Appliance{
 		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName},
 		Spec:       v1alpha1.ApplianceSpec{Cluster: v1alpha1.ClusterSpec{Nodes: []v1alpha1.ClusterNode{{HostName: "ilm-1"}, {HostName: "ilm-2"}}}},
 	}).Build()
-	got, diag, err := supportTalos(nodes, withNode)(context.Background())
+	got, diag, err := supportTalos(nodes, withNode, discardLog)(context.Background())
 	if err != nil || !slices.Equal(got, []string{"ilm-1", "ilm-2"}) || diag == nil {
 		t.Errorf("nodes %v, diagnostics set %t, error %v", got, diag != nil, err)
 	}
@@ -186,7 +187,7 @@ func TestSupportTalosFailsWithoutTheAppliance(t *testing.T) {
 	}
 	missing := clientfake.NewClientBuilder().WithScheme(scheme).Build()
 	nodes := func(context.Context) (talos.Cluster, error) { return struct{ talos.Cluster }{}, nil }
-	if _, _, err := supportTalos(nodes, missing)(context.Background()); err == nil {
+	if _, _, err := supportTalos(nodes, missing, discardLog)(context.Background()); err == nil {
 		t.Error("no error while the Appliance cannot be read")
 	}
 }
@@ -309,7 +310,7 @@ func TestSupportTalosReachesNodesByTheirKubernetesName(t *testing.T) {
 	}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ilm"}}).Build()
 	cluster := &diagnosticsCluster{}
 	nodes := func(context.Context) (talos.Cluster, error) { return cluster, nil }
-	got, diag, err := supportTalos(nodes, c)(context.Background())
+	got, diag, err := supportTalos(nodes, c, discardLog)(context.Background())
 	if err != nil || !slices.Equal(got, []string{"ilm.example.com", "ilm2.example.com"}) {
 		t.Fatalf("nodes %v, error %v, want the host names of the Appliance", got, err)
 	}
@@ -338,17 +339,25 @@ func TestSupportVersionsGivesUpOnANodeThatStalls(t *testing.T) {
 	}
 }
 
-func TestSupportTalosFailsWhenTheKubernetesNodesCannotBeListed(t *testing.T) {
+func TestSupportTalosReachesNodesByHostNameWhenTheKubernetesNodesCannotBeListed(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(&v1alpha1.Appliance{
 		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName},
-		Spec:       v1alpha1.ApplianceSpec{Cluster: v1alpha1.ClusterSpec{Nodes: []v1alpha1.ClusterNode{{HostName: "ilm"}}}},
+		Spec:       v1alpha1.ApplianceSpec{Cluster: v1alpha1.ClusterSpec{Nodes: []v1alpha1.ClusterNode{{HostName: "ilm.example.com"}}}},
 	}).Build()
-	nodes := func(context.Context) (talos.Cluster, error) { return &diagnosticsCluster{}, nil }
-	if _, _, err := supportTalos(nodes, c)(context.Background()); err == nil {
-		t.Error("no error while the Kubernetes nodes cannot be listed")
+	cluster := &diagnosticsCluster{}
+	nodes := func(context.Context) (talos.Cluster, error) { return cluster, nil }
+	got, diag, err := supportTalos(nodes, c, discardLog)(context.Background())
+	if err != nil || !slices.Equal(got, []string{"ilm.example.com"}) {
+		t.Fatalf("nodes %v, error %v, want the host names of the Appliance", got, err)
+	}
+	diag("ilm.example.com")
+	if !slices.Equal(cluster.asked, []string{"ilm.example.com"}) {
+		t.Errorf("diagnostics asked for %v, want the host name", cluster.asked)
 	}
 }
+
+var discardLog = slog.New(slog.DiscardHandler)

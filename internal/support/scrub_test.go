@@ -342,3 +342,54 @@ func TestScrubReplacesAnObjectValueWithAString(t *testing.T) {
 		})
 	}
 }
+
+func TestScrubRedactsTextAfterABracketValue(t *testing.T) {
+	for _, in := range []string{
+		"password: {noop}S3CRET\n", "PASSWORD={bcrypt}S3CRET\n", "spring.datasource.password={noop}S3CRET\n",
+		"login token=[]S3CRET done", `{"password":{"a":1}S3CRET}`,
+	} {
+		if out, _ := NewScrubber(nil).Scrub([]byte(in)); bytes.Contains(out, []byte("S3CRET")) {
+			t.Errorf("Scrub(%q) = %q, want the text after the bracket redacted", in, out)
+		}
+	}
+}
+
+func TestScrubBoundsAnUnclosedBracketValue(t *testing.T) {
+	in := "ERROR login password=[ failed\n" + strings.Repeat("INFO next line kept\n", 50)
+	out, _ := NewScrubber(nil).Scrub([]byte(in))
+	if got := bytes.Count(out, []byte("INFO next line kept\n")); got != 50 {
+		t.Errorf("Scrub kept %d of the 50 lines after an unclosed bracket: %q", got, out)
+	}
+}
+
+func TestScrubQuotedValuesInLinearTime(t *testing.T) {
+	// Every quoted value closes on the next line, and every line below it is indented further: looking for the closing
+	// quote must not read the lines past it.
+	var in strings.Builder
+	const values = 2000
+	for i := range values {
+		in.WriteString(strings.Repeat(" ", 2*i) + "password: \"a\n" + strings.Repeat(" ", 2*i+1) + "\"\n")
+	}
+	lines := 0
+	saved := nextLine
+	nextLine = func(b []byte, eol, keyColumn int) (int, bool) {
+		lines++
+		return saved(b, eol, keyColumn)
+	}
+	t.Cleanup(func() { nextLine = saved })
+	out, _ := NewScrubber(nil).Scrub([]byte(in.String()))
+	if lines > 4*values {
+		t.Errorf("%d lines read for %d quoted values", lines, values)
+	}
+	if bytes.Count(out, []byte(`"<redacted>"`)) != values {
+		t.Errorf("not every quoted value was redacted")
+	}
+}
+
+func TestScrubKeepsTheLinesBelowAnAssignment(t *testing.T) {
+	in := "TOKEN=abc123xyz\n  at com.example.Main(Main.java:10)\n"
+	out, _ := NewScrubber(nil).Scrub([]byte(in))
+	if want := "TOKEN=<redacted>\n  at com.example.Main(Main.java:10)\n"; string(out) != want {
+		t.Errorf("Scrub(%q) = %q, want %q", in, out, want)
+	}
+}
