@@ -542,3 +542,19 @@ func TestKubeLogOfOneCutLineIsDropped(t *testing.T) {
 		})
 	}
 }
+
+func TestKubeRedactsProbeHeaders(t *testing.T) {
+	pod := testPod("ilm", "core-1", time.Now(), running("core"))
+	pod.Spec.Containers[0].LivenessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+		Path: "/health", HTTPHeaders: []corev1.HTTPHeader{
+			{Name: "Authorization", Value: "Basic dXNlcjpwYXNz"}, {Name: "Cookie", Value: "sid=probe-cookie-value"},
+			{Name: "Accept", Value: "application/json"},
+		},
+	}}}
+	k, _ := newSource([]runtime.Object{pod}, nil)
+	files, _ := runKube(t, k, Window{Name: "all"}, true, 0)
+	pods := files["bundle/kubernetes/ilm/pods.json"]
+	if strings.Contains(pods, "dXNlcjpwYXNz") || strings.Contains(pods, "probe-cookie-value") || !strings.Contains(pods, "application/json") {
+		t.Errorf("probe headers handled wrong: %s", pods)
+	}
+}

@@ -254,13 +254,18 @@ func redactInline(v any) {
 	}
 }
 
-// redactSecretValue redacts the value of an entry, such as an environment variable, whose name is that of a secret.
+// redactSecretValue redacts the value of an entry, such as an environment variable or an HTTP header, whose name is
+// that of a secret.
 func redactSecretValue(entry map[string]any) {
-	if name, ok := entry["name"].(string); ok && IsSecretKey(name) {
+	if name, ok := entry["name"].(string); ok && (IsSecretKey(name) || isCookieHeader(name)) {
 		if _, has := entry["value"]; has {
 			entry["value"] = redactedField
 		}
 	}
+}
+
+func isCookieHeader(name string) bool {
+	return strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "Set-Cookie")
 }
 
 func eventTime(e corev1.Event) time.Time {

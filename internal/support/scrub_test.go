@@ -136,7 +136,7 @@ func TestScrubKeeps(t *testing.T) {
 
 func TestScrubCountsAndIdempotent(t *testing.T) {
 	s := NewScrubber([][]byte{[]byte(knownValue)})
-	in := "password=one\ntoken=two " + knownValue + " " + knownValue
+	in := "password=one\ntoken=two\nnote " + knownValue + " " + knownValue
 	out, n := s.Scrub([]byte(in))
 	if n != 4 {
 		t.Errorf("n = %d, want 4 (output %q)", n, out)
@@ -594,5 +594,14 @@ func TestScrubRedactsADigestInJSONEscapedTwice(t *testing.T) {
 func TestScrubRedactsAnAuthorizationWithoutAScheme(t *testing.T) {
 	if out, _ := NewScrubber(nil).Scrub([]byte("authorization: S3CRETS3CRET\n")); bytes.Contains(out, []byte("S3CRET")) {
 		t.Errorf("the credential survived in %q", out)
+	}
+}
+
+func TestScrubFindsSecretKeysThatAreKnownValues(t *testing.T) {
+	s := NewScrubber([][]byte{[]byte("password"), []byte("Authorization")})
+	for _, in := range []string{`{"password":"unlisted-credential-123"}`, `Authorization: Bearer unlisted-credential-123`} {
+		if out, _ := s.Scrub([]byte(in)); bytes.Contains(out, []byte("unlisted-credential-123")) {
+			t.Errorf("Scrub(%q) = %q, want the value redacted", in, out)
+		}
 	}
 }

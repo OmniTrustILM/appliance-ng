@@ -112,12 +112,6 @@ func jsonEscaped(v []byte, escapeHTML bool) string {
 // BEGIN line from the start of p.
 func (s *Scrubber) Scrub(p []byte) (out []byte, n int) {
 	out = p
-	for _, k := range s.known {
-		if c := bytes.Count(out, k); c > 0 {
-			out = bytes.ReplaceAll(out, k, []byte(redacted))
-			n += c
-		}
-	}
 	passes := []func([]byte) []span{
 		func(b []byte) []span { return wholeMatches(pemPrivateKeyRe, b) },
 		digestSpans,
@@ -139,6 +133,12 @@ func (s *Scrubber) Scrub(p []byte) (out []byte, n int) {
 			if out, h = redactHeadlessPEM(out); h {
 				n++
 			}
+		}
+	}
+	for _, k := range s.known {
+		if c := bytes.Count(out, k); c > 0 {
+			out = bytes.ReplaceAll(out, k, []byte(redacted))
+			n += c
 		}
 	}
 	if n == 0 {
