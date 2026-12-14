@@ -35,7 +35,7 @@ var (
 	base64PEMRe     = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/_=-]*`)
 	jwtRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	urlUserinfoRe   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s/]*)@`)
-	keyValueRe      = regexp.MustCompile(`([A-Za-z0-9_.-]+)(?:\\(?:\\\\)*)?["']?[ \t]*[:=][ \t]*((?:\\(?:\\\\)*)?["'])?`)
+	keyValueRe      = regexp.MustCompile(`([A-Za-z0-9_.-]+)(?:(?:\\(?:\\\\)*)?["']\s*[:=](?:\s*((?:\\(?:\\\\)*)?["'])|[ \t]*)|[ \t]*[:=][ \t]*((?:\\(?:\\\\)*)?["'])?)`)
 	// digestRe matches the start of the parameters of a Digest authorization.
 	digestRe = regexp.MustCompile(`(?i)\bdigest[ \t]+([A-Za-z0-9_-]+[ \t]*=)`)
 )
@@ -385,6 +385,10 @@ func keyValueSpans(b []byte) []span {
 	var spans []span
 	lastEnd := 0
 	for _, m := range keyValueRe.FindAllSubmatchIndex(b, -1) {
+		// The quote of the value of a quoted key, which may be on another line, or of an unquoted key.
+		if m[4] < 0 {
+			m = append(m[:4], m[6:]...)
+		}
 		start := m[1]
 		if m[4] >= 0 {
 			start = m[5]

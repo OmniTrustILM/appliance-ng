@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strings"
 	"time"
 )
 
@@ -146,10 +147,11 @@ func (a *Archive) write(name string, data []byte) error {
 }
 
 // dropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and the indented
-// lines and sequence items after it: what is left of it could hide the start of a secret from the scrubber, and the
-// lines after it may go on with a value whose key was cut away. A log of only such lines is dropped whole.
+// lines, sequence items, blank lines and comments after it: what is left of it could hide the start of a secret from
+// the scrubber, and the lines after it may go on with a value whose key was cut away. A log of only such lines is
+// dropped whole.
 func dropPartialFirstLine(data []byte) []byte {
-	for first := true; first || len(data) > 0 && (data[0] == ' ' || data[0] == '\t' || bytes.HasPrefix(data, []byte("- "))); first = false {
+	for first := true; first || goesOnWithACutValue(data); first = false {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
 			return nil
@@ -157,6 +159,12 @@ func dropPartialFirstLine(data []byte) []byte {
 		data = data[i+1:]
 	}
 	return data
+}
+
+// goesOnWithACutValue reports whether the line that data starts with may go on with a value whose key was cut away: an
+// indented, blank or comment line, or a sequence item.
+func goesOnWithACutValue(data []byte) bool {
+	return len(data) > 0 && strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- "))
 }
 
 // keepTail returns the last limit bytes of data, starting at a line boundary, and whether it cut.

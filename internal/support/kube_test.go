@@ -528,6 +528,7 @@ func TestKubeLogOfOneCutLineIsDropped(t *testing.T) {
 	for name, tail := range map[string]string{
 		"no newline": "SECRETTAIL", "final newline": "SECRETTAI\n",
 		"sequence items": "\n- SECRETTAIL\n  SECRETTAIL\n- SECRETTAIL\nnext: kept\n",
+		"comment first":  "\n# comment\n\n- SECRETTAIL\nnext: kept\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			kube := logServer(t, func(w http.ResponseWriter, _ *http.Request) {

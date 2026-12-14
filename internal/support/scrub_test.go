@@ -666,3 +666,15 @@ func TestScrubRedactsAContinuationAfterACommentLine(t *testing.T) {
 		t.Errorf("Scrub(%q) = %q, want the value redacted", in, out)
 	}
 }
+
+func TestScrubRedactsAJSONValueAcrossANewline(t *testing.T) {
+	for _, in := range []string{
+		"{\n  \"password\":\n  \"UNLISTED-CREDENTIAL-123\",\n  \"u\": \"keep\"\n}",
+		"{\n  \"password\"\n  : \"UNLISTED-CREDENTIAL-123\",\n  \"u\": \"keep\"\n}",
+	} {
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("UNLISTED")) || !bytes.Contains(out, []byte("keep")) || !json.Valid(out) {
+			t.Errorf("Scrub(%q) = %q, want the value redacted in valid JSON", in, out)
+		}
+	}
+}
