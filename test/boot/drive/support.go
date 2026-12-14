@@ -137,6 +137,11 @@ func (o options) knownSecrets(ctx context.Context) ([]knownSecret, error) {
 		}
 		secrets = append(secrets, knownSecret{"the setup code", code})
 	}
+	hsmValues, err := hsmKnownSecrets(o)
+	if err != nil {
+		return nil, err
+	}
+	secrets = append(secrets, hsmValues...)
 	k, err := openKit(o)
 	if err != nil {
 		return nil, err
@@ -156,6 +161,26 @@ func (o options) knownSecrets(ctx context.Context) ([]knownSecret, error) {
 		default:
 			secrets = append(secrets, knownSecret{held.what, value})
 		}
+	}
+	return secrets, nil
+}
+
+// hsmKnownSecrets returns the HSM PIN in --pin-file and the vendor files of --vendor-file, when they are given.
+func hsmKnownSecrets(o options) ([]knownSecret, error) {
+	var secrets []knownSecret
+	if o.pinFile != "" {
+		pin, err := readPIN(o.pinFile)
+		if err != nil {
+			return nil, fmt.Errorf("read the PIN: %w", err)
+		}
+		secrets = append(secrets, knownSecret{"the HSM PIN", pin})
+	}
+	files, err := readVendorFiles(o.vendorFiles)
+	if err != nil {
+		return nil, err
+	}
+	for name, data := range files {
+		secrets = append(secrets, knownSecret{"the HSM vendor file " + name, string(data)})
 	}
 	return secrets, nil
 }

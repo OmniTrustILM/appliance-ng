@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/cbom"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/manager"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
@@ -36,13 +39,16 @@ func TestKnownSecretsReadsOnlyTheListedSecrets(t *testing.T) {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		secret(platform.Namespace, "appliance-mail", map[string][]byte{"password": []byte("mail-secret")}),
 		secret(platform.Namespace, platform.AdminPasswordSecret, map[string][]byte{"password": []byte("admin-secret")}),
 		secret(platform.Namespace, "unlisted", map[string][]byte{"password": []byte("unlisted-secret")}),
 		secret("appliance-system", "appliance-users", map[string][]byte{"hash": []byte("users-secret")}),
 	).Build()
-	got, err := knownSecrets(context.Background(), c)
+	got, err := knownSecrets(context.Background(), c, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +69,7 @@ func (failingReader) Get(context.Context, client.ObjectKey, client.Object, ...cl
 }
 
 func TestKnownSecretsFailsWhenASecretCannotBeRead(t *testing.T) {
-	if _, err := knownSecrets(context.Background(), failingReader{}); err == nil {
+	if _, err := knownSecrets(context.Background(), failingReader{}, discardLog); err == nil {
 		t.Error("a Secret that cannot be read was skipped, which would leave its value in the bundle")
 	}
 }
@@ -152,6 +158,9 @@ func TestKnownSecretsKeepsHostAndUserNames(t *testing.T) {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		secret(platform.Namespace, platform.DatabaseSecret, map[string][]byte{
 			"host":     []byte("ilm-db-rw"),
@@ -166,7 +175,7 @@ func TestKnownSecretsKeepsHostAndUserNames(t *testing.T) {
 			"tls.key": []byte("private-key-bytes"),
 		}),
 	).Build()
-	got, err := knownSecrets(context.Background(), c)
+	got, err := knownSecrets(context.Background(), c, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,11 +241,14 @@ func TestKnownSecretsReadsTheOperatorsMessagingAndProvisioningSecrets(t *testing
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		secret(platform.Namespace, "messaging-secret", map[string][]byte{"password": []byte("broker-password")}),
 		secret(platform.Namespace, "provisioning-secret", map[string][]byte{"provisioningApiKey": []byte("provisioning-key")}),
 	).Build()
-	got, err := knownSecrets(context.Background(), c)
+	got, err := knownSecrets(context.Background(), c, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,13 +267,16 @@ func TestKnownSecretsReadsEveryRegistryCredential(t *testing.T) {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	auth := base64.StdEncoding.EncodeToString([]byte("robot:auth-password"))
 	config := `{"auths":{"registry.example.com":{"username":"robot","password":"registry-password","auth":"` + auth + `"},` +
 		`"other.example.com":{"auth":"not base64!"}}}`
 	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		secret(platform.Namespace, manager.PullSecretName, map[string][]byte{corev1.DockerConfigJsonKey: []byte(config)}),
 	).Build()
-	got, err := knownSecrets(context.Background(), c)
+	got, err := knownSecrets(context.Background(), c, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,11 +383,14 @@ func TestKnownSecretsReadsTheCBOMStoreCredentials(t *testing.T) {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		secret(cbom.Namespace, cbom.StoreSecret, map[string][]byte{cbom.SecretKeyKey: []byte("store-secret-key")}),
 		secret(cbom.Namespace, cbom.ExternalSecret, map[string][]byte{cbom.SecretKeyKey: []byte("external-secret-key")}),
 	).Build()
-	got, err := knownSecrets(context.Background(), c)
+	got, err := knownSecrets(context.Background(), c, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,5 +398,39 @@ func TestKnownSecretsReadsTheCBOMStoreCredentials(t *testing.T) {
 		if !slices.ContainsFunc(got, func(v []byte) bool { return string(v) == want }) {
 			t.Errorf("known values %q lack %q", got, want)
 		}
+	}
+}
+
+func TestKnownSecretsReadsTheHSMSecretsOfTheAppliance(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	large := bytes.Repeat([]byte("L"), maxKnownSecretBytes+1)
+	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName}, Spec: v1alpha1.ApplianceSpec{
+			Hsm: []v1alpha1.HsmProfile{{Name: "a", SecretRef: "hsm-a-pin", FilesRef: "hsm-a-files"}, {Name: "b", SecretRef: "missing"}},
+		}},
+		secret(hsm.Namespace, "hsm-a-pin", map[string][]byte{hsm.PINKey: []byte("hsm-pin-123")}),
+		secret(hsm.Namespace, "hsm-a-files", map[string][]byte{"cs_pkcs11_R3.cfg": []byte("vendor-file"), "big.bin": large}),
+	).Build()
+	var logs bytes.Buffer
+	got, err := knownSecrets(context.Background(), c, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"hsm-pin-123", "vendor-file"} {
+		if !slices.ContainsFunc(got, func(v []byte) bool { return string(v) == want }) {
+			t.Errorf("known values lack %q", want)
+		}
+	}
+	if slices.ContainsFunc(got, func(v []byte) bool { return len(v) > maxKnownSecretBytes }) {
+		t.Error("a value over the limit was registered")
+	}
+	if !strings.Contains(logs.String(), "big.bin") || strings.Contains(logs.String(), "LLLL") {
+		t.Errorf("the skipped value is not logged by name only: %s", logs.String())
 	}
 }

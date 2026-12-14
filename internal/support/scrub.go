@@ -384,6 +384,8 @@ func base64PEMSpans(b []byte) []span {
 func keyValueSpans(b []byte) []span {
 	var spans []span
 	lastEnd := 0
+	// budget bounds the bytes read matching the brackets of JSON collections, so that the scan stays linear.
+	budget := 2*len(b) + jsonCollectionLimit
 	for _, m := range keyValueRe.FindAllSubmatchIndex(b, -1) {
 		// The quote of the value of a quoted key, which may be on another line, or of an unquoted key.
 		if m[4] < 0 {
@@ -401,7 +403,7 @@ func keyValueSpans(b []byte) []span {
 		if start < lastEnd || !IsSecretKey(string(b[m[2]:m[3]])) {
 			continue
 		}
-		sp := valueSpan(b, m)
+		sp := valueSpan(b, m, &budget)
 		spans = append(spans, sp)
 		lastEnd = sp.end
 	}
@@ -427,7 +429,7 @@ func nextLineJSONValue(b []byte, m []int) int {
 }
 
 // valueSpan returns the value of the keyValueRe match m.
-func valueSpan(b []byte, m []int) span {
+func valueSpan(b []byte, m []int, budget *int) span {
 	start, keyStart := m[1], quotedKeyStart(b, m[2])
 	if m[4] >= 0 {
 		return quotedSpan(b, keyStart, m[5], m[5]-m[4]-1)
@@ -436,6 +438,9 @@ func valueSpan(b []byte, m []int) span {
 		return sp
 	}
 	if start < len(b) && (b[start] == '{' || b[start] == '[') {
+		if sp, ok := jsonCollectionSpan(b, m, start, budget); ok {
+			return sp
+		}
 		sp, ok := collectionSpan(b, keyStart, start, b[m[3]] == '\\')
 		if !ok {
 			// What follows a bracket that is not a whole value may still be inside it.
@@ -541,6 +546,36 @@ func stringMarker(inString bool) string {
 		return `\"` + redacted + `\"`
 	}
 	return `"` + redacted + `"`
+}
+
+// jsonCollectionLimit bounds how far the brackets of a quoted key's object or array are matched.
+const jsonCollectionLimit = 64 << 10
+
+// jsonCollectionSpan returns the object or array value that opens at start of the quoted key of the keyValueRe match
+// m, replaced with a string so that JSON stays valid. It matches brackets outside strings whatever the lines and their
+// indentation, and reports false when the brackets do not close within jsonCollectionLimit bytes or the budget left,
+// which it charges with the bytes it reads, or when more of the value follows.
+func jsonCollectionSpan(b []byte, m []int, start int, budget *int) (span, bool) {
+	inString := b[m[3]] == '\\'
+	if b[m[3]] != '"' && !inString {
+		return span{}, false
+	}
+	depth, stop := 0, min(len(b), start+jsonCollectionLimit, start+*budget)
+	for i := start; i < stop; i++ {
+		switch c := b[i]; {
+		case c == '{' || c == '[':
+			depth++
+		case c == '}' || c == ']':
+			if depth--; depth == 0 {
+				*budget -= i + 1 - start
+				return span{start: start, end: i + 1, marker: stringMarker(inString)}, valueEndsAt(b, i+1)
+			}
+		case opensString(b, i, inString):
+			i = stringEnd(b, i, inString)
+		}
+	}
+	*budget -= stop - start
+	return span{}, false
 }
 
 // valueEndsAt reports whether a value ends at end: only blanks follow before a comma, a closing bracket or the end of

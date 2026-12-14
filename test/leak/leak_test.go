@@ -598,6 +598,8 @@ func collectedSecrets(t *testing.T) map[string]string {
 		"administrator certificate": value("admincert"),
 		"CBOM store secret key":     value("cbomstore"),
 		"external CBOM secret key":  value("cbomext"),
+		"HSM PIN":                   value("hsmpin"),
+		"HSM vendor file":           value("hsmfile"),
 	}
 }
 

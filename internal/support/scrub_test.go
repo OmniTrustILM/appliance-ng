@@ -689,3 +689,17 @@ func TestScrubRedactsAJSONNonStringValueOnTheNextLine(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubRedactsAJSONCollectionWhateverItsIndentation(t *testing.T) {
+	for _, in := range []string{
+		"{\"credentials\":[\n\"FIRSTSECRET\",\n\"SECONDSECRET\"\n],\"user\":\"admin\"}",
+		"{\"credentials\":{\n\"a\":\"FIRSTSECRET\",\n\"b\":\"SECONDSECRET\"\n},\"user\":\"admin\"}",
+		"{\n\t\"credentials\": [\n\t\"FIRSTSECRET\",\n\t\"SECONDSECRET\"\n\t],\n\t\"user\": \"admin\"\n}",
+		"{\n\t\"credentials\": {\n\t\"a\": \"FIRSTSECRET\",\n\t\"b\": {\"c\": \"SECONDSECRET\"}\n\t},\n\t\"user\": \"admin\"\n}",
+	} {
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("admin")) || !json.Valid(out) {
+			t.Errorf("Scrub(%q) = %q, want the collection redacted in valid JSON", in, out)
+		}
+	}
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	apiserver "github.com/OmniTrustILM/appliance-ng/internal/api"
 	"github.com/OmniTrustILM/appliance-ng/internal/cbom"
+	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/manager"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
@@ -85,7 +86,7 @@ func newSupport(s services, rel *release.Manifest, cfg *rest.Config, kubeClient 
 		Name:      func(ctx context.Context) (string, error) { return apiserver.ApplianceFileName(ctx, c) },
 		Appliance: func(ctx context.Context) (*v1alpha1.Appliance, error) { return readAppliance(ctx, c) },
 		Versions:  supportVersions(s.talos, rel),
-		Known:     func(ctx context.Context) ([][]byte, error) { return knownSecrets(ctx, reader) },
+		Known:     func(ctx context.Context) ([][]byte, error) { return knownSecrets(ctx, reader, s.log) },
 		Kube:      supportKube(cfg, kubeClient),
 		Talos:     supportTalos(s.nodes, c, s.log),
 		Audit:     s.audit,
@@ -134,18 +135,21 @@ func supportVersions(node func(context.Context) (talos.Node, error), rel *releas
 	}
 }
 
-// knownSecrets returns the secret values of the Secrets of supportSecrets that exist. Host names, user names and
-// certificates in the same Secrets are left out, so that a bundle keeps them.
-func knownSecrets(ctx context.Context, reader client.Reader) ([][]byte, error) {
+// maxKnownSecretBytes bounds the size of a value a bundle removes as known, such as an HSM vendor file.
+const maxKnownSecretBytes = 64 << 10
+
+// knownSecrets returns the secret values of the Secrets of supportSecrets that exist, and every value of the PIN and
+// vendor-file Secrets of the Appliance's HSM profiles. Host names, user names and certificates in the Secrets of
+// supportSecrets are left out, so that a bundle keeps them.
+func knownSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) ([][]byte, error) {
 	var values [][]byte
 	for _, name := range supportSecrets {
-		secret := &corev1.Secret{}
-		err := reader.Get(ctx, client.ObjectKey{Namespace: platform.Namespace, Name: name}, secret)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
+		secret, err := readSecret(ctx, reader, platform.Namespace, name)
 		if err != nil {
-			return nil, fmt.Errorf("read the Secret %s: %w", name, err)
+			return nil, err
+		}
+		if secret == nil {
+			continue
 		}
 		for key, v := range secret.Data {
 			if support.IsSecretKey(key) || compositeSecretKeys[key] {
@@ -156,7 +160,61 @@ func knownSecrets(ctx context.Context, reader client.Reader) ([][]byte, error) {
 			}
 		}
 	}
+	hsmValues, err := hsmSecrets(ctx, reader, log)
+	if err != nil {
+		return nil, err
+	}
+	return append(values, hsmValues...), nil
+}
+
+// hsmSecrets returns every value of the PIN and vendor-file Secrets the Appliance's HSM profiles name, but for one
+// over maxKnownSecretBytes, which it logs by name.
+func hsmSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) ([][]byte, error) {
+	a := &v1alpha1.Appliance{}
+	err := reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Appliance: %w", err)
+	}
+	var values [][]byte
+	for _, p := range a.Spec.Hsm {
+		for _, name := range []string{p.SecretRef, p.FilesRef} {
+			if name == "" {
+				continue
+			}
+			secret, err := readSecret(ctx, reader, hsm.Namespace, name)
+			if err != nil {
+				return nil, err
+			}
+			if secret == nil {
+				continue
+			}
+			for key, v := range secret.Data {
+				if len(v) > maxKnownSecretBytes {
+					log.Warn("an HSM Secret value is too large to remove from a support bundle by value",
+						"secret", name, "key", key, "bytes", len(v))
+					continue
+				}
+				values = append(values, v)
+			}
+		}
+	}
 	return values, nil
+}
+
+// readSecret returns the Secret name in namespace, or nil when there is none.
+func readSecret(ctx context.Context, reader client.Reader, namespace, name string) (*corev1.Secret, error) {
+	secret := &corev1.Secret{}
+	err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Secret %s/%s: %w", namespace, name, err)
+	}
+	return secret, nil
 }
 
 // registryCredentials returns the password and the auth value of every registry of a .dockerconfigjson, and the

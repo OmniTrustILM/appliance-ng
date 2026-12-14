@@ -45,6 +45,7 @@
 //	            --out <file> --dir <dir> [--kube-addr <host:port>]
 //	drive support --url <console> --user <user> --password-file <file> --seed-file <file> --host-name <fqdn>
 //	            --kit <file> --passphrase-file <file> --dir <dir> [--code-file <file>] [--kube-addr <host:port>]
+//	            [--pin-file <file>] [--vendor-file <file>...]
 //	drive hsm --url <console> --user <user> --password <password> --seed-file <file> --host-name <fqdn>
 //	            --vendor softhsm|yubihsm|utimaco --pin-file <file> [--name <node fqdn>] [--present] [--replug]
 //	            [--image <ref> --vendor-file <file>... [--registry-user <user> --registry-password-file <file>]]
@@ -142,7 +143,8 @@
 // registration. It reads no Secret and prints no file's content.
 // support signs in, collects a support bundle and an audit export into --dir and checks them (see checkSupport): neither
 // may hold a secret drive knows, the setup code in --code-file and the ILM administrator's password read with the kit
-// in --kit among them. A file that holds one is not kept, and drive names the secret and the file, never the value.
+// in --kit among them, and the HSM PIN in --pin-file and the vendor files of --vendor-file when given. A file that
+// holds one is not kept, and drive names the secret and the file, never the value.
 // hsm signs in and replaces the HSM profiles with the profile boot-<vendor> and the PIN in --pin-file: a softhsm
 // network profile, a yubihsm usb profile on the node --name, or a utimaco network profile on the vendor sidecar
 // image --image with the vendor files --vendor-file. For utimaco it first adds the registry of --image with the user
@@ -283,10 +285,10 @@ func main() {
 	fs.StringVar(&o.encryption, "encryption", "", "tpm, node-key or none, how the node --name protects its volumes (cluster encryption)")
 	fs.Func("via", "address of a node's API server, repeated (cluster proxy)", appendTo(&o.vias))
 	fs.StringVar(&o.vendor, "vendor", "", "softhsm, yubihsm or utimaco, the vendor of the HSM profile (hsm)")
-	fs.Func("vendor-file", "vendor file of the HSM profile, under its base name, repeated (hsm)", appendTo(&o.vendorFiles))
+	fs.Func("vendor-file", "vendor file of the HSM profile, under its base name, repeated (hsm, support)", appendTo(&o.vendorFiles))
 	fs.StringVar(&o.registryUser, "registry-user", "", "user name of the registry of --image (hsm)")
 	fs.StringVar(&o.registryPasswordFile, "registry-password-file", "", "file holding the password of --registry-user (hsm)")
-	fs.StringVar(&o.pinFile, "pin-file", "", "file holding the PIN of the HSM profile (hsm)")
+	fs.StringVar(&o.pinFile, "pin-file", "", "file holding the PIN of the HSM profile (hsm, support)")
 	fs.BoolVar(&o.replug, "replug", false, "check the recovery after the YubiHSM is unplugged and plugged in again (hsm)")
 	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
 	fs.Int64Var(&o.baselineFrom, "baseline-from", 0, "unix second the baseline starts at; earlier requests are planned work (probe report)")
