@@ -678,3 +678,14 @@ func TestScrubRedactsAJSONValueAcrossANewline(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubRedactsAJSONNonStringValueOnTheNextLine(t *testing.T) {
+	for _, value := range []string{"98765", "-1.5e3", "true", "null", `{"v": "UNLISTED"}`, `["UNLISTED", 98765]`} {
+		in := "{\n  \"password\":\n  " + value + ",\n  \"u\": \"keep\"\n}"
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte(value)) || !bytes.Contains(out, []byte(`"<redacted>"`)) ||
+			!bytes.Contains(out, []byte("keep")) || !json.Valid(out) {
+			t.Errorf("Scrub(%q) = %q, want the value redacted in valid JSON", in, out)
+		}
+	}
+}

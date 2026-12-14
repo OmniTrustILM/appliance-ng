@@ -389,6 +389,9 @@ func keyValueSpans(b []byte) []span {
 		if m[4] < 0 {
 			m = append(m[:4], m[6:]...)
 		}
+		if m[4] < 0 {
+			m[1] = nextLineJSONValue(b, m)
+		}
 		start := m[1]
 		if m[4] >= 0 {
 			start = m[5]
@@ -403,6 +406,24 @@ func keyValueSpans(b []byte) []span {
 		lastEnd = sp.end
 	}
 	return spans
+}
+
+// nextLineJSONValue returns where the unquoted value of the keyValueRe match m starts: for a quoted key whose colon ends
+// its line, at the number, true, false, null, object or array that starts the next line, and otherwise right after the
+// match.
+func nextLineJSONValue(b []byte, m []int) int {
+	if m[1] == len(b) || b[m[1]] != '\n' && b[m[1]] != '\r' || b[m[3]] != '"' && b[m[3]] != '\\' {
+		return m[1]
+	}
+	next := slices.Clone(m)
+	next[1] = len(b) - len(bytes.TrimLeft(b[m[1]:], " \t\r\n"))
+	if next[1] < len(b) && (b[next[1]] == '{' || b[next[1]] == '[') {
+		return next[1]
+	}
+	if _, ok := jsonScalarSpan(b, next); ok {
+		return next[1]
+	}
+	return m[1]
 }
 
 // valueSpan returns the value of the keyValueRe match m.
