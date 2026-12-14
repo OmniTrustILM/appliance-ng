@@ -3,6 +3,7 @@ package support
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -34,8 +35,6 @@ var (
 	keyValueRe      = regexp.MustCompile(`([A-Za-z0-9_.-]+)\\?["']?[ \t]*[:=][ \t]*(\\?["'])?`)
 	// digestRe matches every parameter of a Digest authorization, quoted values with escaped quotes included.
 	digestRe = regexp.MustCompile(`(?i)\bdigest[ \t]+(` + digestParam + `(?:[ \t]*,[ \t]*` + digestParam + `)*)`)
-	// blockScalarRe matches the indicator of a YAML block scalar, which starts its value on the next lines.
-	blockScalarRe = regexp.MustCompile(`^[|>][0-9+-]*[ \t]*(?:#.*)?$`)
 )
 
 const digestParam = `[A-Za-z0-9_-]+[ \t]*=[ \t]*(?:\\*"[^"\\]*\\*"|[^\s,"\\\]]+)`
@@ -158,13 +157,16 @@ func redactHeadlessPEM(b []byte) ([]byte, bool) {
 	return append([]byte(redacted), b[m[1]:]...), true
 }
 
-// span is a half-open byte range of the input to redact.
-type span struct{ start, end int }
+// span is a half-open byte range of the input to redact, and what replaces it when that is not the bare marker.
+type span struct {
+	start, end int
+	marker     string
+}
 
 func wholeMatches(re *regexp.Regexp, b []byte) []span {
 	var spans []span
 	for _, m := range re.FindAllIndex(b, -1) {
-		spans = append(spans, span{m[0], m[1]})
+		spans = append(spans, span{start: m[0], end: m[1]})
 	}
 	return spans
 }
@@ -173,7 +175,7 @@ func wholeMatches(re *regexp.Regexp, b []byte) []span {
 func groupMatches(re *regexp.Regexp, b []byte) []span {
 	var spans []span
 	for _, m := range re.FindAllSubmatchIndex(b, -1) {
-		spans = append(spans, span{m[2], m[3]})
+		spans = append(spans, span{start: m[2], end: m[3]})
 	}
 	return spans
 }
@@ -186,14 +188,15 @@ func base64PEMSpans(b []byte) []span {
 		head = head[:len(head)/4*4]
 		dec, _ := base64.StdEncoding.DecodeString(urlSafeToStd.Replace(string(head)))
 		if bytes.Contains(dec, []byte("PRIVATE KEY")) {
-			spans = append(spans, span{m[0], m[1]})
+			spans = append(spans, span{start: m[0], end: m[1]})
 		}
 	}
 	return spans
 }
 
 // keyValueSpans finds the values of secret-named keys in key=value, key: value and JSON forms,
-// including JSON that is itself escaped inside a string.
+// including JSON that is itself escaped inside a string. A YAML value runs on over the lines indented more than its key,
+// and an object or array value is replaced whole with a string, so that JSON stays valid.
 func keyValueSpans(b []byte) []span {
 	var spans []span
 	lastEnd := 0
@@ -209,21 +212,38 @@ func keyValueSpans(b []byte) []span {
 		if start < lastEnd || !IsSecretKey(string(b[m[2]:m[3]])) {
 			continue
 		}
-		end := valueEnd(b, start, quote, escaped)
-		if quote == 0 && plainScalar(b, m[2], m[3], m[1]) {
-			end = lineEnd(b, start)
-			if blockScalarRe.Match(b[start:end]) {
-				end = blockScalarEnd(b, m[2], end)
+		sp := span{start: start}
+		switch {
+		case quote != 0:
+			sp.end = quotedEnd(b, start, quote, escaped, false)
+			if !escaped && sp.end < len(b) && b[sp.end] == '\n' {
+				if limit := continuationEnd(b, m[2], sp.end); limit > sp.end {
+					sp.end = quotedEnd(b[:limit], start, quote, false, true)
+				}
 			}
+		case start < len(b) && (b[start] == '{' || b[start] == '['):
+			inString := b[m[3]] == '\\'
+			sp.end, sp.marker = collectionEnd(b, start, inString), `"`+redacted+`"`
+			if inString {
+				sp.marker = `\"` + redacted + `\"`
+			}
+		case plainScalar(b, m[2], m[3], m[1]):
+			eol := lineEnd(b, start)
+			sp.end = continuationEnd(b, m[2], eol)
+			if eol == start {
+				sp.marker = " " + redacted
+			}
+		default:
+			sp.end = valueEnd(b, start)
 		}
-		spans = append(spans, span{start, end})
-		lastEnd = end
+		spans = append(spans, sp)
+		lastEnd = sp.end
 	}
 	return spans
 }
 
 // plainScalar reports whether an unquoted value is a YAML plain scalar or a line-leading
-// assignment, which may contain spaces and so runs to the end of the line. The key spans
+// assignment, which may contain spaces and so runs to the end of the line and over the lines indented more than its key. The key spans
 // keyStart to keyEnd and the separator is found before valueStart.
 func plainScalar(b []byte, keyStart, keyEnd, valueStart int) bool {
 	switch b[keyEnd+bytes.IndexAny(b[keyEnd:valueStart], ":=")] {
@@ -234,9 +254,9 @@ func plainScalar(b []byte, keyStart, keyEnd, valueStart int) bool {
 	}
 }
 
-// blockScalarEnd returns where the body of a YAML block scalar ends: at the end of its last line indented more than
-// the key that starts at keyStart, the indicator's line ending at eol.
-func blockScalarEnd(b []byte, keyStart, eol int) int {
+// continuationEnd returns where a YAML value that goes on past its key's line, such as a block scalar, ends: at the
+// end of its last line indented more than the key that starts at keyStart, the key's line ending at eol.
+func continuationEnd(b []byte, keyStart, eol int) int {
 	keyColumn := keyStart - (bytes.LastIndexByte(b[:keyStart], '\n') + 1)
 	end := eol
 	for pos := eol; pos < len(b); {
@@ -266,28 +286,63 @@ func lineEnd(b []byte, from int) int {
 	return len(b)
 }
 
-// valueEnd returns where the value starting at start ends. An unquoted value ends at white space,
-// '&' or a quote; a quoted one at its closing quote, or the end of the line when it has none.
-func valueEnd(b []byte, start int, quote byte, escaped bool) int {
-	i := start
-	for i < len(b) {
+// valueEnd returns where the unquoted value starting at start ends: at white space, '&' or a quote.
+func valueEnd(b []byte, start int) int {
+	for i := start; i < len(b); i++ {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n', '&', '"', '\'':
+			return i
+		}
+	}
+	return len(b)
+}
+
+// quotedEnd returns where the quoted value starting at start ends: at its closing quote, or at the end of the line
+// when it has none there and multiline is not set. A backslash escapes the next character, and a YAML single quote is
+// escaped by doubling it. In a value escaped inside a JSON string the closing quote is a backslash and the quote, and
+// a doubled backslash starts an escape of the value itself, which takes the next escaped character with it.
+func quotedEnd(b []byte, start int, quote byte, escaped, multiline bool) int {
+	for i := start; i < len(b); i++ {
 		c := b[i]
 		switch {
-		case quote == 0 && (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '&' || c == '"' || c == '\''):
+		case c == '\n' && !multiline:
 			return i
-		case quote != 0 && c == '\n':
+		case c == '\'' && quote == '\'' && !escaped && i+1 < len(b) && b[i+1] == '\'':
+			i++
+		case c == quote:
 			return i
-		case quote != 0 && c == quote:
-			if escaped {
-				for i > start && b[i-1] == '\\' {
-					i--
-				}
+		case c == '\\' && escaped && i+1 < len(b) && b[i+1] == quote:
+			return i
+		case c == '\\' && escaped && i+1 < len(b) && b[i+1] == '\\':
+			i += 2
+			if i < len(b) && b[i] == '\\' {
+				i++
 			}
-			return i
-		case quote != 0 && !escaped && c == '\\' && i+1 < len(b) && b[i+1] != '\n':
+		case c == '\\' && i+1 < len(b) && b[i+1] != '\n':
 			i++
 		}
-		i++
+	}
+	return len(b)
+}
+
+// collectionEnd returns where the JSON or YAML flow object or array that opens at start ends: past its closing
+// bracket, or at the end of b when it is not closed. Brackets in its strings do not count; inString says it is itself
+// escaped inside a JSON string, so that its strings are quoted with a backslash and a quote.
+func collectionEnd(b []byte, start int, inString bool) int {
+	depth := 0
+	for i := start; i < len(b); i++ {
+		switch c := b[i]; {
+		case c == '{' || c == '[':
+			depth++
+		case c == '}' || c == ']':
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		case c == '"' && !inString:
+			i = quotedEnd(b, i+1, '"', false, false)
+		case c == '\\' && inString && i+1 < len(b) && b[i+1] == '"':
+			i = quotedEnd(b, i+2, '"', true, false) + 1
+		}
 	}
 	return len(b)
 }
@@ -302,7 +357,7 @@ func replaceSpans(b []byte, spans []span) ([]byte, int) {
 			continue
 		}
 		out = append(out, b[last:sp.start]...)
-		out = append(out, redacted...)
+		out = append(out, cmp.Or(sp.marker, redacted)...)
 		last = sp.end
 		n++
 	}

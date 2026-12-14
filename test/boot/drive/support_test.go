@@ -298,3 +298,17 @@ func TestSupportNeedsTheKitAndADirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestDriveSupportFindsASecretPastTheLogCapInAnotherFile(t *testing.T) {
+	fastPolling(t)
+	saved := supportSizeLimit
+	supportSizeLimit = 1 << 10
+	t.Cleanup(func() { supportSizeLimit = saved })
+	files := bundleFiles()
+	files["kubernetes/ilm/events.json"] = `["` + strings.Repeat("e", 4<<10) + `","` + supportPassword + `"]`
+	srv := (&supportConsole{bundle: buildBundle(t, files), audit: "{}\n", states: []string{"ready"}}).serve(t)
+	err := newClient(srv.URL, nil, "").checkSupport(context.Background(), t.TempDir(), supportSecretsUnderTest())
+	if err == nil || strings.Contains(err.Error(), supportPassword) || !strings.Contains(err.Error(), "events.json") {
+		t.Errorf("checkSupport = %v, want an error about events.json that does not show the secret", err)
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	apiserver "github.com/OmniTrustILM/appliance-ng/internal/api"
 	"github.com/OmniTrustILM/appliance-ng/internal/manager"
+	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 	"github.com/OmniTrustILM/appliance-ng/internal/support"
@@ -106,11 +108,17 @@ func readAppliance(ctx context.Context, c client.Reader) (*v1alpha1.Appliance, e
 	return a, nil
 }
 
+// supportVersionsTimeout bounds the lookup of the node's versions, so that a node that does not answer leaves the
+// rest of the bundle its time.
+var supportVersionsTimeout = 30 * time.Second
+
 // supportVersions returns the versions a bundle's manifest records: the manager's and the release's, and the
-// Talos and Kubernetes versions of the local node while it answers.
+// Talos and Kubernetes versions of the local node while it answers within supportVersionsTimeout.
 func supportVersions(node func(context.Context) (talos.Node, error), rel *release.Manifest) func(context.Context) (map[string]string, error) {
 	return func(ctx context.Context) (map[string]string, error) {
 		versions := map[string]string{"appliance": version, "release": rel.Version}
+		ctx, cancel := context.WithTimeout(ctx, supportVersionsTimeout)
+		defer cancel()
 		n, err := node(ctx)
 		if err != nil {
 			return versions, fmt.Errorf("reach the Talos API: %w", err)
@@ -205,8 +213,8 @@ func supportKube(cfg *rest.Config, kubeClient kubernetes.Interface) func(context
 	}
 }
 
-// supportTalos returns the function that resolves, for each bundle, the nodes of the Appliance and the diagnostics
-// of each through the Talos API of the cluster.
+// supportTalos returns the function that resolves, for each bundle, the nodes of the Appliance by their host names
+// and the diagnostics of each through the Talos API of the cluster, which reaches a node by its Kubernetes node name.
 func supportTalos(nodes func(context.Context) (talos.Cluster, error), c client.Reader) support.TalosSource {
 	return func(ctx context.Context) ([]string, func(string) talos.Diagnostics, error) {
 		cluster, err := nodes(ctx)
@@ -217,13 +225,22 @@ func supportTalos(nodes func(context.Context) (talos.Cluster, error), c client.R
 		if err != nil {
 			return nil, nil, err
 		}
-		names := make([]string, 0, len(a.Spec.Cluster.Nodes))
-		for _, n := range a.Spec.Cluster.Nodes {
-			names = append(names, n.HostName)
-		}
-		if len(names) == 0 {
+		if len(a.Spec.Cluster.Nodes) == 0 {
 			return nil, nil, errors.New("the Appliance has no nodes")
 		}
-		return names, cluster.Diagnostics, nil
+		kube := &corev1.NodeList{}
+		if err := c.List(ctx, kube); err != nil {
+			return nil, nil, fmt.Errorf("list the Kubernetes nodes: %w", err)
+		}
+		names := make([]string, 0, len(a.Spec.Cluster.Nodes))
+		kubeNames := map[string]string{}
+		for _, n := range a.Spec.Cluster.Nodes {
+			names = append(names, n.HostName)
+			if kn := peer.KubeNode(kube.Items, n); kn != nil {
+				kubeNames[n.HostName] = kn.Name
+			}
+		}
+		diag := func(name string) talos.Diagnostics { return cluster.Diagnostics(cmp.Or(kubeNames[name], name)) }
+		return names, diag, nil
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -111,6 +112,9 @@ func TestSupportKubeFailsWithoutAToken(t *testing.T) {
 func TestSupportTalosNeedsNodes(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	empty := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(&v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName}}).Build()
@@ -276,5 +280,75 @@ func TestKnownSecretsReadsEveryRegistryCredential(t *testing.T) {
 func TestRegistryCredentialsOfAnUnreadableConfig(t *testing.T) {
 	if got := registryCredentials([]byte("not json")); got != nil {
 		t.Errorf("registryCredentials of an unreadable config = %q, want none", got)
+	}
+}
+
+type diagnosticsCluster struct {
+	talos.Cluster
+	asked []string
+}
+
+func (c *diagnosticsCluster) Diagnostics(name string) talos.Diagnostics {
+	c.asked = append(c.asked, name)
+	return nil
+}
+
+func TestSupportTalosReachesNodesByTheirKubernetesName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(&v1alpha1.Appliance{
+		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName},
+		Spec: v1alpha1.ApplianceSpec{Cluster: v1alpha1.ClusterSpec{Nodes: []v1alpha1.ClusterNode{
+			{HostName: "ilm.example.com"}, {HostName: "ilm2.example.com"},
+		}}},
+	}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ilm"}}).Build()
+	cluster := &diagnosticsCluster{}
+	nodes := func(context.Context) (talos.Cluster, error) { return cluster, nil }
+	got, diag, err := supportTalos(nodes, c)(context.Background())
+	if err != nil || !slices.Equal(got, []string{"ilm.example.com", "ilm2.example.com"}) {
+		t.Fatalf("nodes %v, error %v, want the host names of the Appliance", got, err)
+	}
+	diag("ilm.example.com")
+	diag("ilm2.example.com")
+	if want := []string{"ilm", "ilm2.example.com"}; !slices.Equal(cluster.asked, want) {
+		t.Errorf("diagnostics asked for %v, want %v", cluster.asked, want)
+	}
+}
+
+type stalledVersionsNode struct{ talos.Node }
+
+func (stalledVersionsNode) Versions(ctx context.Context) (string, string, error) {
+	<-ctx.Done()
+	return "", "", ctx.Err()
+}
+
+func TestSupportVersionsGivesUpOnANodeThatStalls(t *testing.T) {
+	saved := supportVersionsTimeout
+	supportVersionsTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { supportVersionsTimeout = saved })
+	stalled := func(context.Context) (talos.Node, error) { return stalledVersionsNode{}, nil }
+	got, err := supportVersions(stalled, &release.Manifest{Version: "1.2.3"})(context.Background())
+	if err == nil || got["release"] != "1.2.3" {
+		t.Errorf("versions %v, error %v, want the release version and the error", got, err)
+	}
+}
+
+func TestSupportTalosFailsWhenTheKubernetesNodesCannotBeListed(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(&v1alpha1.Appliance{
+		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName},
+		Spec:       v1alpha1.ApplianceSpec{Cluster: v1alpha1.ClusterSpec{Nodes: []v1alpha1.ClusterNode{{HostName: "ilm"}}}},
+	}).Build()
+	nodes := func(context.Context) (talos.Cluster, error) { return &diagnosticsCluster{}, nil }
+	if _, _, err := supportTalos(nodes, c)(context.Background()); err == nil {
+		t.Error("no error while the Kubernetes nodes cannot be listed")
 	}
 }

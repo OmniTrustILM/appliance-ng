@@ -296,8 +296,18 @@ func TestKubeLogsNewestFirst(t *testing.T) {
 	if !m.TotalCut {
 		t.Error("total cut not recorded")
 	}
-	if len(order) != 3 {
+	// Once the total cap is reached, the logs left are recorded as cut without being read.
+	if len(order) != 2 {
 		t.Errorf("requests = %v", order)
+	}
+	var oldest *FileRecord
+	for i := range m.Files {
+		if m.Files[i].Name == "logs/a/oldest/c.log" {
+			oldest = &m.Files[i]
+		}
+	}
+	if oldest == nil || !oldest.Truncated || oldest.SizeBytes != 0 {
+		t.Errorf("the manifest records the log left out as %+v", oldest)
 	}
 }
 

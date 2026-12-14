@@ -1,7 +1,8 @@
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { stubApi } from '../../setup/test-utils';
+import { requestTimeoutMs } from '../../api/client';
+import { hang, stubApi } from '../../setup/test-utils';
 import { SupportBundleCard } from './SupportBundleCard';
 
 afterEach(() => {
@@ -215,5 +216,16 @@ describe('SupportBundleCard', () => {
     const reads = mock.mock.calls.length;
     await act(() => vi.advanceTimersByTimeAsync(6000));
     expect(mock.mock.calls.length).toBe(reads);
+  });
+
+  it('gives up on a read that hangs and reads again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
+    let reads = 0;
+    stubApi({ [GET]: () => (++reads === 1 ? hang : none()) });
+    render(<SupportBundleCard />);
+    await act(() => vi.advanceTimersByTimeAsync(requestTimeoutMs));
+    expect(await screen.findByText(/cannot be reached/i)).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(await screen.findByRole('button', { name: 'Create bundle' })).toBeInTheDocument();
   });
 });

@@ -445,6 +445,13 @@ func (k KubeSource) collectLog(ctx context.Context, a *Archive, w Window, pod co
 	if previous {
 		name = fmt.Sprintf("logs/%s/%s/%s.previous.log", pod.Namespace, pod.Name, container)
 	}
+	if a.cut {
+		// The total cap was reached: the log is recorded as left out without being read.
+		if err := a.AddLog(name, nil, w.Since, true); err != nil {
+			a.Error(name, err)
+		}
+		return
+	}
 	opts := &corev1.PodLogOptions{Container: container, Previous: previous}
 	if w.Since != nil {
 		since := metav1.NewTime(*w.Since)

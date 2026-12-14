@@ -279,3 +279,66 @@ func TestScrubBlockScalarsInLinearTime(t *testing.T) {
 		t.Errorf("Scrub kept %d bytes of the nested block scalars", len(out))
 	}
 }
+
+func TestScrubRedactsTheWholeOfAQuotedValue(t *testing.T) {
+	inner, err := json.Marshal(`{"password":"prefix\"TAILSECRET","user":"admin"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct{ name, in, keep string }{
+		{"escaped quote in JSON inside JSON", `{"log":` + string(inner) + `}`, `user\":\"admin`},
+		{"escaped backslash before the close in JSON inside JSON", `{"log":"{\"password\":\"x\\\\\",\"user\":\"admin\"}"}`, `user\":\"admin`},
+		{"doubled quote in YAML single quotes", "password: 'prefix''TAILSECRET'\nuser: admin\n", "user: admin"},
+		{"YAML double-quoted value over lines", "password: \"prefix\n  TAILSECRET\"\nuser: admin\n", "user: admin"},
+		{"YAML single-quoted value over lines", "auth:\n  password: 'prefix\n\n    TAILSECRET'\n  user: admin\n", "  user: admin"},
+		{"YAML plain value over lines", "password: prefix\n  TAILSECRET\nuser: admin\n", "user: admin"},
+		{"YAML mapping below a secret key", "password:\n  value: TAILSECRET\nuser: admin\n", "user: admin"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, _ := NewScrubber(nil).Scrub([]byte(tt.in))
+			if bytes.Contains(out, []byte("TAILSECRET")) || !bytes.Contains(out, []byte(redacted)) {
+				t.Errorf("Scrub(%q) = %q, want the whole value redacted", tt.in, out)
+			}
+			if !bytes.Contains(out, []byte(tt.keep)) {
+				t.Errorf("Scrub(%q) = %q, want %q kept", tt.in, out, tt.keep)
+			}
+		})
+	}
+}
+
+func TestScrubReplacesAnObjectValueWithAString(t *testing.T) {
+	pretty, err := json.MarshalIndent(map[string]any{
+		"registerAdmin": map[string]any{"password": map[string]any{"enabled": true, "value": "TAILSECRET"}, "username": "admin"},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaped, err := json.Marshal(`{"privateKey":{"value":"TAILSECRET","brace":"}"},"user":"admin"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct{ name, in, want string }{
+		{"compact", `{"privateKey":{"algorithm":"ECDSA","value":["TAILSECRET"]},"user":"admin"}`, `{"privateKey":"<redacted>","user":"admin"}`},
+		{"pretty", string(pretty), ""},
+		{"escaped", `{"log":` + string(escaped) + `}`, `{"log":"{\"privateKey\":\"<redacted>\",\"user\":\"admin\"}"}`},
+		{"YAML flow", "password: {value: TAILSECRET}\nuser: admin\n", "password: \"<redacted>\"\nuser: admin\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, _ := NewScrubber(nil).Scrub([]byte(tt.in))
+			if bytes.Contains(out, []byte("TAILSECRET")) {
+				t.Errorf("Scrub(%q) = %q, want the object redacted", tt.in, out)
+			}
+			if tt.want != "" && string(out) != tt.want {
+				t.Errorf("Scrub(%q) = %q, want %q", tt.in, out, tt.want)
+			}
+			if tt.name != "YAML flow" && !json.Valid(out) {
+				t.Errorf("Scrub(%q) = %q, which is not valid JSON", tt.in, out)
+			}
+			if again, n := NewScrubber(nil).Scrub(out); n != 0 || !bytes.Equal(again, out) {
+				t.Errorf("a second pass changed %q to %q", out, again)
+			}
+		})
+	}
+}

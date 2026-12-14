@@ -316,7 +316,8 @@ func scanBundle(data []byte, secrets []knownSecret) (bundleReport, error) {
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		body, err := io.ReadAll(io.LimitReader(tr, supportSizeLimit+1))
+		// Every file is read whole, so that a secret anywhere in it is found.
+		body, err := io.ReadAll(tr)
 		if err != nil {
 			return report, err
 		}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../../api/client';
+import { api, timeoutSignal } from '../../api/client';
 import type { components } from '../../api/schema';
 import { apiBase } from '../../base';
 import { Alert } from '../../components/Alert';
@@ -36,7 +36,7 @@ const stepLabels: Record<Step, string> = {
 
 async function readBundle() {
   // Marked as a background refresh, the read does not keep an unattended session from going idle.
-  const result = await attempt(() => api.GET('/support/bundle', { params: { header: { 'X-Background-Refresh': '1' } } }));
+  const result = await attempt(() => api.GET('/support/bundle', { params: { header: { 'X-Background-Refresh': '1' } }, signal: timeoutSignal() }));
   if (result?.data) return { bundle: result.data };
   return { error: result ? (result.error?.message ?? 'The support bundle could not be read.') : unreachable, notFound: result?.response.status === 404 };
 }
