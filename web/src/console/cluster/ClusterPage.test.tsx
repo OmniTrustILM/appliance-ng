@@ -70,7 +70,7 @@ async function confirmFingerprint(dialog: HTMLElement) {
 
 /** Opens the details of a node, if closed, and returns its details row. */
 async function detailsOf(host: string) {
-  const toggle = await screen.findByRole('button', { name: new RegExp(`^(Show|Hide) details of ${host}$`) });
+  const toggle = await screen.findByRole('button', { name: (name) => name === `Show details of ${host}` || name === `Hide details of ${host}` });
   if (toggle.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
   const details = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
   if (!details) throw new Error(`no details for ${host}`);
