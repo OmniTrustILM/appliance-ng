@@ -235,6 +235,20 @@ func TestBridgeServesTheInstallPage(t *testing.T) {
 	}
 }
 
+func TestBridgeFailsTheManagerHealthCheck(t *testing.T) {
+	files := fstest.MapFS{"index.html": {Data: []byte("<html>install</html>")}}
+	client, base, _ := startBridge(t, NewStatusStore(), time.Now(), files)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Get(base + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("GET /healthz = %d, want 503", resp.StatusCode)
+	}
+}
+
 func TestBridgeServesNoPagesWithoutFiles(t *testing.T) {
 	client, base, _ := startBridge(t, NewStatusStore(), time.Now(), nil)
 	resp, err := client.Get(base + auth.BasePath + "/setup/")

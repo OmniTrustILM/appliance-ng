@@ -70,6 +70,10 @@ func newBridge(file []byte, store *StatusStore, files fs.FS, listen func() (net.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		auth.WriteError(w, http.StatusNotFound, "not_found", "The appliance is installing.")
 	})
+	// The manager's probes ask this path on the same port: they must fail until the manager serves it itself.
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "installing", http.StatusServiceUnavailable)
+	})
 	if files != nil {
 		console.Mount(mux, files)
 	}
