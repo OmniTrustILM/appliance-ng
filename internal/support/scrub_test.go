@@ -354,11 +354,11 @@ func TestScrubRedactsTextAfterABracketValue(t *testing.T) {
 	}
 }
 
-func TestScrubBoundsAnUnclosedBracketValue(t *testing.T) {
-	in := "ERROR login password=[ failed\n" + strings.Repeat("INFO next line kept\n", 50)
+func TestScrubRedactsAnUnclosedBracketValueToTheEnd(t *testing.T) {
+	in := "INFO before kept\nERROR login password=[ failed\n" + strings.Repeat("INFO next line\n", 50)
 	out, _ := NewScrubber(nil).Scrub([]byte(in))
-	if got := bytes.Count(out, []byte("INFO next line kept\n")); got != 50 {
-		t.Errorf("Scrub kept %d of the 50 lines after an unclosed bracket: %q", got, out)
+	if want := "INFO before kept\nERROR login password=<redacted>"; string(out) != want {
+		t.Errorf("Scrub(%q) = %q, want %q", in, out, want)
 	}
 }
 
@@ -471,7 +471,7 @@ func TestScrubRedactsBracketValuesWithinALine(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{`level=info password={"v":"S3CRET"} msg=ok`, `level=info password="<redacted>" msg=ok`},
 		{`level=info token=[S3CRET, S3CRET2] msg=ok`, `level=info token="<redacted>" msg=ok`},
-		{"level=info password=[S3CRET, S3CRET2 msg=ok\nnext", "level=info password=<redacted>\nnext"},
+		{"level=info password=[S3CRET, S3CRET2 msg=ok\nnext", "level=info password=<redacted>"},
 	}
 	for _, tt := range tests {
 		if out, _ := NewScrubber(nil).Scrub([]byte(tt.in)); string(out) != tt.want {
@@ -737,13 +737,12 @@ func TestScrubRedactsAJSONCollectionPastTheBracketLimit(t *testing.T) {
 	}
 }
 
-func TestScrubRedactsWhatItReadOfAJSONCollectionPastTheLineLimit(t *testing.T) {
+func TestScrubRedactsAJSONCollectionPastTheLineLimitToTheEnd(t *testing.T) {
 	items := strings.Repeat("\"READSECRET\",\n", jsonCollectionLines+10)
 	in := "{\"credentials\": [\n" + items + "\"LAST\"\n],\n\"user\": \"admin\"}"
 	out, _ := NewScrubber(nil).Scrub([]byte(in))
-	// The items past the line limit are not read; every item it read is redacted.
-	if kept := bytes.Count(out, []byte("READSECRET")); kept > 10 {
-		t.Errorf("Scrub kept %d items, of which %d were read", kept, kept-10)
+	if bytes.Contains(out, []byte("READSECRET")) || bytes.Contains(out, []byte("LAST")) {
+		t.Errorf("Scrub kept an item past the line limit: %q", out[max(0, len(out)-200):])
 	}
 }
 
@@ -762,6 +761,24 @@ func TestScrubRedactsYAMLCookieListsAndBlockScalars(t *testing.T) {
 	for _, in := range []string{"cookie_policy: strict", "cookieDomain: example.com"} {
 		if out, n := NewScrubber(nil).Scrub([]byte(in)); n != 0 {
 			t.Errorf("Scrub(%q) = %q, want it unchanged", in, out)
+		}
+	}
+}
+
+func TestScrubRedactsAValueWhoseEndItCannotTellToTheEnd(t *testing.T) {
+	for name, in := range map[string]string{
+		"unclosed JSON collection":    "{\"password\": [\n\"a\",\n",
+		"unclosed YAML collection":    "password: [a\nnext: b\n",
+		"unclosed quote":              "password: \"abc\nnext: b\n",
+		"unclosed escaped quote":      "{\\\"password\\\":\\\"abc\nnext\n",
+		"unclosed cookie quote":       "Cookie: \"sid=abc\nnext\n",
+		"unclosed cookie value quote": "Cookie: sid=\"abc\nnext\n",
+		"unclosed digest string":      "x \"Digest username=abc\nnext\n",
+	} {
+		in += "UNLISTED-AFTER-THE-LIMIT\n"
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("UNLISTED")) {
+			t.Errorf("%s: Scrub(%q) = %q", name, in, out)
 		}
 	}
 }

@@ -464,7 +464,9 @@ support.
 
 The bundle holds the appliance's state, the audit log, Kubernetes objects, container logs and logs of the Talos nodes.
 It never holds Secrets, the recovery kit or disk keys. Passwords, keys and tokens found in logs are replaced with
-`<redacted>`. The file is a `.tar.gz`; you can open it and read it before you send it.
+`<redacted>`. The scrubber errs on the side of removing too much: after a value whose end it cannot tell, such as an
+unclosed quote or bracket, the rest of that log shows as `<redacted>`. The file is a `.tar.gz`; you can open it and
+read it before you send it.
 
 Each log is cut to its newest 10 MB. The bundle holds at most 200 MB before compression: the appliance state, the
 audit log, the Kubernetes objects and the state and logs of the Talos nodes are collected first, and the container

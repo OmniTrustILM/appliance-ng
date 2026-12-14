@@ -242,7 +242,7 @@ func cookieValue(b []byte, m []int, budget *int) span {
 	}
 	start := m[1]
 	if m[7] > m[6] {
-		return span{start: start, end: quotedValueEnd(b, start, m[7]-m[6]-1)}
+		return span{start: start, end: closedOrEnd(b, quotedValueEnd(b, start, m[7]-m[6]-1))}
 	}
 	return span{start: start, end: yamlHeaderEnd(b, m, start, headerValueEnd(b, start))}
 }
@@ -286,7 +286,16 @@ func digestEnd(b []byte, m []int) int {
 	if q < 0 || b[q] != '"' {
 		return headerValueEnd(b, m[2])
 	}
-	return escapedStringEnd(b, m[2], backslashesBefore(b, q, 0))
+	return closedOrEnd(b, escapedStringEnd(b, m[2], backslashesBefore(b, q, 0)))
+}
+
+// closedOrEnd returns end, where a value closes, or the end of b when the value is not closed there but at the end of
+// its line or of b: a value whose end cannot be told is redacted to the end of the input.
+func closedOrEnd(b []byte, end int) int {
+	if end >= len(b) || b[end] == '\n' || b[end] == '\r' {
+		return len(b)
+	}
+	return end
 }
 
 // escapedStringEnd returns where the rest of a string, from from, ends whose quotes are escaped by run backslashes: at
@@ -347,7 +356,7 @@ func headerList(b []byte, m []int, budget *int) span {
 
 // headerValueEnd returns where an unquoted header value, such as a cookie, ends: at the end of its line, or at a quote
 // that closes the string the header is written in, which a blank, a delimiter or the end of the line follows. A quote
-// after '=' opens a quoted value, which is skipped.
+// after '=' opens a quoted value, which is skipped; one that is not closed on its line runs to the end of b.
 func headerValueEnd(b []byte, start int) int {
 	for i := start; i < len(b); i++ {
 		c := b[i]
@@ -363,12 +372,9 @@ func headerValueEnd(b []byte, start int) int {
 		case !opens:
 			continue
 		case escaped:
-			i = quotedEnd(b, i+2, '"', true) + 1
+			i = closedOrEnd(b, quotedEnd(b, i+2, '"', true)) + 1
 		default:
-			i = quotedEnd(b, i+1, c, false)
-		}
-		if i < len(b) && b[i] == '\n' {
-			return i
+			i = closedOrEnd(b, quotedEnd(b, i+1, c, false))
 		}
 	}
 	return len(b)
@@ -519,12 +525,12 @@ func quotedKeyStart(b []byte, nameStart int) int {
 
 // quotedSpan returns the quoted value that starts at start, after its quote, of the key that starts at keyStart. A
 // YAML value with no closing quote on its line goes on over the lines indented more than its key, up to the first
-// closing quote. Run backslashes escape its opening quote.
+// closing quote; one that does not close runs to the end of b. Run backslashes escape its opening quote.
 func quotedSpan(b []byte, keyStart, start, run int) span {
 	quote := b[start-1]
 	end := quotedValueEnd(b, start, run)
 	if run > 0 {
-		return span{start: start, end: end}
+		return span{start: start, end: closedOrEnd(b, end)}
 	}
 	keyColumn := -1
 	for end < len(b) && b[end] == '\n' {
@@ -537,18 +543,18 @@ func quotedSpan(b []byte, keyStart, start, run int) span {
 		}
 		end = quotedEnd(b, next, quote, false)
 	}
-	return span{start: start, end: end}
+	return span{start: start, end: closedOrEnd(b, end)}
 }
 
 // collectionSpan returns the object or array value that opens at start, replaced with a string so that JSON stays
 // valid; inString says it is itself escaped inside a JSON string. For a bracket that is not closed by the value's last
-// line or the line after it, or that is followed by more of the value, it reports false and returns the lines it read
-// instead: up to the value's last line, or to the end of the line the bracket closes on. More of the value is anything
+// line or the line after it, it reports false and returns all of b from start; for one followed by more of the value,
+// it reports false and returns up to the end of the line the bracket closes on. More of the value is anything
 // but a comma, a closing bracket or the end of the line, or blanks when the value is all on one line.
 func collectionSpan(b []byte, keyStart, start int, inString bool) (span, bool) {
 	end, ok := collectionEnd(b, start, inString, keyStart)
 	if !ok {
-		return span{start: start, end: end}, false
+		return span{start: start, end: len(b)}, false
 	}
 	blankFollows := end < len(b) && (b[end] == ' ' || b[end] == '\t') && !bytes.ContainsAny(b[start:end], "\r\n")
 	if !valueEndsAt(b, end) && !blankFollows {
@@ -597,8 +603,8 @@ func jsonCollectionBudget(b []byte) int {
 // jsonCollectionSpan returns the object or array value of a quoted key that opens at start, replaced with a string so
 // that JSON stays valid; inString says it is itself escaped inside a JSON string. It matches brackets outside strings
 // whatever the lines and their indentation, charging the budget with the bytes it reads. When the brackets do not
-// close within jsonCollectionLines lines or the budget left, it returns all it read, to the end of the line it stopped
-// on. It reports false when the brackets do not close before the end of b, or when more of the value follows.
+// close within jsonCollectionLines lines, the budget left or b, it returns all of b from start. It reports false when
+// more of the value follows the closing bracket.
 func jsonCollectionSpan(b []byte, start int, inString bool, budget *int) (span, bool) {
 	depth, lines, stop := 0, 0, min(len(b), start+*budget)
 	i := start
@@ -617,12 +623,8 @@ func jsonCollectionSpan(b []byte, start int, inString bool, budget *int) (span, 
 			i = stringEnd(b, i, inString)
 		}
 	}
-	i = min(i, len(b))
-	*budget -= i - start
-	if i < len(b) {
-		return span{start: start, end: lineEnd(b, i)}, true
-	}
-	return span{}, false
+	*budget -= min(i, len(b)) - start
+	return span{start: start, end: len(b)}, true
 }
 
 // valueEndsAt reports whether a value ends at end: only blanks follow before a comma, a closing bracket or the end of
