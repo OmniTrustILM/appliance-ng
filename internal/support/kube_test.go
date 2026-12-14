@@ -208,7 +208,8 @@ func TestKubeConfigMapNamesOnly(t *testing.T) {
 func TestKubeRedactsEnvAndInlineData(t *testing.T) {
 	pod := testPod("ilm", "core-1", time.Now(), running("core"))
 	pod.Spec.Containers[0].Env = []corev1.EnvVar{
-		{Name: "X_PASSWORD", Value: "hunter2hunter2"}, {Name: "LOG_LEVEL", Value: "debug"},
+		{Name: "X_PASSWORD", Value: "hunter2hunter2"}, {Name: "PGPASSWORD", Value: "hunter3hunter3"},
+		{Name: "RABBITMQ_DEFAULT_PASS", Value: "hunter4hunter4"}, {Name: "LOG_LEVEL", Value: "debug"},
 	}
 	k, _ := newSource([]runtime.Object{pod}, []runtime.Object{
 		customObject("otilm.com", "v1alpha1", "Connector", "ilm", "c", map[string]any{
@@ -217,7 +218,7 @@ func TestKubeRedactsEnvAndInlineData(t *testing.T) {
 	})
 	files, _ := runKube(t, k, Window{Name: "all"}, true, 0)
 	pods := files["bundle/kubernetes/ilm/pods.json"]
-	if strings.Contains(pods, "hunter2hunter2") || !strings.Contains(pods, "debug") {
+	if strings.Contains(pods, "hunter") || !strings.Contains(pods, "debug") {
 		t.Errorf("env handling wrong: %s", pods)
 	}
 	conn := files["bundle/kubernetes/ilm/connectors.json"]

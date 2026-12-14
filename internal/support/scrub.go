@@ -46,9 +46,18 @@ var urlSafeToStd = strings.NewReplacer("-", "+", "_", "/")
 
 // secretWords are the last word of a key name that marks its value as secret.
 var secretWords = map[string]bool{
-	"password": true, "passwd": true, "passphrase": true, "secret": true, "token": true,
+	"password": true, "passwd": true, "passphrase": true, "secret": true, "token": true, "pass": true, "pwd": true,
 	"pin": true, "apikey": true, "credential": true, "credentials": true, "authorization": true,
 }
+
+// secretSuffixes name a secret at the end of a name that is not split into words, as in PGPASSWORD.
+var secretSuffixes = []string{
+	"password", "passwd", "passphrase", "secret", "token", "apikey", "credential", "credentials", "authorization",
+}
+
+// shortSecretSuffixes name a secret at the end of an upper-case name, as in DBPASS; in other names they end ordinary
+// words, such as bypass.
+var shortSecretSuffixes = []string{"pass", "pwd"}
 
 // keyQualifiers turn a trailing "key" word into a secret key name, as in api_key.
 var keyQualifiers = map[string]bool{
@@ -792,9 +801,16 @@ func nextContinuation(b []byte, eol, keyColumn int) (int, bool) {
 	return len(b), false
 }
 
-// column returns the column of position pos in its line.
+// column returns the indentation of a key that starts at pos: the blanks that start its line, and the "- " of the
+// sequence items it opens. Text before the key on its line, such as the prefix of a log line, does not count, so that
+// the lines indented under the key's line are part of its value.
 func column(b []byte, pos int) int {
-	return pos - (bytes.LastIndexByte(b[:pos], '\n') + 1)
+	start := bytes.LastIndexByte(b[:pos], '\n') + 1
+	i := start
+	for i < pos && (b[i] == ' ' || b[i] == '-' && i+1 < pos && b[i+1] == ' ') {
+		i += 1 + btoi(b[i] == '-')
+	}
+	return i - start
 }
 
 // lineEnd returns where the line that from lies in ends; a variable so that tests can count the bytes read.
@@ -963,17 +979,25 @@ func replaceSpans(b []byte, spans []span) ([]byte, int) {
 
 // IsSecretKey reports whether a key name, such as a field, header or environment variable, names a
 // secret. Names are split into words at punctuation and case changes, and only the last word counts,
-// so X_PASSWORD and apiKey match while secretName, tokenType and pinned do not.
+// so X_PASSWORD and apiKey match while secretName, tokenType and pinned do not. A last word that ends with the name of
+// a secret counts too, so PGPASSWORD and DBPASS match.
 func IsSecretKey(name string) bool {
 	words := keyWords(name)
 	if len(words) == 0 {
 		return false
 	}
 	last := words[len(words)-1]
-	if secretWords[last] {
+	if secretWords[last] || endsWithAny(last, secretSuffixes) {
+		return true
+	}
+	if strings.ToUpper(name) == name && endsWithAny(last, shortSecretSuffixes) {
 		return true
 	}
 	return last == "key" && len(words) > 1 && keyQualifiers[words[len(words)-2]]
+}
+
+func endsWithAny(word string, suffixes []string) bool {
+	return slices.ContainsFunc(suffixes, func(s string) bool { return strings.HasSuffix(word, s) })
 }
 
 // keyWords splits a name into lower-case words at non-alphanumerics, at a lower-to-upper case

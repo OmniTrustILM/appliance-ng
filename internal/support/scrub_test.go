@@ -172,9 +172,11 @@ func TestScrubKeepsKeyNameAndKnownOrder(t *testing.T) {
 func TestIsSecretKey(t *testing.T) {
 	yes := []string{"password", "Password", "X_PASSWORD", "db.password", "passwd", "secret", "client_secret",
 		"token", "accessToken", "apikey", "api_key", "api-key", "apiKey", "APIKey", "privateKey", "pin", "PIN",
-		"passphrase", "credentials", "Authorization", "Proxy-Authorization"}
+		"passphrase", "credentials", "Authorization", "Proxy-Authorization", "PGPASSWORD", "RABBITMQ_DEFAULT_PASS",
+		"DBPASS", "db_pass", "userPass", "pwd", "DB_PWD", "csrftoken", "clientsecret"}
 	no := []string{"", "secretName", "tokenType", "pinned", "spinning", "user", "key", "keyUsage", "passwordPolicy",
-		"tokens_total", "CN", "tokenizer"}
+		"tokens_total", "CN", "tokenizer", "passive", "bypass", "compass", "passThrough", "pass_through", "bypassCache",
+		"passes", "compassHeading"}
 	for _, k := range yes {
 		if !IsSecretKey(k) {
 			t.Errorf("IsSecretKey(%q) = false, want true", k)
@@ -890,5 +892,35 @@ func TestMatchesFindsWhatFindAllFinds(t *testing.T) {
 		if want := re.FindAllSubmatchIndex(in, -1); !slices.EqualFunc(got, want, slices.Equal) {
 			t.Errorf("matches(%s) = %v, want %v", re, got, want)
 		}
+	}
+}
+
+func TestScrubRedactsSecretEnvironmentVariables(t *testing.T) {
+	for _, in := range []string{"PGPASSWORD=UNLISTED-ONE", "RABBITMQ_DEFAULT_PASS=UNLISTED-ONE", "export DBPASS=UNLISTED-ONE"} {
+		if out, _ := NewScrubber(nil).Scrub([]byte(in)); bytes.Contains(out, []byte("UNLISTED")) {
+			t.Errorf("Scrub(%q) = %q, want the value redacted", in, out)
+		}
+	}
+}
+
+func TestScrubRedactsTheBlockOfAKeyAfterALogPrefix(t *testing.T) {
+	for _, value := range []string{
+		"credentials: |\n  FIRSTSECRET\n  SECONDSECRET",
+		"credentials:\n- FIRSTSECRET\n- SECONDSECRET",
+		"credentials:\n  - FIRSTSECRET\n  - SECONDSECRET",
+		"Cookie: |\n  session=FIRSTSECRET\n  refresh=SECONDSECRET",
+		"Cookie: session=FIRSTSECRET;\n  refresh=SECONDSECRET",
+		"Set-Cookie:\n- session=FIRSTSECRET\n- refresh=SECONDSECRET",
+	} {
+		in := "2026-12-14T12:00:00Z INFO " + value + "\nuser: admin"
+		out, _ := NewScrubber(nil).Scrub([]byte(in))
+		if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("user: admin")) {
+			t.Errorf("Scrub(%q) = %q, want the block redacted", in, out)
+		}
+	}
+	in := "db:\n  password: |\n    FIRSTSECRET\n  user: admin\nport: 5432"
+	out, _ := NewScrubber(nil).Scrub([]byte(in))
+	if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("  user: admin\nport: 5432")) {
+		t.Errorf("Scrub(%q) = %q, want the sibling keys kept", in, out)
 	}
 }
