@@ -58,6 +58,7 @@ type Archive struct {
 	cut      bool
 	files    []FileRecord
 	errors   []string
+	names    map[string]bool
 }
 
 // NewArchive returns an Archive that writes to w and places every file under root.
@@ -65,7 +66,7 @@ func NewArchive(w io.Writer, root string, s *Scrubber) *Archive {
 	gz := gzip.NewWriter(w)
 	return &Archive{
 		gz: gz, tw: tar.NewWriter(gz), root: root, scrub: s,
-		created: time.Now().UTC(), maxTotal: MaxTotalBytes,
+		created: time.Now().UTC(), maxTotal: MaxTotalBytes, names: map[string]bool{},
 	}
 }
 
@@ -111,7 +112,7 @@ func (a *Archive) Close(m Manifest) error {
 	return nil
 }
 
-// scrubManifest scrubs the text of m that the collector did not scrub: its versions, components and file names.
+// scrubManifest scrubs the text of m that the collector did not scrub: its versions and components.
 // Scrubbing each value before m is encoded keeps the manifest valid JSON.
 func (a *Archive) scrubManifest(m *Manifest) {
 	m.Appliance, m.Window = a.scrubbed(m.Appliance), a.scrubbed(m.Window)
@@ -127,9 +128,18 @@ func (a *Archive) scrubManifest(m *Manifest) {
 		components[i] = a.scrubbed(c)
 	}
 	m.DebugComponents = components
-	for i := range m.Files {
-		m.Files[i].Name = a.scrubbed(m.Files[i].Name)
+}
+
+// entryName returns name scrubbed, with a numeric suffix before its extension when another file already has it.
+func (a *Archive) entryName(name string) string {
+	name = a.scrubbed(name)
+	ext := path.Ext(name)
+	unique := name
+	for n := 2; a.names[unique]; n++ {
+		unique = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(name, ext), n, ext)
 	}
+	a.names[unique] = true
+	return unique
 }
 
 func (a *Archive) scrubbed(v string) string {
@@ -138,6 +148,7 @@ func (a *Archive) scrubbed(v string) string {
 }
 
 func (a *Archive) add(rec FileRecord, data []byte, capped bool) error {
+	rec.Name = a.entryName(rec.Name)
 	data, rec.Redactions = a.scrub.Scrub(data)
 	if capped {
 		var cut bool

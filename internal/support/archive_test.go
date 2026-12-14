@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -356,5 +358,30 @@ func TestArchiveScrubsTheManifest(t *testing.T) {
 	files, m := readArchive(t, buf.Bytes())
 	if manifest := files["bundle/manifest.json"]; strings.Contains(manifest, "Kn0wn") || m.Appliance != "ilm-1" {
 		t.Errorf("the manifest keeps the known value or loses its fields: %s", manifest)
+	}
+}
+
+func TestArchiveScrubsEntryNamesAsTheManifestDoes(t *testing.T) {
+	var buf bytes.Buffer
+	a := NewArchive(&buf, "bundle", NewScrubber([][]byte{[]byte("Kn0wnValueOne"), []byte("Kn0wnValueTwo")}))
+	for _, name := range []string{"logs/Kn0wnValueOne.log", "logs/Kn0wnValueTwo.log", "logs/plain.log"} {
+		if err := a.Add(name, []byte("started\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Close(Manifest{}); err != nil {
+		t.Fatal(err)
+	}
+	files, m := readArchive(t, buf.Bytes())
+	if len(m.Files) != 3 {
+		t.Fatalf("files = %+v", m.Files)
+	}
+	for _, rec := range m.Files {
+		if _, ok := files["bundle/"+rec.Name]; !ok || strings.Contains(rec.Name, "Kn0wn") {
+			t.Errorf("manifest name %q has no entry or keeps a known value; entries %v", rec.Name, slices.Collect(maps.Keys(files)))
+		}
+	}
+	if m.Files[0].Name == m.Files[1].Name {
+		t.Errorf("two files share the name %q", m.Files[0].Name)
 	}
 }
