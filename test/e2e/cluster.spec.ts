@@ -9,12 +9,14 @@ test('node encryption', async ({ console: page }) => {
   const encryption = input('E2E_ENCRYPTION');
   await signIn(page);
   await page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Cluster', exact: true }).click();
-  const row = page.getByRole('row').filter({ hasText: input('E2E_HOST_NAME') });
+  const toggle = page.getByRole('button', { name: `Show details of ${input('E2E_HOST_NAME')}`, exact: true });
+  await toggle.click();
+  const details = page.locator(`[id="${await toggle.getAttribute('aria-controls')}"]`);
   if (encryption === 'tpm') {
-    await expect(row.getByText('TPM', { exact: true })).toBeVisible();
-    await expect(row).not.toContainText(NOT_PROTECTED);
+    await expect(details.getByText('TPM', { exact: true })).toBeVisible();
+    await expect(details).not.toContainText(NOT_PROTECTED);
   } else {
-    await expect(row.getByText('Node key', { exact: true })).toBeVisible();
-    await expect(row).toContainText(NOT_PROTECTED);
+    await expect(details.getByText('Node key', { exact: true })).toBeVisible();
+    await expect(details).toContainText(NOT_PROTECTED);
   }
 });
