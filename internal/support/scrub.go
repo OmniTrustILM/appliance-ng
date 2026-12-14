@@ -255,7 +255,7 @@ func yamlHeaderEnd(b []byte, m []int, start, end int) int {
 		return end
 	}
 	keyEOL := lineEnd(b, m[0])
-	value := bytes.TrimSpace(b[start:end])
+	value := bytes.TrimSpace(b[skipNodeProperties(b, start, end):end])
 	block := len(value) > 0 && len(value) <= 3 && (value[0] == '|' || value[0] == '>')
 	empty := keyEOL < start || emptyValue(b, start, keyEOL)
 	if !empty && !block {
@@ -264,10 +264,26 @@ func yamlHeaderEnd(b []byte, m []int, start, end int) int {
 	return max(end, continuationEnd(b, m[0], keyEOL, empty))
 }
 
-// emptyValue reports whether a YAML value that starts at start, on a line that ends at eol, is empty: nothing but a
-// comment is on its line.
+// emptyValue reports whether a YAML value that starts at start, on a line that ends at eol, is empty on its line:
+// nothing but node properties, anchors and tags, and a comment is there.
 func emptyValue(b []byte, start, eol int) bool {
-	return eol == start || b[start] == '#' && start > 0 && (b[start-1] == ' ' || b[start-1] == '\t')
+	i := skipNodeProperties(b, start, eol)
+	return eol == i || b[i] == '#' && i > 0 && (b[i-1] == ' ' || b[i-1] == '\t')
+}
+
+// skipNodeProperties returns where a YAML value that starts at start, on a line that ends at eol, goes on after the
+// anchors (&name) and tags (!tag, !!tag) that come first, and the blanks after them.
+func skipNodeProperties(b []byte, start, eol int) int {
+	i := start
+	for i < eol && (b[i] == '&' || b[i] == '!') {
+		for i < eol && b[i] != ' ' && b[i] != '\t' {
+			i++
+		}
+		for i < eol && (b[i] == ' ' || b[i] == '\t') {
+			i++
+		}
+	}
+	return i
 }
 
 // digestSpans finds the parameters of every Digest authorization, up to the end of the string that holds them or of

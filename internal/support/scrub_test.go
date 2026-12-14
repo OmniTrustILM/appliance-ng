@@ -792,3 +792,21 @@ func TestScrubRedactsACookieListAfterAComment(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubRedactsABlockValueAfterNodeProperties(t *testing.T) {
+	for _, key := range []string{"credentials", "Cookie"} {
+		for _, value := range []string{
+			" &creds\n- FIRSTSECRET\n- SECONDSECRET",
+			" !!seq\n- FIRSTSECRET\n- SECONDSECRET",
+			" &creds !!seq\n- FIRSTSECRET\n- SECONDSECRET",
+			" &creds # the credentials\n- FIRSTSECRET\n- SECONDSECRET",
+			" !!str |\n  FIRSTSECRET\n  SECONDSECRET",
+		} {
+			in := key + ":" + value + "\nuser: admin"
+			out, _ := NewScrubber(nil).Scrub([]byte(in))
+			if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("user: admin")) {
+				t.Errorf("Scrub(%q) = %q, want the value redacted", in, out)
+			}
+		}
+	}
+}
