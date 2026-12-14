@@ -125,7 +125,7 @@ func TestScrubKeeps(t *testing.T) {
 		"-----BEGIN CERTIFICATE-----\nLS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t\n-----END CERTIFICATE-----\n",
 		"cert: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM=",
 	}
-	s := NewScrubber([][]byte{[]byte("short"), []byte("abc1234")})
+	s := NewScrubber([][]byte{[]byte("abc"), []byte("12")})
 	for _, in := range inputs {
 		out, n := s.Scrub([]byte(in))
 		if n != 0 || string(out) != in {
@@ -615,5 +615,37 @@ func TestScrubCoversAKnownValueThatAPatternPartlyCovers(t *testing.T) {
 				t.Errorf("Scrub kept %q of the known value: %q", part, out)
 			}
 		}
+	}
+}
+
+func TestScrubRedactsAShortKnownValueAsAWord(t *testing.T) {
+	s := NewScrubber([][]byte{[]byte("hunter2")})
+	for _, in := range []string{"connected with hunter2 ok", "auth " + base64.StdEncoding.EncodeToString([]byte("hunter2")) + " ok"} {
+		if out, _ := s.Scrub([]byte(in)); bytes.Contains(out, []byte("hunter2")) || bytes.Contains(out, []byte("aHVudGVyMg")) {
+			t.Errorf("Scrub(%q) = %q, want the value redacted", in, out)
+		}
+	}
+	for _, in := range []string{"the word hunter2x stays", "a-hunter2 b_hunter2 hunter29"} {
+		if out, n := s.Scrub([]byte(in)); n != 0 {
+			t.Errorf("Scrub(%q) = %q, want it unchanged", in, out)
+		}
+	}
+}
+
+func TestScrubRedactsAKnownValueInJSONEscapedTwice(t *testing.T) {
+	known := `pa"ss\wo<rd`
+	inner, _ := json.Marshal(map[string]string{"msg": "login " + known})
+	outer, _ := json.Marshal(map[string]string{"annotation": string(inner)})
+	out, _ := NewScrubber([][]byte{[]byte(known)}).Scrub(outer)
+	if bytes.Contains(out, []byte("ss")) || !json.Valid(out) {
+		t.Errorf("Scrub(%s) = %s, want the value redacted", outer, out)
+	}
+}
+
+func TestScrubRedactsASequenceAfterAComment(t *testing.T) {
+	in := "credentials: # connection credentials\n- FIRSTSECRET\n- SECONDSECRET\nuser: admin"
+	out, _ := NewScrubber(nil).Scrub([]byte(in))
+	if bytes.Contains(out, []byte("SECRET")) || !bytes.Contains(out, []byte("user: admin")) {
+		t.Errorf("Scrub(%q) = %q, want the sequence redacted", in, out)
 	}
 }

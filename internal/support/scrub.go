@@ -18,9 +18,11 @@ import (
 const (
 	redacted = "<redacted>"
 
-	// minKnownLen is the shortest known value that is matched literally; shorter values would
-	// redact ordinary text.
-	minKnownLen = 8
+	// minKnownLen is the shortest known value that is matched; shorter values would redact ordinary text.
+	minKnownLen = 4
+	// minInWordLen is the shortest form of a known value that is matched inside a word; a shorter form is
+	// matched only as a whole word, so that it is not redacted all over ordinary text.
+	minInWordLen = 8
 )
 
 var (
@@ -57,7 +59,8 @@ type Scrubber struct {
 }
 
 // NewScrubber returns a Scrubber that also removes the given known secret values, in plain, base64
-// (standard and URL-safe), hex and URL-encoded form. Values too short to match reliably (minKnownLen) are ignored.
+// (standard and URL-safe), hex, URL-encoded and JSON-escaped form. Values too short to match reliably (minKnownLen)
+// are ignored.
 func NewScrubber(known [][]byte) *Scrubber {
 	forms := map[string]struct{}{}
 	for _, v := range known {
@@ -95,6 +98,8 @@ func encodedForms(v []byte) []string {
 		url.PathEscape(string(v)),
 		jsonEscaped(v, true),
 		jsonEscaped(v, false),
+		jsonEscaped([]byte(jsonEscaped(v, true)), true),
+		jsonEscaped([]byte(jsonEscaped(v, false)), false),
 	}
 }
 
@@ -135,7 +140,7 @@ func (s *Scrubber) Scrub(p []byte) (out []byte, n int) {
 	return out, n
 }
 
-// knownSpans returns every occurrence of a known secret value in b.
+// knownSpans returns every occurrence of a known secret value in b, a short one only where it is a whole word.
 func (s *Scrubber) knownSpans(b []byte) []span {
 	var spans []span
 	for _, k := range s.known {
@@ -144,11 +149,21 @@ func (s *Scrubber) knownSpans(b []byte) []span {
 			if j < 0 {
 				break
 			}
-			spans = append(spans, span{start: i + j, end: i + j + len(k)})
-			i += j + len(k)
+			start, end := i+j, i+j+len(k)
+			if len(k) >= minInWordLen || !inWord(b, start-1) && !inWord(b, end) {
+				spans = append(spans, span{start: start, end: end})
+				i = end
+			} else {
+				i = start + 1
+			}
 		}
 	}
 	return spans
+}
+
+// inWord reports whether b[i] exists and is a letter, digit, '_' or '-'.
+func inWord(b []byte, i int) bool {
+	return i >= 0 && i < len(b) && (isAlphanumeric(b[i]) || b[i] == '_' || b[i] == '-')
 }
 
 // headlessPEMSpans returns the tail of a PEM private key whose BEGIN line was cut off: everything from the
@@ -405,7 +420,8 @@ func valueSpan(b []byte, m []int) span {
 	if separator(b, m[3], start) == ':' {
 		eol := sp.end
 		// A value that starts on the next line may be a sequence at the key's own indentation.
-		if sp.end = continuationEnd(b, keyStart, eol, eol == start); eol == start {
+		empty := eol == start || b[start] == '#' && (b[start-1] == ' ' || b[start-1] == '\t')
+		if sp.end = continuationEnd(b, keyStart, eol, empty); eol == start {
 			sp.marker = " " + redacted
 		}
 	}
