@@ -27,7 +27,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 )
 
-const testImage = "docker.io/library/busybox:latest@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
+const testImage = "docker.io/library/busybox:latest@sha256:2d0d9169fc0a3269ef05f24de738404f8dea709fa115a63d6c24190d6a452082"
 
 // nfsCall is one exec the fake recorded, with the objects that existed while it ran.
 type nfsCall struct {
