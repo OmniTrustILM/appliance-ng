@@ -43,6 +43,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
+	"github.com/OmniTrustILM/appliance-ng/internal/logship"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 )
@@ -124,7 +125,7 @@ func setup() error {
 	if testRelease, err = release.Load(filepath.Join("..", "..", "release.yaml")); err != nil {
 		return err
 	}
-	for _, ns := range []string{SystemNamespace, platform.Namespace, certs.ClusterResourceNamespace, access.Namespace} {
+	for _, ns := range []string{SystemNamespace, platform.Namespace, certs.ClusterResourceNamespace, access.Namespace, logship.Namespace} {
 		if err := testClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 			return err
 		}

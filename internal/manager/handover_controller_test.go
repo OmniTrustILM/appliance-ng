@@ -33,6 +33,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
+	"github.com/OmniTrustILM/appliance-ng/internal/logship"
 	"github.com/OmniTrustILM/appliance-ng/internal/machineconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	wizard "github.com/OmniTrustILM/appliance-ng/internal/setup"
@@ -884,7 +885,7 @@ func managerClient(t *testing.T) client.Client {
 			}
 			t.Fatal(err)
 		}
-		if obj.GroupVersionKind().Group != rbacv1.GroupName || !slices.Contains([]string{"", SystemNamespace, platform.Namespace}, obj.GetNamespace()) {
+		if obj.GroupVersionKind().Group != rbacv1.GroupName || !slices.Contains([]string{"", SystemNamespace, platform.Namespace, logship.Namespace}, obj.GetNamespace()) {
 			continue
 		}
 		if err := testClient.Create(ctx, obj); err != nil {

@@ -13,12 +13,13 @@ import { attempt, unreachable } from '../../setup/failure';
 import { ItemRow } from '../shared/ItemRow';
 import { useLoaded } from '../shared/useLoaded';
 import { componentLabels, timeOfDay } from './debug';
+import { LogForwarding } from './LogForwarding';
 
 type Component = components['schemas']['DebugComponent'];
 type Name = components['schemas']['DebugComponentName'];
 type Duration = components['schemas']['DebugLoggingRequest']['duration'];
 
-/** retryMs is the pause before a failed read of the levels is tried again. */
+/** retryMs is the pause before a failed read is tried again, and between reads while there are destinations. */
 const retryMs = 10_000;
 
 /** The warning of the components that restart to change their level. */
@@ -79,17 +80,25 @@ export function LoggingPage() {
   const [confirming, setConfirming] = useState<Change>();
 
   // The page reads the components again when the first debug time ends, so it shows the component back at its
-  // normal level; a failed read is tried again after a pause. These reads do not keep the session from going idle.
+  // normal level, and every while there are destinations, as their delivery can start failing or their buffer fill at
+  // any time; a failed read is tried again after a pause. These reads do not keep the session from going idle.
   useEffect(() => {
     const ends = (data?.components ?? []).flatMap((c) => (c.debugUntil ? [Date.parse(c.debugUntil)] : []));
-    if (ends.length === 0) return undefined;
-    const wait = Math.max(0, Math.min(...ends) - Date.now()) + (loadError ? retryMs : 1000);
+    const waits = ends.map((end) => Math.max(0, end - Date.now()) + (loadError ? retryMs : 1000));
+    if (data?.destinations.length) waits.push(retryMs);
+    if (waits.length === 0) return undefined;
+    const wait = Math.min(...waits);
     const timer = setTimeout(() => {
       background.current = true;
       reload();
     }, wait);
     return () => clearTimeout(timer);
   }, [data, loadError, reload, settled]);
+
+  const changed = useCallback(() => {
+    background.current = false;
+    reload();
+  }, [reload]);
 
   async function apply(change: Change) {
     setConfirming(undefined);
@@ -104,8 +113,7 @@ export function LoggingPage() {
     setBusy(false);
     if (!result) return setError(unreachable);
     if (!result.response.ok) return setError(result.error?.message ?? 'The appliance could not change the level.');
-    background.current = false;
-    reload();
+    changed();
   }
 
   function request(change: Change) {
@@ -138,6 +146,11 @@ export function LoggingPage() {
           {available.map((item) => <DebugRow key={item.component} item={item} busy={busy} onChange={request} />)}
         </ul>
       </Card>
+      <div className="mt-6">
+        <Card>
+          <LogForwarding destinations={data.destinations} onChanged={changed} />
+        </Card>
+      </div>
       {confirming && (
         <ConfirmDialog
           title={`Turn ${verb} debug logging for ${componentLabels[confirming.name]}?`}

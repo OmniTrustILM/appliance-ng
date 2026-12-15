@@ -632,6 +632,90 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+  /logging/destinations/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$'
+    put:
+      tags: [logging]
+      operationId: putLogDestination
+      summary: Add or change a log destination
+      description: >-
+        Saves the destination and starts forwarding to it; the first destination starts the log collector on every
+        node. Certificates, keys and credentials are write-only: omitted, the stored ones are kept while the protocol
+        and endpoint stay the same. Refused with 409 `too_many_destinations` at a third destination.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogDestinationRequest'
+      responses:
+        '202':
+          description: The destination receives logs shortly.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [logging]
+      operationId: deleteLogDestination
+      summary: Remove a log destination
+      description: >-
+        Stops forwarding to the destination and deletes its certificates and credentials; removing the last one
+        removes the log collector. Records still buffered for it are dropped.
+      security:
+        - session: []
+      responses:
+        '202':
+          description: The destination is removed shortly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /logging/destinations/{name}/test:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$'
+    post:
+      tags: [logging]
+      operationId: testLogDestination
+      summary: Send a test record to a log destination
+      description: >-
+        Writes one record marked as a test into the log collector on this node, which forwards it to the destination
+        only; its status then shows whether it was delivered. Refused with 409 `collector_not_ready` while the
+        collector on this node does not accept records yet.
+      security:
+        - session: []
+      responses:
+        '202':
+          description: The test record is on its way.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /support/bundle:
     get:
       tags: [support]
@@ -3950,12 +4034,114 @@ components:
           description: Set while the component logs at debug level.
     LoggingSettings:
       type: object
-      required: [components]
+      required: [components, destinations]
       properties:
         components:
           type: array
           items:
             $ref: '#/components/schemas/DebugComponent'
+        destinations:
+          type: array
+          items:
+            $ref: '#/components/schemas/LogDestination'
+    LogDestinationSettings:
+      type: object
+      required: [protocol, endpoint, content, ca, auth]
+      properties:
+        protocol:
+          type: string
+          enum: [syslog, otlp-grpc, otlp-http]
+          description: Syslog is RFC 5424 over TCP with TLS.
+        endpoint:
+          type: string
+          maxLength: 512
+          description: host:port for syslog and OTLP/gRPC, an https:// URL for OTLP/HTTP.
+        content:
+          type: string
+          enum: [everything, audit]
+          description: >-
+            Everything, or only the appliance's audit and ILM's audit records (ILM's audit output set to console).
+        ca:
+          type: string
+          enum: [appliance, custom]
+          description: Verify the server against the appliance's trusted CAs, or against a CA given for this destination.
+        auth:
+          type: string
+          enum: [none, bearer, basic]
+          description: OTLP only.
+    LogDestination:
+      allOf:
+        - $ref: '#/components/schemas/LogDestinationSettings'
+        - type: object
+          required: [name, clientCertificate, credentialsSet, status]
+          properties:
+            name:
+              type: string
+            clientCertificate:
+              type: boolean
+              description: The appliance presents a client certificate.
+            credentialsSet:
+              type: boolean
+              description: A token or password is stored.
+            status:
+              $ref: '#/components/schemas/LogDestinationStatus'
+    LogDestinationStatus:
+      type: object
+      required: [state, dropped, queuedBytes, nodes, nodesReporting]
+      properties:
+        state:
+          type: string
+          enum: [pending, delivering, failing]
+          description: Pending until the collector has reported; failing while the last attempt failed.
+        lastDelivered:
+          type: string
+          format: date-time
+        dropped:
+          type: integer
+          format: int64
+          description: Records dropped because the buffer was full, since the collectors started.
+        queuedBytes:
+          type: integer
+          format: int64
+          description: Records waiting in the buffers of all nodes.
+        error:
+          type: string
+          description: The collector's last error for this destination.
+        nodes:
+          type: integer
+        nodesReporting:
+          type: integer
+        testSent:
+          type: string
+          format: date-time
+        testDelivered:
+          type: boolean
+    LogDestinationRequest:
+      allOf:
+        - $ref: '#/components/schemas/LogDestinationSettings'
+        - type: object
+          properties:
+            caCertificate:
+              type: string
+              writeOnly: true
+              description: PEM CA certificates, with ca custom.
+            clientCertificateChain:
+              type: string
+              writeOnly: true
+              description: PEM client certificate chain; empty removes mutual TLS.
+            clientKey:
+              type: string
+              writeOnly: true
+              description: PEM private key of the client certificate.
+            token:
+              type: string
+              writeOnly: true
+            username:
+              type: string
+              writeOnly: true
+            password:
+              type: string
+              writeOnly: true
     DebugLoggingRequest:
       type: object
       required: [duration]
@@ -4426,7 +4612,8 @@ components:
             system-update, cluster-address, cluster-node-fingerprint, cluster-node-probe, cluster-node-add,
             node-join, cluster-node-action, cluster-node-tags, cluster-shutdown, node-action, hsm-set, hsm-test,
             hsm-preflight, audit-export, support-bundle-create, support-bundle-download,
-            support-bundle-delete, logging-debug-on, logging-debug-off, logging-debug-expire]
+            support-bundle-delete, logging-debug-on, logging-debug-off, logging-debug-expire,
+            logging-destination-set, logging-destination-delete, logging-destination-test]
         result:
           type: string
           enum: [success, failure, denied]

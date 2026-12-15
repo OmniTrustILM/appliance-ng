@@ -52,6 +52,10 @@
 //	drive probe start|stop|report --dir <dir> [--url <console> --host-name <fqdn> --credential <p12>
 //	            --credential-password-file <file> --ui-url <url> --ui-addr <host:port>] [--event <unix seconds>]
 //	            [--baseline-from <unix seconds>] [--nodes-log <file>]
+//	drive serve-logs --syslog <addr> --otlp <addr> --dir <dir> --guest-host <host> --token-file <file>
+//	drive logship add|outage|recover|remove --url <console> --user <user> --password <password> --seed-file <file>
+//	            --host-name <fqdn> --dir <dir> --guest-host <host> --token-file <file> --kit <file>
+//	            --passphrase-file <file> [--syslog <addr>] [--otlp <addr>] [--kube-addr <host:port>]
 //
 // Wherever a command takes --password or --code, --password-file and --code-file give the secret by a file instead, which
 // keeps it off the process list; a secret is given by one of the two.
@@ -154,6 +158,18 @@
 // it then asks the person at the host to unplug the YubiHSM and plug it in again, waits until the manager recreated
 // the connector's pod by itself and the profile is available again, and runs the self test again. No answer of the
 // HSM API, the audit log or the status may hold the PIN or the content of a vendor file.
+// serve-logs runs a syslog receiver (RFC 5424, octet-counted, over TLS) and an OTLP/HTTP receiver (HTTPS, gzip, the
+// bearer token in --token-file, generated when missing) until it is stopped. Their certificate for --guest-host comes
+// from a CA kept in --dir, made on the first start, so a restarted receiver is still trusted. They append each syslog
+// frame to syslog.log and each OTLP record to otlp.jsonl in --dir.
+// logship signs in. add saves the destinations siem (syslog, everything) and otel (OTLP/HTTP, audit only, the bearer
+// token) at --guest-host and the ports of --syslog and --otlp, both trusting the receivers' CA, sends a test record
+// to each and waits until syslog holds its test record, a container's, a Talos and an audit record, OTLP its test
+// record and the audit record and nothing but audit records, and both are delivering. outage, with the receivers
+// stopped, turns debug logging of the manager on and off and waits until both destinations fail or buffer; recover,
+// with the receivers back, waits until those audit entries arrive at both. remove deletes both destinations and
+// waits until the collector is gone. No answer, the audit export, the manager's logs or the collector's ConfigMap may
+// hold the token.
 //
 // Every connection is verified. part1 trusts the self-signed certificate of the first-boot service given with
 // --ca-file for --server-name, the node address it is issued for. part2 and restore trust that certificate too while
@@ -293,6 +309,9 @@ func main() {
 	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
 	fs.Int64Var(&o.baselineFrom, "baseline-from", 0, "unix second the baseline starts at; earlier requests are planned work (probe report)")
 	fs.StringVar(&o.nodesLog, "nodes-log", "", "output of drive update --kind system whose node steps are judged per node (probe report)")
+	fs.StringVar(&o.syslogListen, "syslog", "127.0.0.1:6514", "address the syslog receiver listens at (serve-logs, logship)")
+	fs.StringVar(&o.otlpListen, "otlp", "127.0.0.1:4318", "address the OTLP/HTTP receiver listens at (serve-logs, logship)")
+	fs.StringVar(&o.tokenFile, "token-file", "", "file holding the OTLP bearer token, generated when missing (serve-logs, logship)")
 	args := os.Args[2:]
 	switch cmd {
 	case "api":
@@ -300,7 +319,7 @@ func main() {
 			usage()
 		}
 		o.method, o.path, args = args[0], args[1], args[2:]
-	case cmdCluster, cmdProbe:
+	case cmdCluster, cmdProbe, cmdLogship:
 		if len(args) < 1 {
 			usage()
 		}
@@ -314,6 +333,7 @@ func main() {
 		cmdCBOM: cbomCommand, cmdBundleLoad: bundleLoad, cmdCredential: credentialCommand, cmdUpdate: platformUpdate,
 		cmdRollback: rollbackUpdate, cmdReboot: rebootNode, cmdCluster: clusterCommand, cmdProbe: probeCommand,
 		cmdKubeconfig: kubeconfigCommand, cmdHSM: hsmCommand, cmdDiag: diag, cmdSupport: supportCommand,
+		cmdServeLogs: serveLogs, cmdLogship: logshipCommand,
 	}[cmd]
 	if !ok {
 		usage()
@@ -346,6 +366,10 @@ func main() {
 		timeout = diagTimeout
 	case cmdHSM:
 		timeout = certificateTimeout + 2*registerTimeout + 2*replugTimeout
+	case cmdServeLogs:
+		timeout = 24 * time.Hour
+	case cmdLogship:
+		timeout = certificateTimeout + 3*logshipTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -368,6 +392,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       drive support --url <console> --kit <file> --passphrase-file <file> --dir <dir> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive hsm --vendor softhsm|yubihsm|utimaco --pin-file <file> --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive probe start|stop|report --dir <dir> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive serve-logs --dir <dir> --guest-host <host> --token-file <file> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive logship add|outage|recover|remove --url <console> [flags]")
 	os.Exit(2)
 }
 
@@ -390,6 +416,7 @@ type options struct {
 	action, virtual, console, to, name                      string
 	encryption                                              string
 	vendor, pinFile, registryUser, registryPasswordFile     string
+	syslogListen, otlpListen, tokenFile                     string
 	nodes, codeFiles, joinHosts, vias, vendorFiles          []string
 	nodeCount                                               int
 	event, baselineFrom                                     int64
@@ -434,21 +461,8 @@ func (o *options) loadSecrets(cmd string) error {
 }
 
 func (o options) validate(cmd string) error {
-	switch cmd {
-	case "serve-targets":
-		if o.dir == "" || o.guestHost == "" || o.sftpPasswordFile == "" || o.s3SecretFile == "" {
-			return errors.New("--dir, --guest-host, --sftp-password-file and --s3-secret-file are required")
-		}
-		return nil
-	case "ilm-marker":
-		return o.validateMarker()
-	case cmdProbe:
-		return o.validateProbe()
-	case cmdKubeconfig:
-		if o.kitFile == "" || o.passphraseFile == "" || o.out == "" {
-			return errors.New("--kit, --passphrase-file and --out are required")
-		}
-		return nil
+	if done, err := o.validateWithoutSignIn(cmd); done {
+		return err
 	}
 	switch {
 	case o.user == "" || o.password == "" || o.seedFile == "":
@@ -463,6 +477,31 @@ func (o options) validate(cmd string) error {
 		return errors.New("--body is not valid JSON")
 	}
 	return o.validateCommand(cmd)
+}
+
+// validateWithoutSignIn checks the flags of a command that does not sign in, and reports whether cmd is one.
+func (o options) validateWithoutSignIn(cmd string) (bool, error) {
+	switch cmd {
+	case "serve-targets":
+		if o.dir == "" || o.guestHost == "" || o.sftpPasswordFile == "" || o.s3SecretFile == "" {
+			return true, errors.New("--dir, --guest-host, --sftp-password-file and --s3-secret-file are required")
+		}
+	case cmdServeLogs:
+		if o.dir == "" || o.guestHost == "" || o.tokenFile == "" {
+			return true, errors.New("--dir, --guest-host and --token-file are required")
+		}
+	case "ilm-marker":
+		return true, o.validateMarker()
+	case cmdProbe:
+		return true, o.validateProbe()
+	case cmdKubeconfig:
+		if o.kitFile == "" || o.passphraseFile == "" || o.out == "" {
+			return true, errors.New("--kit, --passphrase-file and --out are required")
+		}
+	default:
+		return false, nil
+	}
+	return true, nil
 }
 
 // validateCommand checks the flags a command that signs in needs besides those of the sign-in.
@@ -485,6 +524,8 @@ func (o options) validateCommand(cmd string) error {
 		return o.validateRestore()
 	case cmd == cmdCluster:
 		return o.validateCluster()
+	case cmd == cmdLogship:
+		return o.validateLogship()
 	}
 	return o.validateOperation(cmd)
 }

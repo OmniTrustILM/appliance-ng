@@ -13,6 +13,7 @@ const logging = (debugUntil?: string) =>
       { component: 'ilm', available: true, debugUntil },
       { component: 'keycloak', available: false },
     ],
+    destinations: [],
   }] as const;
 
 afterEach(() => vi.unstubAllGlobals());

@@ -68,6 +68,9 @@ func (s *Server) GetLogging(ctx context.Context, _ GetLoggingRequestObject) (Get
 		}
 		out.Components = append(out.Components, item)
 	}
+	if out.Destinations, err = s.logDestinations(ctx, &a.Spec); err != nil {
+		return nil, err
+	}
 	return GetLogging200JSONResponse(out), nil
 }
 
@@ -80,7 +83,7 @@ func (s *Server) PutDebugLogging(ctx context.Context, req PutDebugLoggingRequest
 		return PutDebugLogging400JSONResponse{BadRequestJSONResponse: badRequestField("duration", "Choose 15m, 1h, 4h or 24h.")}, nil
 	}
 	until := s.deps.Now().Add(debugDurations[req.Body.Duration]).UTC().Truncate(time.Second)
-	err := s.updateDebug(ctx, func(spec *v1alpha1.ApplianceSpec) (bool, error) {
+	err := s.updateLogging(ctx, func(spec *v1alpha1.ApplianceSpec) (bool, error) {
 		if !debugAvailable(spec, req.Component) {
 			return false, errDebugUnavailable
 		}
@@ -110,7 +113,7 @@ func (s *Server) DeleteDebugLogging(ctx context.Context, req DeleteDebugLoggingR
 		return DeleteDebugLogging400JSONResponse{BadRequestJSONResponse: badRequestField("component", componentMessage)}, nil
 	}
 	var removed bool
-	err := s.updateDebug(ctx, func(spec *v1alpha1.ApplianceSpec) (bool, error) {
+	err := s.updateLogging(ctx, func(spec *v1alpha1.ApplianceSpec) (bool, error) {
 		removed = spec.RemoveDebug(string(req.Component))
 		return removed, nil
 	})
@@ -128,9 +131,9 @@ func (s *Server) DeleteDebugLogging(ctx context.Context, req DeleteDebugLoggingR
 	return DeleteDebugLogging202Response{}, nil
 }
 
-// updateDebug changes the Appliance's spec with change on a read past the cache, retried on a conflict; change
+// updateLogging changes the Appliance's spec with change on a read past the cache, retried on a conflict; change
 // reports whether it changed anything to write.
-func (s *Server) updateDebug(ctx context.Context, change func(*v1alpha1.ApplianceSpec) (bool, error)) error {
+func (s *Server) updateLogging(ctx context.Context, change func(*v1alpha1.ApplianceSpec) (bool, error)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		a, err := s.liveAppliance(ctx)
 		if err != nil {

@@ -29,9 +29,9 @@
 # ovmf package, arm64 with AAVMF from qemu-efi-aarch64). The guest has no route out (restrict=on) and a
 # virtio-rng device. Host forwards, bound to 127.0.0.1: 18443->8443 (console), 18444->8444 (status), 10443->443 (UI),
 # 15000->50000 (apid), 16443->6443 (the cluster's API server). HOST_ALIAS, when set, is an unused address of QEMU's
-# user network at which the guest reaches 127.0.0.1 ports 2222 (SFTP) and 9000 (S3) of the host, through guest
-# forwards that run nc; nothing else of the host is reachable. PORT_OFFSET, when set, is added to every host port and
-# to the SFTP and S3 ports of both sides, so that the VM runs beside others.
+# user network at which the guest reaches 127.0.0.1 ports 2222 (SFTP), 9000 (S3), 6514 (syslog) and 4318 (OTLP/HTTP)
+# of the host, through guest forwards that run nc; nothing else of the host is reachable. PORT_OFFSET, when set, is
+# added to every host port and to those four ports of both sides, so that the VM runs beside others.
 # CPUS, MEM and DISK override 4 / 12G / 50G (DISK applies when the disk is created). SMBIOS_OEM, when set, is passed
 # to the guest as an SMBIOS type 11 OEM string (no commas). Serial log: <dir>/serial.log.
 # EXTRA_DISK=<size> adds a second blank disk with serial ilm-data (created with the VM). It sits at a fixed PCI
@@ -50,7 +50,7 @@
 # the console address <net>.101 instead. A VM started with
 # SEGMENT=<n> (1..4) has the segment's NIC (enp0s17, MAC 52:54:00:77:00:1n) instead of a user network of its own, so it
 # has none of the forwards above and no HOST_ALIAS. HOST_ALIAS, when set for segment start, is an unused address of
-# the segment at which the gateway forwards the SFTP and S3 ports to the host as above. Segment log: <dir>/segdhcp.log.
+# the segment at which the gateway forwards the SFTP, S3, syslog and OTLP ports to the host as above. Segment log: <dir>/segdhcp.log.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -264,8 +264,7 @@ start() {
     fwd+=",hostfwd=tcp:127.0.0.1:$((10443 + o))-:443,hostfwd=tcp:127.0.0.1:$((15000 + o))-:50000"
     fwd+=",hostfwd=tcp:127.0.0.1:$((16443 + o))-:6443"
     if [[ -n "${HOST_ALIAS:-}" ]]; then
-      local sftp=$((2222 + o)) s3=$((9000 + o))
-      fwd+=",guestfwd=tcp:$HOST_ALIAS:$sftp-cmd:nc 127.0.0.1 $sftp,guestfwd=tcp:$HOST_ALIAS:$s3-cmd:nc 127.0.0.1 $s3"
+      fwd+="$(host_forwards "$HOST_ALIAS" "$o")"
     fi
     local restrict=restrict=on,
     if [[ "${EGRESS:-0}" == 1 ]]; then restrict=""; fi
@@ -321,6 +320,14 @@ pid_running() { # pid_running <pid file> <pattern>: true only if the pid file na
   ps -p "$pid" -o command= 2>/dev/null | grep -qF -- "$pattern"
 }
 
+# host_forwards <alias> <offset>: prints the guest forwards from the alias to the host's SFTP, S3, syslog and OTLP ports
+host_forwards() {
+  local alias="$1" o="$2" port
+  for port in $((2222 + o)) $((9000 + o)) $((6514 + o)) $((4318 + o)); do
+    printf ',guestfwd=tcp:%s:%s-cmd:nc 127.0.0.1 %s' "$alias" "$port" "$port"
+  done
+}
+
 segment_start() {
   local arch="$1" dir="$2" net="${SEGMENT_NET:-10.0.1}" o="${PORT_OFFSET:-0}" fwd="" n off addr console
   firmware "$arch"
@@ -339,8 +346,7 @@ segment_start() {
   done
   if [[ -n "${HOST_ALIAS:-}" ]]; then
     command -v nc >/dev/null || die "nc is required for the guest forwards to the host"
-    local sftp=$((2222 + o)) s3=$((9000 + o))
-    fwd+=",guestfwd=tcp:$HOST_ALIAS:$sftp-cmd:nc 127.0.0.1 $sftp,guestfwd=tcp:$HOST_ALIAS:$s3-cmd:nc 127.0.0.1 $s3"
+    fwd+="$(host_forwards "$HOST_ALIAS" "$o")"
   fi
   # The gateway's own DHCP server is never heard: segdhcp drops its answers.
   "$QEMU" -name appliance-gateway -machine none -nodefaults -display none \

@@ -9,6 +9,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/internal/addons"
 	"github.com/OmniTrustILM/appliance-ng/internal/cbom"
+	"github.com/OmniTrustILM/appliance-ng/internal/logship"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 )
 
@@ -22,14 +23,14 @@ func TestReleaseManifestParses(t *testing.T) {
 	}
 }
 
-func TestCacheListHasCBOMImages(t *testing.T) {
+func TestCacheListHasRenderedImages(t *testing.T) {
 	m, err := release.Parse(ReleaseManifest, "release.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		cached := release.CacheList(m, arch)
-		for _, name := range []string{cbom.StoreImage, cbom.RepositoryImage} {
+		for _, name := range []string{cbom.StoreImage, cbom.RepositoryImage, logship.Image} {
 			if !slices.Contains(cached, name) {
 				t.Errorf("%s: the image cache lacks %s", arch, name)
 			}

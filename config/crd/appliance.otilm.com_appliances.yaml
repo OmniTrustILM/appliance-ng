@@ -427,6 +427,69 @@ spec:
                     x-kubernetes-list-map-keys:
                     - component
                     x-kubernetes-list-type: map
+                  destinations:
+                    description: Destinations are where the appliance forwards its
+                      logs.
+                    items:
+                      description: |-
+                        LogDestination is a system that receives the appliance's logs. Its CA, client certificate and credentials are in
+                        the Secret DestinationSecretName(name) in the appliance's namespace.
+                      properties:
+                        auth:
+                          enum:
+                          - none
+                          - bearer
+                          - basic
+                          type: string
+                        ca:
+                          default: appliance
+                          description: CA is the set of CAs the destination's server
+                            certificate is verified against.
+                          enum:
+                          - appliance
+                          - custom
+                          type: string
+                        clientCertificate:
+                          description: ClientCertificate is set when the appliance
+                            presents a client certificate (mutual TLS).
+                          type: boolean
+                        content:
+                          default: everything
+                          enum:
+                          - everything
+                          - audit
+                          type: string
+                        endpoint:
+                          maxLength: 512
+                          minLength: 1
+                          type: string
+                        name:
+                          pattern: ^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$
+                          type: string
+                        protocol:
+                          enum:
+                          - syslog
+                          - otlp-grpc
+                          - otlp-http
+                          type: string
+                      required:
+                      - endpoint
+                      - name
+                      - protocol
+                      type: object
+                      x-kubernetes-validations:
+                      - message: an OTLP/HTTP endpoint is an https:// URL
+                        rule: self.protocol != 'otlp-http' || self.endpoint.startsWith('https://')
+                      - message: a syslog or OTLP/gRPC endpoint is host:port
+                        rule: self.protocol == 'otlp-http' || !self.endpoint.contains('/')
+                      - message: a syslog destination has no credentials
+                        rule: self.protocol != 'syslog' || !has(self.auth) || self.auth
+                          == 'none'
+                    maxItems: 2
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                 type: object
               mail:
                 description: MailSpec is the outbound SMTP configuration.

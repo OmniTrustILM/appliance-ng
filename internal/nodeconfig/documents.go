@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/security"
+	talosconfig "github.com/siderolabs/talos/pkg/machinery/config/types/v1alpha1"
 	"github.com/siderolabs/talos/pkg/machinery/constants"
 	"github.com/siderolabs/talos/pkg/machinery/nethelpers"
 
@@ -268,4 +270,71 @@ func managerPatch() string {
 		fmt.Fprintf(&b, "  %s: %q\n", e[0], e[1])
 	}
 	return b.String()
+}
+
+// LogForwardPort is the port on the node's loopback where the log collector receives the node's Talos logs.
+const LogForwardPort = 5170
+
+// logForwardURL is where a node forwards its service and kernel logs while the appliance ships logs: the log
+// collector on the node itself, never another node.
+var logForwardURL = url.URL{Scheme: "tcp", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(LogForwardPort)), Path: "/"}
+
+// LogForwardEndpoint is where a node forwards its service and kernel logs while the appliance ships logs.
+var LogForwardEndpoint = logForwardURL.String()
+
+// KmsgLogName is the name of the document that forwards the kernel log.
+const KmsgLogName = "appliance"
+
+// logForwardFormat is the format of the service logs the node forwards.
+const logForwardFormat = "json_lines"
+
+// KmsgLogConfig returns the document that forwards the node's kernel log to LogForwardEndpoint.
+func KmsgLogConfig() *runtime.KmsgLogV1Alpha1 {
+	doc := runtime.NewKmsgLogV1Alpha1()
+	doc.MetaName = KmsgLogName
+	u := logForwardURL
+	doc.KmsgLogURL = meta.URL{URL: &u}
+	return doc
+}
+
+// LogForwardingKinds are the kinds of the documents that hold the forwarding of the node's service logs.
+var LogForwardingKinds = []string{talosconfig.Version}
+
+// LogForwardingPatch returns the strategic merge patch that makes the v1alpha1 document among docs forward the
+// node's service logs to LogForwardEndpoint as JSON lines with forward, and to no destination without. It is nil
+// when the document already does so or docs lack it. The patch deletes machine.logging before it sets the
+// destination, so that the destinations are replaced rather than merged.
+func LogForwardingPatch(docs []config.Document, forward bool) []byte {
+	idx := slices.IndexFunc(docs, func(d config.Document) bool { _, ok := d.(*talosconfig.Config); return ok })
+	if idx < 0 {
+		return nil
+	}
+	dests := loggingDestinations(docs[idx].(*talosconfig.Config))
+	if (forward && forwardsToCollector(dests)) || (!forward && len(dests) == 0) {
+		return nil
+	}
+	patch := "version: v1alpha1\nmachine:\n  logging:\n    $patch: delete\n"
+	if forward {
+		patch += fmt.Sprintf("---\nversion: v1alpha1\nmachine:\n  logging:\n    destinations:\n      - endpoint: %s\n        format: %s\n",
+			LogForwardEndpoint, logForwardFormat)
+	}
+	return []byte(patch)
+}
+
+// loggingDestinations returns the service log destinations of c.
+func loggingDestinations(c *talosconfig.Config) []talosconfig.LoggingDestination {
+	if c.MachineConfig == nil || c.MachineConfig.MachineLogging == nil {
+		return nil
+	}
+	return c.MachineConfig.MachineLogging.LoggingDestinations
+}
+
+// forwardsToCollector reports whether dests is LogForwardEndpoint alone, as JSON lines.
+func forwardsToCollector(dests []talosconfig.LoggingDestination) bool {
+	if len(dests) != 1 {
+		return false
+	}
+	d := dests[0]
+	return d.LoggingEndpoint != nil && d.LoggingEndpoint.URL != nil && d.LoggingEndpoint.String() == LogForwardEndpoint &&
+		d.LoggingFormat == logForwardFormat && len(d.LoggingExtraTags) == 0
 }

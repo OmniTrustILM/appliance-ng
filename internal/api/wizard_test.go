@@ -19,7 +19,7 @@ import (
 func ptr[T any](v T) *T { return &v }
 
 func validMail() *Mail {
-	return &Mail{Host: "smtp.example.com", Port: 587, Security: Starttls, From: "ilm@example.com", Username: ptr("mailer"), Password: ptr("smtp-secret-value")}
+	return &Mail{Host: "smtp.example.com", Port: 587, Security: MailSecurityStarttls, From: "ilm@example.com", Username: ptr("mailer"), Password: ptr("smtp-secret-value")}
 }
 
 func TestWizardWritesThePlatform(t *testing.T) {
@@ -75,7 +75,7 @@ func TestWizardStoresMailCredentialsInASecret(t *testing.T) {
 		"user name": func(m *Mail) { m.Username = ptr("mailer2") },
 		"host":      func(m *Mail) { m.Host = "smtp.elsewhere.example" },
 		"port":      func(m *Mail) { m.Port = 465 },
-		"security":  func(m *Mail) { m.Security = Tls },
+		"security":  func(m *Mail) { m.Security = MailSecurityTls },
 	} {
 		changed := *body.Mail
 		edit(&changed)
@@ -152,7 +152,7 @@ func TestWizardValidates(t *testing.T) {
 		{"mail security", PlatformSettings{HostName: "ilm.example.com", Components: []string{}, Mail: mail(func(m *Mail) { m.Security = "ssl" })}, "mail.security"},
 		{"mail from", PlatformSettings{HostName: "ilm.example.com", Components: []string{}, Mail: mail(func(m *Mail) { m.From = "ILM <ilm@example.com>" })}, "mail.from"},
 		{"password without user", PlatformSettings{HostName: "ilm.example.com", Components: []string{}, Mail: mail(func(m *Mail) { m.Username = nil })}, "mail.username"},
-		{"credentials without TLS", PlatformSettings{HostName: "ilm.example.com", Components: []string{}, Mail: mail(func(m *Mail) { m.Security = None })}, "mail.username"},
+		{"credentials without TLS", PlatformSettings{HostName: "ilm.example.com", Components: []string{}, Mail: mail(func(m *Mail) { m.Security = MailSecurityNone })}, "mail.username"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := h.request(http.MethodPut, "/appliance/api/v1/wizard/platform", tc.body, s)

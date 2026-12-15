@@ -427,6 +427,69 @@ spec:
                     x-kubernetes-list-map-keys:
                     - component
                     x-kubernetes-list-type: map
+                  destinations:
+                    description: Destinations are where the appliance forwards its
+                      logs.
+                    items:
+                      description: |-
+                        LogDestination is a system that receives the appliance's logs. Its CA, client certificate and credentials are in
+                        the Secret DestinationSecretName(name) in the appliance's namespace.
+                      properties:
+                        auth:
+                          enum:
+                          - none
+                          - bearer
+                          - basic
+                          type: string
+                        ca:
+                          default: appliance
+                          description: CA is the set of CAs the destination's server
+                            certificate is verified against.
+                          enum:
+                          - appliance
+                          - custom
+                          type: string
+                        clientCertificate:
+                          description: ClientCertificate is set when the appliance
+                            presents a client certificate (mutual TLS).
+                          type: boolean
+                        content:
+                          default: everything
+                          enum:
+                          - everything
+                          - audit
+                          type: string
+                        endpoint:
+                          maxLength: 512
+                          minLength: 1
+                          type: string
+                        name:
+                          pattern: ^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$
+                          type: string
+                        protocol:
+                          enum:
+                          - syslog
+                          - otlp-grpc
+                          - otlp-http
+                          type: string
+                      required:
+                      - endpoint
+                      - name
+                      - protocol
+                      type: object
+                      x-kubernetes-validations:
+                      - message: an OTLP/HTTP endpoint is an https:// URL
+                        rule: self.protocol != 'otlp-http' || self.endpoint.startsWith('https://')
+                      - message: a syslog or OTLP/gRPC endpoint is host:port
+                        rule: self.protocol == 'otlp-http' || !self.endpoint.contains('/')
+                      - message: a syslog destination has no credentials
+                        rule: self.protocol != 'syslog' || !has(self.auth) || self.auth
+                          == 'none'
+                    maxItems: 2
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                 type: object
               mail:
                 description: MailSpec is the outbound SMTP configuration.
@@ -2169,6 +2232,15 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted
 ---
+# The namespace of the log collector, so the manager's Role in it can be bound. The collector runs in it only while a
+# log destination exists; it reads the nodes' pod logs and listens on the host network, hence privileged.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: appliance-logging
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
 # The ServiceAccounts of the kubeconfigs the console issues and the record of the talosconfigs it issued.
 apiVersion: v1
 kind: Namespace
@@ -2627,6 +2699,45 @@ kind: RoleBinding
 metadata:
   name: appliance-manager
   namespace: ilm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: appliance-manager
+subjects:
+  - kind: ServiceAccount
+    name: appliance-manager
+    namespace: appliance-system
+---
+# The log collector: the manager applies and deletes its objects, and reads its pods' logs for errors.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: appliance-manager
+  namespace: appliance-logging
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [""]
+    resources: [secrets, configmaps, serviceaccounts]
+    resourceNames: [log-collector]
+    verbs: [delete]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    resourceNames: [log-collector]
+    verbs: [delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: appliance-manager
+  namespace: appliance-logging
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

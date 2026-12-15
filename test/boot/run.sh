@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot test: boots the appliance offline, drives the onboarding wizard through its API and waits until it is ready.
 #
-#   [E2E=1] [RESTORE=1] [BUNDLE=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] [TPM=1 [TPM_LOSS=1]] [HSM=softhsm|yubihsm|utimaco [HSM_REPLUG=1] [HSM_REBOOT=1]] run.sh <iso|qcow2> <arch>
+#   [E2E=1] [RESTORE=1] [BUNDLE=1] [LOGSHIP=1] [PLATFORM_UPDATE=1] [SYSTEM_UPDATE=1 FROM=<tag|test>] [CLUSTER=1] [SECUREBOOT=1|wrongkey] [TPM=1 [TPM_LOSS=1]] [HSM=softhsm|yubihsm|utimaco [HSM_REPLUG=1] [HSM_REBOOT=1]] run.sh <iso|qcow2> <arch>
 #
 # The VM gets a random setup code preset through SMBIOS. While the node waits in maintenance mode, no resource Talos
 # serves without credentials may show the preset. test/boot/drive then answers both wizard parts, checks the
@@ -114,6 +114,11 @@
 # registry password. The simulator is licensed and only runs on amd64 (its server is a 32-bit x86 program that hangs
 # under emulation), so HSM=utimaco runs on an amd64 Linux host with KVM only and has no CI job: like HSM=yubihsm it is
 # run by hand. The PIN and the password are never printed.
+# With LOGSHIP=1 drive then runs a TLS syslog and an OTLP/HTTP receiver on the host (drive serve-logs), which the VM
+# reaches at HOST_ALIAS ports 6514 and 4318 (plus PORT_OFFSET), adds a syslog destination with everything and an
+# OTLP/HTTP one with the audit only and a bearer token drawn for the run, and checks what each receiver gets; it then
+# stops the receivers, makes audit entries, starts them again and waits for those entries, and removes both
+# destinations until the collector is gone. The leak check covers the token. "logship <seconds>" ends the PASS line.
 # Prints "PASS <seconds to ready>" (with RESTORE=1 "PASS <seconds> restored <seconds>", with TPM_LOSS=1 "PASS <seconds>
 # locked out <seconds> restored <seconds>", with PLATFORM_UPDATE=1 "PASS
 # <seconds> updated <seconds> rolled back <seconds>", with SYSTEM_UPDATE=1 "PASS <seconds> system updated <seconds>
@@ -163,11 +168,15 @@ SFTP_ADDR=127.0.0.1:$((2222 + PORT_OFFSET))
 S3_ADDR=127.0.0.1:$((9000 + PORT_OFFSET))
 # An unused address of QEMU's user network at which the guest reaches the SFTP and S3 servers on the host (see vm.sh).
 HOST_ALIAS=10.0.2.100
+# The syslog and OTLP/HTTP receivers of LOGSHIP=1 on the host, reached by the guest at the same ports of HOST_ALIAS.
+SYSLOG_ADDR=127.0.0.1:$((6514 + PORT_OFFSET))
+OTLP_ADDR=127.0.0.1:$((4318 + PORT_OFFSET))
 GATEWAY=10.0.2.2
 DNS=10.0.2.3
 E2E="${E2E:-0}"
 RESTORE="${RESTORE:-0}"
 BUNDLE="${BUNDLE:-0}"
+LOGSHIP="${LOGSHIP:-0}"
 PLATFORM_UPDATE="${PLATFORM_UPDATE:-0}"
 SYSTEM_UPDATE="${SYSTEM_UPDATE:-0}"
 FROM="${FROM:-}"
@@ -274,6 +283,9 @@ sftp_password_file="$dir/sftp.password"
 s3_secret_file="$dir/s3.secret"
 targets_log="$dir/serve-targets.log"
 targets_pid="" targets_fingerprint=""
+# serve-logs keeps the receivers' CA and what they receive in logs_dir; the OTLP bearer token is drawn for the run.
+logs_dir="$dir/logship" logs_log="$dir/serve-logs.log" logship_token_file="$dir/logship.token"
+logs_pid="" logship_tested="" logship_token=""
 status=""
 code="" code_hash="" password="" seed="" kit_passphrase="" sftp_password="" s3_secret="" p12_password="" client_secret=""
 # The wizard secrets of the first VM once the second one is under test, and the serial logs to search.
@@ -304,7 +316,7 @@ leaked() {
   patterns="$(umask 077 && mktemp)" || return 0
   for secret in "${LEAK_PATTERNS[@]}" "${earlier[@]}" "${node_codes[@]}" "$code" "$code_hash" "$password" "$seed" \
     "$kit_passphrase" "$sftp_password" "$s3_secret" "$p12_password" "$client" "$hsm_pin" "$utimaco_marker" \
-    "$registry_password"; do
+    "$registry_password" "$logship_token"; do
     # The base64 encoding is searched too: the printed registration files mask only long base64 runs.
     if [[ -n "$secret" ]]; then
       { printf '%s\n' "$secret" && printf '%s' "$secret" | base64 | tr -d '\n' && echo; } >>"$patterns" ||
@@ -377,6 +389,7 @@ kit_passphrase="$(random "$SECRET_ALPHABET" 24)" || fail "could not draw the kit
 sftp_password="$(random "$SECRET_ALPHABET" 24)" || fail "could not draw the SFTP password"
 s3_secret="$(random "$SECRET_ALPHABET" 40)" || fail "could not draw the S3 secret key"
 p12_password="$(random "$SECRET_ALPHABET" 24)" || fail "could not draw the credential's password"
+logship_token="$(random "$SECRET_ALPHABET" 40)" || fail "could not draw the OTLP bearer token"
 
 # preset_hidden dumps every resource the node in maintenance mode serves without credentials and checks that none
 # holds the preset key or the code's hash.
@@ -546,6 +559,54 @@ serve_targets() {
     sleep 0.5
   done
   [[ -n "$targets_fingerprint" ]] || fail "drive serve-targets did not start"
+}
+
+# serve_logs starts the syslog and OTLP/HTTP receivers on the host, with the CA kept in logs_dir.
+serve_logs() {
+  local _ before
+  mkdir -p "$logs_dir"
+  before="$(wc -l <"$logs_log" 2>/dev/null || echo 0)"
+  "$drive" serve-logs --syslog "$SYSLOG_ADDR" --otlp "$OTLP_ADDR" --dir "$logs_dir" --guest-host "$HOST_ALIAS" \
+    --token-file "$logship_token_file" >>"$logs_log" 2>&1 &
+  logs_pid=$!
+  for _ in $(seq 20); do
+    if tail -n +$((before + 1)) "$logs_log" | grep -q '^drive: otlp listening on'; then return; fi
+    kill -0 "$logs_pid" 2>/dev/null || fail "drive serve-logs stopped: $(tail -n 3 "$logs_log")"
+    sleep 0.5
+  done
+  fail "drive serve-logs did not start"
+}
+
+stop_logs() { # stop_logs: stops the receivers
+  if [[ -n "$logs_pid" ]]; then
+    kill "$logs_pid" 2>/dev/null || true
+    wait "$logs_pid" 2>/dev/null || true
+    logs_pid=""
+  fi
+}
+
+drive_logship() { # drive_logship <add|outage|recover|remove>: runs that action of drive logship
+  local action="$1"
+  "$drive" logship "$action" --url "$CONSOLE_URL" --user "$admin" --password-file "$password_file" \
+    --seed-file "$seed_file" --host-name "$host" --dir "$logs_dir" --guest-host "$HOST_ALIAS" --syslog "$SYSLOG_ADDR" \
+    --otlp "$OTLP_ADDR" --token-file "$logship_token_file" --kit "$kit_file" --passphrase-file "$kit_passphrase_file" \
+    --kube-addr "$KUBE_API" >&2 || { serials+=("$logs_dir"/diag/*); fail "drive logship $action failed"; }
+}
+
+# logship_test forwards the logs to the receivers, takes them down and up again and removes the destinations.
+logship_test() {
+  local start=$SECONDS
+  rm -rf "$logs_dir" "$logs_log"
+  serve_logs
+  drive_logship add
+  stop_logs
+  drive_logship outage
+  serve_logs
+  drive_logship recover
+  drive_logship remove
+  stop_logs
+  logship_tested=$((SECONDS - start))
+  log "log shipping tested in ${logship_tested}s"
 }
 
 browse() { # browse <spec> [<title pattern>]: runs the tests of a test/e2e spec, or those matching, in Chromium
@@ -1401,12 +1462,13 @@ if [[ "$BUNDLE" == 1 ]]; then
   curl_digest="$(bundle_digest "$bundle_file" "$curl_refs")" || fail "the bundle does not list $curl_refs once"
   bundle_image="$ZOT/${curl_refs%:*}@$curl_digest"
 fi
-trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret_file" "$p12_file" \
+trap 'rm -f "$kit_file" "$kit_passphrase_file" "$sftp_password_file" "$s3_secret_file" "$p12_file" "$logship_token_file" \
     "$p12_password_file" "$restored_kit_file" "$client_secret_file" "$hsm_pin_file" "$registry_password_file" \
     "$first_dir/admin.password" "$first_dir/setup.code" "$restore_dir/admin.password" "$restore_dir/setup.code" \
     "$view_kubeconfig"
   if [[ -n "$utimaco_container" ]]; then docker rm -f "$utimaco_container" >/dev/null 2>&1 || true; fi
   if [[ -n "$targets_pid" ]]; then kill "$targets_pid" 2>/dev/null || true; fi
+  if [[ -n "$logs_pid" ]]; then kill "$logs_pid" 2>/dev/null || true; fi
   if [[ -n "$unfreeze_pid" ]]; then kill "$unfreeze_pid" 2>/dev/null || true; fi
   if [[ ${#thaw_pids[@]} -gt 0 ]]; then kill "${thaw_pids[@]}" 2>/dev/null || true; fi
   "$VM" stop "$first_dir"
@@ -1420,7 +1482,8 @@ if [[ "$SECUREBOOT" == wrongkey ]]; then wrongkey_test; fi
 (umask 077 && printf '%s' "$kit_passphrase" >"$kit_passphrase_file" &&
   printf '%s' "$sftp_password" >"$sftp_password_file" && printf '%s' "$s3_secret" >"$s3_secret_file" &&
   printf '%s' "$p12_password" >"$p12_password_file" && printf '%s' "$hsm_pin" >"$hsm_pin_file" &&
-  printf '%s' "$registry_password" >"$registry_password_file") || fail "could not write the secret files"
+  printf '%s' "$registry_password" >"$registry_password_file" && printf '%s' "$logship_token" >"$logship_token_file") ||
+  fail "could not write the secret files"
 if [[ "$HSM" == utimaco ]]; then write_utimaco_cfg; fi
 start_vm
 until_ready "$READY_TIMEOUT" set_up wizard_part2
@@ -1458,6 +1521,7 @@ drive_wizard access
 # The bundle and the audit export are collected once the setup is complete and checked for every secret of the wizard.
 # A system update from a tag skips them, as it skips the encryption checks: the release FROM may predate them.
 if [[ "$SYSTEM_UPDATE" != 1 || "$FROM" == test ]]; then drive_wizard support; fi
+if [[ "$LOGSHIP" == 1 ]]; then logship_test; fi
 if [[ "$CLUSTER" == 1 ]]; then cluster_test; fi
 if [[ "$BUNDLE" == 1 ]]; then drive_wizard bundle-load; fi
 if [[ "$PLATFORM_UPDATE" == 1 ]]; then platform_update_test; fi
@@ -1471,24 +1535,28 @@ if leaked; then
   fail "serial log contains key material or a secret of the wizard"
 fi
 
+logship_suffix=""
+if [[ -n "$logship_tested" ]]; then logship_suffix=" logship $logship_tested"; fi
+pass() { echo "PASS $*$logship_suffix"; }
+
 if [[ -n "$probe_verdict" ]]; then fail "$probe_verdict"; fi
 if [[ "$TPM_LOSS" == 1 && "$CLUSTER" == 1 ]]; then
-  echo "PASS $first_ready sized $sized replaced after TPM loss $tpm_replaced"
+  pass "$first_ready sized $sized replaced after TPM loss $tpm_replaced"
 elif [[ "$TPM_LOSS" == 1 ]]; then
-  echo "PASS $first_ready locked out $locked_out restored $restored"
+  pass "$first_ready locked out $locked_out restored $restored"
 elif [[ "$RESTORE" == 1 ]]; then
-  echo "PASS $first_ready restored $restored"
+  pass "$first_ready restored $restored"
 elif [[ "$PLATFORM_UPDATE" == 1 ]]; then
-  echo "PASS $first_ready updated $updated rolled back $rolled_back"
+  pass "$first_ready updated $updated rolled back $rolled_back"
 elif [[ "$SYSTEM_UPDATE" == 1 && "$CLUSTER" == 1 ]]; then
-  echo "PASS $first_ready sized $sized system updated $system_updated power-cycled $power_cycled"
+  pass "$first_ready sized $sized system updated $system_updated power-cycled $power_cycled"
 elif [[ "$SYSTEM_UPDATE" == 1 ]]; then
-  echo "PASS $first_ready system updated $system_updated rebooted $rebooted"
+  pass "$first_ready system updated $system_updated rebooted $rebooted"
 elif [[ "$HSM" != 0 ]]; then
-  echo "PASS $first_ready hsm $hsm_tested"
+  pass "$first_ready hsm $hsm_tested"
 elif [[ "$CLUSTER" == 1 ]]; then
-  echo "PASS $first_ready address $address_set added $added sized $sized caught up $caught_up replaced $replaced" \
+  pass "$first_ready address $address_set added $added sized $sized caught up $caught_up replaced $replaced" \
     "rejoined $rejoined voting rebooted $voting_rebooted worker $worker restored $restored_in_place shrunk $shrunk"
 else
-  echo "PASS $first_ready"
+  pass "$first_ready"
 fi

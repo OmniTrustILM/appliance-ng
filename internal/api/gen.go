@@ -112,78 +112,81 @@ func (e ApplianceSettingsTlsSource) Valid() bool {
 
 // Defines values for AuditEntryAction.
 const (
-	AuditEntryActionAdminCredential        AuditEntryAction = "admin-credential"
-	AuditEntryActionAdminPasswordReset     AuditEntryAction = "admin-password-reset"
-	AuditEntryActionAdminPasswordShown     AuditEntryAction = "admin-password-shown"
-	AuditEntryActionAuditExport            AuditEntryAction = "audit-export"
-	AuditEntryActionBackup                 AuditEntryAction = "backup"
-	AuditEntryActionBackupDownload         AuditEntryAction = "backup-download"
-	AuditEntryActionBackupHostKeyScan      AuditEntryAction = "backup-host-key-scan"
-	AuditEntryActionBackupTargetRemove     AuditEntryAction = "backup-target-remove"
-	AuditEntryActionBackupTargetSet        AuditEntryAction = "backup-target-set"
-	AuditEntryActionBackupTargetTest       AuditEntryAction = "backup-target-test"
-	AuditEntryActionBundleLoaded           AuditEntryAction = "bundle-loaded"
-	AuditEntryActionCertificateAcme        AuditEntryAction = "certificate-acme"
-	AuditEntryActionCertificateBuiltin     AuditEntryAction = "certificate-builtin"
-	AuditEntryActionCertificateCsr         AuditEntryAction = "certificate-csr"
-	AuditEntryActionCertificateSigned      AuditEntryAction = "certificate-signed"
-	AuditEntryActionCertificateUpload      AuditEntryAction = "certificate-upload"
-	AuditEntryActionClusterAddress         AuditEntryAction = "cluster-address"
-	AuditEntryActionClusterNodeAction      AuditEntryAction = "cluster-node-action"
-	AuditEntryActionClusterNodeAdd         AuditEntryAction = "cluster-node-add"
-	AuditEntryActionClusterNodeFingerprint AuditEntryAction = "cluster-node-fingerprint"
-	AuditEntryActionClusterNodeProbe       AuditEntryAction = "cluster-node-probe"
-	AuditEntryActionClusterNodeTags        AuditEntryAction = "cluster-node-tags"
-	AuditEntryActionClusterShutdown        AuditEntryAction = "cluster-shutdown"
-	AuditEntryActionDependencyTest         AuditEntryAction = "dependency-test"
-	AuditEntryActionHsmPreflight           AuditEntryAction = "hsm-preflight"
-	AuditEntryActionHsmSet                 AuditEntryAction = "hsm-set"
-	AuditEntryActionHsmTest                AuditEntryAction = "hsm-test"
-	AuditEntryActionKubeconfigIssue        AuditEntryAction = "kubeconfig-issue"
-	AuditEntryActionKubeconfigRevoke       AuditEntryAction = "kubeconfig-revoke"
-	AuditEntryActionLoggingDebugExpire     AuditEntryAction = "logging-debug-expire"
-	AuditEntryActionLoggingDebugOff        AuditEntryAction = "logging-debug-off"
-	AuditEntryActionLoggingDebugOn         AuditEntryAction = "logging-debug-on"
-	AuditEntryActionMailRemove             AuditEntryAction = "mail-remove"
-	AuditEntryActionMailSettings           AuditEntryAction = "mail-settings"
-	AuditEntryActionMailTest               AuditEntryAction = "mail-test"
-	AuditEntryActionNodeAction             AuditEntryAction = "node-action"
-	AuditEntryActionNodeJoin               AuditEntryAction = "node-join"
-	AuditEntryActionNodeSettings           AuditEntryAction = "node-settings"
-	AuditEntryActionPlatformRollbackStart  AuditEntryAction = "platform-rollback-start"
-	AuditEntryActionPlatformSettings       AuditEntryAction = "platform-settings"
-	AuditEntryActionPlatformUpdate         AuditEntryAction = "platform-update"
-	AuditEntryActionPlatformUpdateStart    AuditEntryAction = "platform-update-start"
-	AuditEntryActionReboot                 AuditEntryAction = "reboot"
-	AuditEntryActionRecoveryKitConfirm     AuditEntryAction = "recovery-kit-confirm"
-	AuditEntryActionRecoveryKitIssue       AuditEntryAction = "recovery-kit-issue"
-	AuditEntryActionRecoveryKitReissue     AuditEntryAction = "recovery-kit-reissue"
-	AuditEntryActionRecoveryKitReplace     AuditEntryAction = "recovery-kit-replace"
-	AuditEntryActionRegistryRemove         AuditEntryAction = "registry-remove"
-	AuditEntryActionRegistrySet            AuditEntryAction = "registry-set"
-	AuditEntryActionRestore                AuditEntryAction = "restore"
-	AuditEntryActionRestoreAbandon         AuditEntryAction = "restore-abandon"
-	AuditEntryActionRestoreFetch           AuditEntryAction = "restore-fetch"
-	AuditEntryActionRestoreInspect         AuditEntryAction = "restore-inspect"
-	AuditEntryActionRestoreResume          AuditEntryAction = "restore-resume"
-	AuditEntryActionRestoreStart           AuditEntryAction = "restore-start"
-	AuditEntryActionRestoreTest            AuditEntryAction = "restore-test"
-	AuditEntryActionRestoreUpload          AuditEntryAction = "restore-upload"
-	AuditEntryActionShutdown               AuditEntryAction = "shutdown"
-	AuditEntryActionSignIn                 AuditEntryAction = "sign-in"
-	AuditEntryActionSignOut                AuditEntryAction = "sign-out"
-	AuditEntryActionSupportBundleCreate    AuditEntryAction = "support-bundle-create"
-	AuditEntryActionSupportBundleDelete    AuditEntryAction = "support-bundle-delete"
-	AuditEntryActionSupportBundleDownload  AuditEntryAction = "support-bundle-download"
-	AuditEntryActionSystemUpdate           AuditEntryAction = "system-update"
-	AuditEntryActionSystemUpdateStart      AuditEntryAction = "system-update-start"
-	AuditEntryActionTalosconfigIssue       AuditEntryAction = "talosconfig-issue"
-	AuditEntryActionTrustAdd               AuditEntryAction = "trust-add"
-	AuditEntryActionTrustRemove            AuditEntryAction = "trust-remove"
-	AuditEntryActionUpdateCheck            AuditEntryAction = "update-check"
-	AuditEntryActionUpdateFetch            AuditEntryAction = "update-fetch"
-	AuditEntryActionUpdateUpload           AuditEntryAction = "update-upload"
-	AuditEntryActionWizardPlatform         AuditEntryAction = "wizard-platform"
+	AuditEntryActionAdminCredential          AuditEntryAction = "admin-credential"
+	AuditEntryActionAdminPasswordReset       AuditEntryAction = "admin-password-reset"
+	AuditEntryActionAdminPasswordShown       AuditEntryAction = "admin-password-shown"
+	AuditEntryActionAuditExport              AuditEntryAction = "audit-export"
+	AuditEntryActionBackup                   AuditEntryAction = "backup"
+	AuditEntryActionBackupDownload           AuditEntryAction = "backup-download"
+	AuditEntryActionBackupHostKeyScan        AuditEntryAction = "backup-host-key-scan"
+	AuditEntryActionBackupTargetRemove       AuditEntryAction = "backup-target-remove"
+	AuditEntryActionBackupTargetSet          AuditEntryAction = "backup-target-set"
+	AuditEntryActionBackupTargetTest         AuditEntryAction = "backup-target-test"
+	AuditEntryActionBundleLoaded             AuditEntryAction = "bundle-loaded"
+	AuditEntryActionCertificateAcme          AuditEntryAction = "certificate-acme"
+	AuditEntryActionCertificateBuiltin       AuditEntryAction = "certificate-builtin"
+	AuditEntryActionCertificateCsr           AuditEntryAction = "certificate-csr"
+	AuditEntryActionCertificateSigned        AuditEntryAction = "certificate-signed"
+	AuditEntryActionCertificateUpload        AuditEntryAction = "certificate-upload"
+	AuditEntryActionClusterAddress           AuditEntryAction = "cluster-address"
+	AuditEntryActionClusterNodeAction        AuditEntryAction = "cluster-node-action"
+	AuditEntryActionClusterNodeAdd           AuditEntryAction = "cluster-node-add"
+	AuditEntryActionClusterNodeFingerprint   AuditEntryAction = "cluster-node-fingerprint"
+	AuditEntryActionClusterNodeProbe         AuditEntryAction = "cluster-node-probe"
+	AuditEntryActionClusterNodeTags          AuditEntryAction = "cluster-node-tags"
+	AuditEntryActionClusterShutdown          AuditEntryAction = "cluster-shutdown"
+	AuditEntryActionDependencyTest           AuditEntryAction = "dependency-test"
+	AuditEntryActionHsmPreflight             AuditEntryAction = "hsm-preflight"
+	AuditEntryActionHsmSet                   AuditEntryAction = "hsm-set"
+	AuditEntryActionHsmTest                  AuditEntryAction = "hsm-test"
+	AuditEntryActionKubeconfigIssue          AuditEntryAction = "kubeconfig-issue"
+	AuditEntryActionKubeconfigRevoke         AuditEntryAction = "kubeconfig-revoke"
+	AuditEntryActionLoggingDebugExpire       AuditEntryAction = "logging-debug-expire"
+	AuditEntryActionLoggingDebugOff          AuditEntryAction = "logging-debug-off"
+	AuditEntryActionLoggingDebugOn           AuditEntryAction = "logging-debug-on"
+	AuditEntryActionLoggingDestinationDelete AuditEntryAction = "logging-destination-delete"
+	AuditEntryActionLoggingDestinationSet    AuditEntryAction = "logging-destination-set"
+	AuditEntryActionLoggingDestinationTest   AuditEntryAction = "logging-destination-test"
+	AuditEntryActionMailRemove               AuditEntryAction = "mail-remove"
+	AuditEntryActionMailSettings             AuditEntryAction = "mail-settings"
+	AuditEntryActionMailTest                 AuditEntryAction = "mail-test"
+	AuditEntryActionNodeAction               AuditEntryAction = "node-action"
+	AuditEntryActionNodeJoin                 AuditEntryAction = "node-join"
+	AuditEntryActionNodeSettings             AuditEntryAction = "node-settings"
+	AuditEntryActionPlatformRollbackStart    AuditEntryAction = "platform-rollback-start"
+	AuditEntryActionPlatformSettings         AuditEntryAction = "platform-settings"
+	AuditEntryActionPlatformUpdate           AuditEntryAction = "platform-update"
+	AuditEntryActionPlatformUpdateStart      AuditEntryAction = "platform-update-start"
+	AuditEntryActionReboot                   AuditEntryAction = "reboot"
+	AuditEntryActionRecoveryKitConfirm       AuditEntryAction = "recovery-kit-confirm"
+	AuditEntryActionRecoveryKitIssue         AuditEntryAction = "recovery-kit-issue"
+	AuditEntryActionRecoveryKitReissue       AuditEntryAction = "recovery-kit-reissue"
+	AuditEntryActionRecoveryKitReplace       AuditEntryAction = "recovery-kit-replace"
+	AuditEntryActionRegistryRemove           AuditEntryAction = "registry-remove"
+	AuditEntryActionRegistrySet              AuditEntryAction = "registry-set"
+	AuditEntryActionRestore                  AuditEntryAction = "restore"
+	AuditEntryActionRestoreAbandon           AuditEntryAction = "restore-abandon"
+	AuditEntryActionRestoreFetch             AuditEntryAction = "restore-fetch"
+	AuditEntryActionRestoreInspect           AuditEntryAction = "restore-inspect"
+	AuditEntryActionRestoreResume            AuditEntryAction = "restore-resume"
+	AuditEntryActionRestoreStart             AuditEntryAction = "restore-start"
+	AuditEntryActionRestoreTest              AuditEntryAction = "restore-test"
+	AuditEntryActionRestoreUpload            AuditEntryAction = "restore-upload"
+	AuditEntryActionShutdown                 AuditEntryAction = "shutdown"
+	AuditEntryActionSignIn                   AuditEntryAction = "sign-in"
+	AuditEntryActionSignOut                  AuditEntryAction = "sign-out"
+	AuditEntryActionSupportBundleCreate      AuditEntryAction = "support-bundle-create"
+	AuditEntryActionSupportBundleDelete      AuditEntryAction = "support-bundle-delete"
+	AuditEntryActionSupportBundleDownload    AuditEntryAction = "support-bundle-download"
+	AuditEntryActionSystemUpdate             AuditEntryAction = "system-update"
+	AuditEntryActionSystemUpdateStart        AuditEntryAction = "system-update-start"
+	AuditEntryActionTalosconfigIssue         AuditEntryAction = "talosconfig-issue"
+	AuditEntryActionTrustAdd                 AuditEntryAction = "trust-add"
+	AuditEntryActionTrustRemove              AuditEntryAction = "trust-remove"
+	AuditEntryActionUpdateCheck              AuditEntryAction = "update-check"
+	AuditEntryActionUpdateFetch              AuditEntryAction = "update-fetch"
+	AuditEntryActionUpdateUpload             AuditEntryAction = "update-upload"
+	AuditEntryActionWizardPlatform           AuditEntryAction = "wizard-platform"
 )
 
 // Valid indicates whether the value is a known member of the AuditEntryAction enum.
@@ -252,6 +255,12 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionLoggingDebugOff:
 		return true
 	case AuditEntryActionLoggingDebugOn:
+		return true
+	case AuditEntryActionLoggingDestinationDelete:
+		return true
+	case AuditEntryActionLoggingDestinationSet:
+		return true
+	case AuditEntryActionLoggingDestinationTest:
 		return true
 	case AuditEntryActionMailRemove:
 		return true
@@ -947,21 +956,276 @@ func (e KubeconfigRequestRole) Valid() bool {
 	}
 }
 
+// Defines values for LogDestinationAuth.
+const (
+	LogDestinationAuthBasic  LogDestinationAuth = "basic"
+	LogDestinationAuthBearer LogDestinationAuth = "bearer"
+	LogDestinationAuthNone   LogDestinationAuth = "none"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationAuth enum.
+func (e LogDestinationAuth) Valid() bool {
+	switch e {
+	case LogDestinationAuthBasic:
+		return true
+	case LogDestinationAuthBearer:
+		return true
+	case LogDestinationAuthNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationCa.
+const (
+	LogDestinationCaAppliance LogDestinationCa = "appliance"
+	LogDestinationCaCustom    LogDestinationCa = "custom"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationCa enum.
+func (e LogDestinationCa) Valid() bool {
+	switch e {
+	case LogDestinationCaAppliance:
+		return true
+	case LogDestinationCaCustom:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationContent.
+const (
+	LogDestinationContentAudit      LogDestinationContent = "audit"
+	LogDestinationContentEverything LogDestinationContent = "everything"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationContent enum.
+func (e LogDestinationContent) Valid() bool {
+	switch e {
+	case LogDestinationContentAudit:
+		return true
+	case LogDestinationContentEverything:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationProtocol.
+const (
+	LogDestinationProtocolOtlpGrpc LogDestinationProtocol = "otlp-grpc"
+	LogDestinationProtocolOtlpHttp LogDestinationProtocol = "otlp-http"
+	LogDestinationProtocolSyslog   LogDestinationProtocol = "syslog"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationProtocol enum.
+func (e LogDestinationProtocol) Valid() bool {
+	switch e {
+	case LogDestinationProtocolOtlpGrpc:
+		return true
+	case LogDestinationProtocolOtlpHttp:
+		return true
+	case LogDestinationProtocolSyslog:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationRequestAuth.
+const (
+	LogDestinationRequestAuthBasic  LogDestinationRequestAuth = "basic"
+	LogDestinationRequestAuthBearer LogDestinationRequestAuth = "bearer"
+	LogDestinationRequestAuthNone   LogDestinationRequestAuth = "none"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationRequestAuth enum.
+func (e LogDestinationRequestAuth) Valid() bool {
+	switch e {
+	case LogDestinationRequestAuthBasic:
+		return true
+	case LogDestinationRequestAuthBearer:
+		return true
+	case LogDestinationRequestAuthNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationRequestCa.
+const (
+	LogDestinationRequestCaAppliance LogDestinationRequestCa = "appliance"
+	LogDestinationRequestCaCustom    LogDestinationRequestCa = "custom"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationRequestCa enum.
+func (e LogDestinationRequestCa) Valid() bool {
+	switch e {
+	case LogDestinationRequestCaAppliance:
+		return true
+	case LogDestinationRequestCaCustom:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationRequestContent.
+const (
+	LogDestinationRequestContentAudit      LogDestinationRequestContent = "audit"
+	LogDestinationRequestContentEverything LogDestinationRequestContent = "everything"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationRequestContent enum.
+func (e LogDestinationRequestContent) Valid() bool {
+	switch e {
+	case LogDestinationRequestContentAudit:
+		return true
+	case LogDestinationRequestContentEverything:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationRequestProtocol.
+const (
+	LogDestinationRequestProtocolOtlpGrpc LogDestinationRequestProtocol = "otlp-grpc"
+	LogDestinationRequestProtocolOtlpHttp LogDestinationRequestProtocol = "otlp-http"
+	LogDestinationRequestProtocolSyslog   LogDestinationRequestProtocol = "syslog"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationRequestProtocol enum.
+func (e LogDestinationRequestProtocol) Valid() bool {
+	switch e {
+	case LogDestinationRequestProtocolOtlpGrpc:
+		return true
+	case LogDestinationRequestProtocolOtlpHttp:
+		return true
+	case LogDestinationRequestProtocolSyslog:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationSettingsAuth.
+const (
+	LogDestinationSettingsAuthBasic  LogDestinationSettingsAuth = "basic"
+	LogDestinationSettingsAuthBearer LogDestinationSettingsAuth = "bearer"
+	LogDestinationSettingsAuthNone   LogDestinationSettingsAuth = "none"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationSettingsAuth enum.
+func (e LogDestinationSettingsAuth) Valid() bool {
+	switch e {
+	case LogDestinationSettingsAuthBasic:
+		return true
+	case LogDestinationSettingsAuthBearer:
+		return true
+	case LogDestinationSettingsAuthNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationSettingsCa.
+const (
+	LogDestinationSettingsCaAppliance LogDestinationSettingsCa = "appliance"
+	LogDestinationSettingsCaCustom    LogDestinationSettingsCa = "custom"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationSettingsCa enum.
+func (e LogDestinationSettingsCa) Valid() bool {
+	switch e {
+	case LogDestinationSettingsCaAppliance:
+		return true
+	case LogDestinationSettingsCaCustom:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationSettingsContent.
+const (
+	LogDestinationSettingsContentAudit      LogDestinationSettingsContent = "audit"
+	LogDestinationSettingsContentEverything LogDestinationSettingsContent = "everything"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationSettingsContent enum.
+func (e LogDestinationSettingsContent) Valid() bool {
+	switch e {
+	case LogDestinationSettingsContentAudit:
+		return true
+	case LogDestinationSettingsContentEverything:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationSettingsProtocol.
+const (
+	LogDestinationSettingsProtocolOtlpGrpc LogDestinationSettingsProtocol = "otlp-grpc"
+	LogDestinationSettingsProtocolOtlpHttp LogDestinationSettingsProtocol = "otlp-http"
+	LogDestinationSettingsProtocolSyslog   LogDestinationSettingsProtocol = "syslog"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationSettingsProtocol enum.
+func (e LogDestinationSettingsProtocol) Valid() bool {
+	switch e {
+	case LogDestinationSettingsProtocolOtlpGrpc:
+		return true
+	case LogDestinationSettingsProtocolOtlpHttp:
+		return true
+	case LogDestinationSettingsProtocolSyslog:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LogDestinationStatusState.
+const (
+	Delivering LogDestinationStatusState = "delivering"
+	Failing    LogDestinationStatusState = "failing"
+	Pending    LogDestinationStatusState = "pending"
+)
+
+// Valid indicates whether the value is a known member of the LogDestinationStatusState enum.
+func (e LogDestinationStatusState) Valid() bool {
+	switch e {
+	case Delivering:
+		return true
+	case Failing:
+		return true
+	case Pending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MailSecurity.
 const (
-	None     MailSecurity = "none"
-	Starttls MailSecurity = "starttls"
-	Tls      MailSecurity = "tls"
+	MailSecurityNone     MailSecurity = "none"
+	MailSecurityStarttls MailSecurity = "starttls"
+	MailSecurityTls      MailSecurity = "tls"
 )
 
 // Valid indicates whether the value is a known member of the MailSecurity enum.
 func (e MailSecurity) Valid() bool {
 	switch e {
-	case None:
+	case MailSecurityNone:
 		return true
-	case Starttls:
+	case MailSecurityStarttls:
 		return true
-	case Tls:
+	case MailSecurityTls:
 		return true
 	default:
 		return false
@@ -2727,9 +2991,143 @@ type LockedError struct {
 	RetryAfter int `json:"retryAfter"`
 }
 
+// LogDestination defines model for LogDestination.
+type LogDestination struct {
+	// Auth OTLP only.
+	Auth LogDestinationAuth `json:"auth"`
+
+	// Ca Verify the server against the appliance's trusted CAs, or against a CA given for this destination.
+	Ca LogDestinationCa `json:"ca"`
+
+	// ClientCertificate The appliance presents a client certificate.
+	ClientCertificate bool `json:"clientCertificate"`
+
+	// Content Everything, or only the appliance's audit and ILM's audit records (ILM's audit output set to console).
+	Content LogDestinationContent `json:"content"`
+
+	// CredentialsSet A token or password is stored.
+	CredentialsSet bool `json:"credentialsSet"`
+
+	// Endpoint host:port for syslog and OTLP/gRPC, an https:// URL for OTLP/HTTP.
+	Endpoint string `json:"endpoint"`
+	Name     string `json:"name"`
+
+	// Protocol Syslog is RFC 5424 over TCP with TLS.
+	Protocol LogDestinationProtocol `json:"protocol"`
+	Status   LogDestinationStatus   `json:"status"`
+}
+
+// LogDestinationAuth OTLP only.
+type LogDestinationAuth string
+
+// LogDestinationCa Verify the server against the appliance's trusted CAs, or against a CA given for this destination.
+type LogDestinationCa string
+
+// LogDestinationContent Everything, or only the appliance's audit and ILM's audit records (ILM's audit output set to console).
+type LogDestinationContent string
+
+// LogDestinationProtocol Syslog is RFC 5424 over TCP with TLS.
+type LogDestinationProtocol string
+
+// LogDestinationRequest defines model for LogDestinationRequest.
+type LogDestinationRequest struct {
+	// Auth OTLP only.
+	Auth LogDestinationRequestAuth `json:"auth"`
+
+	// Ca Verify the server against the appliance's trusted CAs, or against a CA given for this destination.
+	Ca LogDestinationRequestCa `json:"ca"`
+
+	// CaCertificate PEM CA certificates, with ca custom.
+	CaCertificate *string `json:"caCertificate,omitempty"`
+
+	// ClientCertificateChain PEM client certificate chain; empty removes mutual TLS.
+	ClientCertificateChain *string `json:"clientCertificateChain,omitempty"`
+
+	// ClientKey PEM private key of the client certificate.
+	ClientKey *string `json:"clientKey,omitempty"`
+
+	// Content Everything, or only the appliance's audit and ILM's audit records (ILM's audit output set to console).
+	Content LogDestinationRequestContent `json:"content"`
+
+	// Endpoint host:port for syslog and OTLP/gRPC, an https:// URL for OTLP/HTTP.
+	Endpoint string  `json:"endpoint"`
+	Password *string `json:"password,omitempty"`
+
+	// Protocol Syslog is RFC 5424 over TCP with TLS.
+	Protocol LogDestinationRequestProtocol `json:"protocol"`
+	Token    *string                       `json:"token,omitempty"`
+	Username *string                       `json:"username,omitempty"`
+}
+
+// LogDestinationRequestAuth OTLP only.
+type LogDestinationRequestAuth string
+
+// LogDestinationRequestCa Verify the server against the appliance's trusted CAs, or against a CA given for this destination.
+type LogDestinationRequestCa string
+
+// LogDestinationRequestContent Everything, or only the appliance's audit and ILM's audit records (ILM's audit output set to console).
+type LogDestinationRequestContent string
+
+// LogDestinationRequestProtocol Syslog is RFC 5424 over TCP with TLS.
+type LogDestinationRequestProtocol string
+
+// LogDestinationSettings defines model for LogDestinationSettings.
+type LogDestinationSettings struct {
+	// Auth OTLP only.
+	Auth LogDestinationSettingsAuth `json:"auth"`
+
+	// Ca Verify the server against the appliance's trusted CAs, or against a CA given for this destination.
+	Ca LogDestinationSettingsCa `json:"ca"`
+
+	// Content Everything, or only the appliance's audit and ILM's audit records (ILM's audit output set to console).
+	Content LogDestinationSettingsContent `json:"content"`
+
+	// Endpoint host:port for syslog and OTLP/gRPC, an https:// URL for OTLP/HTTP.
+	Endpoint string `json:"endpoint"`
+
+	// Protocol Syslog is RFC 5424 over TCP with TLS.
+	Protocol LogDestinationSettingsProtocol `json:"protocol"`
+}
+
+// LogDestinationSettingsAuth OTLP only.
+type LogDestinationSettingsAuth string
+
+// LogDestinationSettingsCa Verify the server against the appliance's trusted CAs, or against a CA given for this destination.
+type LogDestinationSettingsCa string
+
+// LogDestinationSettingsContent Everything, or only the appliance's audit and ILM's audit records (ILM's audit output set to console).
+type LogDestinationSettingsContent string
+
+// LogDestinationSettingsProtocol Syslog is RFC 5424 over TCP with TLS.
+type LogDestinationSettingsProtocol string
+
+// LogDestinationStatus defines model for LogDestinationStatus.
+type LogDestinationStatus struct {
+	// Dropped Records dropped because the buffer was full, since the collectors started.
+	Dropped int64 `json:"dropped"`
+
+	// Error The collector's last error for this destination.
+	Error          *string    `json:"error,omitempty"`
+	LastDelivered  *time.Time `json:"lastDelivered,omitempty"`
+	Nodes          int        `json:"nodes"`
+	NodesReporting int        `json:"nodesReporting"`
+
+	// QueuedBytes Records waiting in the buffers of all nodes.
+	QueuedBytes int64 `json:"queuedBytes"`
+
+	// State Pending until the collector has reported; failing while the last attempt failed.
+	State         LogDestinationStatusState `json:"state"`
+	TestDelivered *bool                     `json:"testDelivered,omitempty"`
+	TestSent      *time.Time                `json:"testSent,omitempty"`
+}
+
+// LogDestinationStatusState Pending until the collector has reported; failing while the last attempt failed.
+type LogDestinationStatusState string
+
 // LoggingSettings defines model for LoggingSettings.
 type LoggingSettings struct {
-	Components []DebugComponent `json:"components"`
+	Components   []DebugComponent `json:"components"`
+	Destinations []LogDestination `json:"destinations"`
 }
 
 // Mail defines model for Mail.
@@ -3896,6 +4294,9 @@ type PostHsmTestJSONRequestBody = HsmTestRequest
 // PutDebugLoggingJSONRequestBody defines body for PutDebugLogging for application/json ContentType.
 type PutDebugLoggingJSONRequestBody = DebugLoggingRequest
 
+// PutLogDestinationJSONRequestBody defines body for PutLogDestination for application/json ContentType.
+type PutLogDestinationJSONRequestBody = LogDestinationRequest
+
 // PutMailJSONRequestBody defines body for PutMail for application/json ContentType.
 type PutMailJSONRequestBody = Mail
 
@@ -4193,6 +4594,15 @@ type ServerInterface interface {
 	// PutDebugLogging Turn on debug logging for a component
 	// (PUT /logging/debug/{component})
 	PutDebugLogging(w http.ResponseWriter, r *http.Request, component DebugComponentName)
+	// DeleteLogDestination Remove a log destination
+	// (DELETE /logging/destinations/{name})
+	DeleteLogDestination(w http.ResponseWriter, r *http.Request, name string)
+	// PutLogDestination Add or change a log destination
+	// (PUT /logging/destinations/{name})
+	PutLogDestination(w http.ResponseWriter, r *http.Request, name string)
+	// TestLogDestination Send a test record to a log destination
+	// (POST /logging/destinations/{name}/test)
+	TestLogDestination(w http.ResponseWriter, r *http.Request, name string)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(w http.ResponseWriter, r *http.Request)
@@ -5251,6 +5661,84 @@ func (siw *ServerInterfaceWrapper) PutDebugLogging(w http.ResponseWriter, r *htt
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutDebugLogging(w, r, component)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteLogDestination operation middleware
+func (siw *ServerInterfaceWrapper) DeleteLogDestination(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteLogDestination(w, r, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutLogDestination operation middleware
+func (siw *ServerInterfaceWrapper) PutLogDestination(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutLogDestination(w, r, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestLogDestination operation middleware
+func (siw *ServerInterfaceWrapper) TestLogDestination(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestLogDestination(w, r, name)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6335,6 +6823,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/logging", wrapper.GetLogging)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/logging/debug/{component}", wrapper.DeleteDebugLogging)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/logging/debug/{component}", wrapper.PutDebugLogging)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/logging/destinations/{name}", wrapper.DeleteLogDestination)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/logging/destinations/{name}", wrapper.PutLogDestination)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/logging/destinations/{name}/test", wrapper.TestLogDestination)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/support/bundle", wrapper.DeleteSupportBundle)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/support/bundle", wrapper.GetSupportBundle)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/support/bundle", wrapper.PostSupportBundle)
@@ -9333,6 +9824,223 @@ func (response PutDebugLogging403JSONResponse) VisitPutDebugLoggingResponse(w ht
 type PutDebugLogging409JSONResponse struct{ ConflictJSONResponse }
 
 func (response PutDebugLogging409JSONResponse) VisitPutDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLogDestinationRequestObject struct {
+	Name string `json:"name"`
+}
+
+type DeleteLogDestinationResponseObject interface {
+	VisitDeleteLogDestinationResponse(w http.ResponseWriter) error
+}
+
+type DeleteLogDestination202Response struct {
+}
+
+func (response DeleteLogDestination202Response) VisitDeleteLogDestinationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type DeleteLogDestination401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DeleteLogDestination401JSONResponse) VisitDeleteLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLogDestination403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response DeleteLogDestination403JSONResponse) VisitDeleteLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLogDestination404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response DeleteLogDestination404JSONResponse) VisitDeleteLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLogDestination409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DeleteLogDestination409JSONResponse) VisitDeleteLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutLogDestinationRequestObject struct {
+	Name string `json:"name"`
+	Body *PutLogDestinationJSONRequestBody
+}
+
+type PutLogDestinationResponseObject interface {
+	VisitPutLogDestinationResponse(w http.ResponseWriter) error
+}
+
+type PutLogDestination202Response struct {
+}
+
+func (response PutLogDestination202Response) VisitPutLogDestinationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PutLogDestination400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PutLogDestination400JSONResponse) VisitPutLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutLogDestination401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PutLogDestination401JSONResponse) VisitPutLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutLogDestination403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PutLogDestination403JSONResponse) VisitPutLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutLogDestination409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PutLogDestination409JSONResponse) VisitPutLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestLogDestinationRequestObject struct {
+	Name string `json:"name"`
+}
+
+type TestLogDestinationResponseObject interface {
+	VisitTestLogDestinationResponse(w http.ResponseWriter) error
+}
+
+type TestLogDestination202Response struct {
+}
+
+func (response TestLogDestination202Response) VisitTestLogDestinationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type TestLogDestination401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response TestLogDestination401JSONResponse) VisitTestLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestLogDestination403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response TestLogDestination403JSONResponse) VisitTestLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestLogDestination404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response TestLogDestination404JSONResponse) VisitTestLogDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestLogDestination409JSONResponse struct{ ConflictJSONResponse }
+
+func (response TestLogDestination409JSONResponse) VisitTestLogDestinationResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -13290,6 +13998,15 @@ type StrictServerInterface interface {
 	// PutDebugLogging Turn on debug logging for a component
 	// (PUT /logging/debug/{component})
 	PutDebugLogging(ctx context.Context, request PutDebugLoggingRequestObject) (PutDebugLoggingResponseObject, error)
+	// DeleteLogDestination Remove a log destination
+	// (DELETE /logging/destinations/{name})
+	DeleteLogDestination(ctx context.Context, request DeleteLogDestinationRequestObject) (DeleteLogDestinationResponseObject, error)
+	// PutLogDestination Add or change a log destination
+	// (PUT /logging/destinations/{name})
+	PutLogDestination(ctx context.Context, request PutLogDestinationRequestObject) (PutLogDestinationResponseObject, error)
+	// TestLogDestination Send a test record to a log destination
+	// (POST /logging/destinations/{name}/test)
+	TestLogDestination(ctx context.Context, request TestLogDestinationRequestObject) (TestLogDestinationResponseObject, error)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(ctx context.Context, request DeleteMailRequestObject) (DeleteMailResponseObject, error)
@@ -14635,6 +15352,91 @@ func (sh *strictHandler) PutDebugLogging(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutDebugLoggingResponseObject); ok {
 		if err := validResponse.VisitPutDebugLoggingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteLogDestination operation middleware
+func (sh *strictHandler) DeleteLogDestination(w http.ResponseWriter, r *http.Request, name string) {
+	var request DeleteLogDestinationRequestObject
+
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteLogDestination(ctx, request.(DeleteLogDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteLogDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteLogDestinationResponseObject); ok {
+		if err := validResponse.VisitDeleteLogDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutLogDestination operation middleware
+func (sh *strictHandler) PutLogDestination(w http.ResponseWriter, r *http.Request, name string) {
+	var request PutLogDestinationRequestObject
+
+	request.Name = name
+
+	var body PutLogDestinationJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutLogDestination(ctx, request.(PutLogDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutLogDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutLogDestinationResponseObject); ok {
+		if err := validResponse.VisitPutLogDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestLogDestination operation middleware
+func (sh *strictHandler) TestLogDestination(w http.ResponseWriter, r *http.Request, name string) {
+	var request TestLogDestinationRequestObject
+
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.TestLogDestination(ctx, request.(TestLogDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestLogDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestLogDestinationResponseObject); ok {
+		if err := validResponse.VisitTestLogDestinationResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

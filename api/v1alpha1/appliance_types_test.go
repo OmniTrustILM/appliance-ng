@@ -589,3 +589,41 @@ func TestComponentNames(t *testing.T) {
 		t.Errorf("ComponentNames() = %v", got)
 	}
 }
+
+func TestLogDestinationSchema(t *testing.T) {
+	cases := []struct {
+		name  string
+		dests []v1alpha1.LogDestination
+		valid bool
+	}{
+		{"syslog", []v1alpha1.LogDestination{{Name: "siem", Protocol: "syslog", Endpoint: "siem.example.com:6514"}}, true},
+		{"otlp http", []v1alpha1.LogDestination{{Name: "otel", Protocol: "otlp-http", Endpoint: "https://otel.example.com/v1/logs", Auth: "bearer"}}, true},
+		{"otlp grpc basic", []v1alpha1.LogDestination{{Name: "otel", Protocol: "otlp-grpc", Endpoint: "otel.example.com:4317", Auth: "basic"}}, true},
+		{"http without https", []v1alpha1.LogDestination{{Name: "otel", Protocol: "otlp-http", Endpoint: "http://otel.example.com"}}, false},
+		{"grpc with a path", []v1alpha1.LogDestination{{Name: "otel", Protocol: "otlp-grpc", Endpoint: "https://otel.example.com:4317"}}, false},
+		{"syslog with credentials", []v1alpha1.LogDestination{{Name: "siem", Protocol: "syslog", Endpoint: "siem:6514", Auth: "bearer"}}, false},
+		{"bad name", []v1alpha1.LogDestination{{Name: "Siem", Protocol: "syslog", Endpoint: "siem:6514"}}, false},
+		{"bad protocol", []v1alpha1.LogDestination{{Name: "siem", Protocol: "gelf", Endpoint: "siem:6514"}}, false},
+		{"three", []v1alpha1.LogDestination{
+			{Name: "a", Protocol: "syslog", Endpoint: "a:1"}, {Name: "b", Protocol: "syslog", Endpoint: "b:1"}, {Name: "c", Protocol: "syslog", Endpoint: "c:1"},
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAppliance(v1alpha1.ApplianceName)
+			a.Spec.Logging = &v1alpha1.LoggingSpec{Destinations: tc.dests}
+			err := create(t, a)
+			if !tc.valid {
+				wantInvalid(t, err)
+				return
+			}
+			if err != nil {
+				t.Fatalf("want accepted: %v", err)
+			}
+			d := a.Spec.Logging.Destinations[0]
+			if d.Content != v1alpha1.LogContentEverything || d.CA != v1alpha1.LogCAAppliance {
+				t.Fatalf("defaults not applied: %+v", d)
+			}
+		})
+	}
+}

@@ -38,6 +38,15 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted
 ---
+# The namespace of the log collector, so the manager's Role in it can be bound. The collector runs in it only while a
+# log destination exists; it reads the nodes' pod logs and listens on the host network, hence privileged.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: appliance-logging
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
 # The ServiceAccounts of the kubeconfigs the console issues and the record of the talosconfigs it issued.
 apiVersion: v1
 kind: Namespace
@@ -496,6 +505,45 @@ kind: RoleBinding
 metadata:
   name: appliance-manager
   namespace: ilm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: appliance-manager
+subjects:
+  - kind: ServiceAccount
+    name: appliance-manager
+    namespace: appliance-system
+---
+# The log collector: the manager applies and deletes its objects, and reads its pods' logs for errors.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: appliance-manager
+  namespace: appliance-logging
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [""]
+    resources: [secrets, configmaps, serviceaccounts]
+    resourceNames: [log-collector]
+    verbs: [delete]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    resourceNames: [log-collector]
+    verbs: [delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: appliance-manager
+  namespace: appliance-logging
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

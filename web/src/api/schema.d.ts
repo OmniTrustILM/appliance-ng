@@ -387,6 +387,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/logging/destinations/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or change a log destination
+         * @description Saves the destination and starts forwarding to it; the first destination starts the log collector on every node. Certificates, keys and credentials are write-only: omitted, the stored ones are kept while the protocol and endpoint stay the same. Refused with 409 `too_many_destinations` at a third destination.
+         */
+        put: operations["putLogDestination"];
+        post?: never;
+        /**
+         * Remove a log destination
+         * @description Stops forwarding to the destination and deletes its certificates and credentials; removing the last one removes the log collector. Records still buffered for it are dropped.
+         */
+        delete: operations["deleteLogDestination"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/logging/destinations/{name}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test record to a log destination
+         * @description Writes one record marked as a test into the log collector on this node, which forwards it to the destination only; its status then shows whether it was delivered. Refused with 409 `collector_not_ready` while the collector on this node does not accept records yet.
+         */
+        post: operations["testLogDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/support/bundle": {
         parameters: {
             query?: never;
@@ -2460,6 +2508,76 @@ export interface components {
         };
         LoggingSettings: {
             components: components["schemas"]["DebugComponent"][];
+            destinations: components["schemas"]["LogDestination"][];
+        };
+        LogDestinationSettings: {
+            /**
+             * @description Syslog is RFC 5424 over TCP with TLS.
+             * @enum {string}
+             */
+            protocol: "syslog" | "otlp-grpc" | "otlp-http";
+            /** @description host:port for syslog and OTLP/gRPC, an https:// URL for OTLP/HTTP. */
+            endpoint: string;
+            /**
+             * @description Everything, or only the appliance's audit and ILM's audit records (ILM's audit output set to console).
+             * @enum {string}
+             */
+            content: "everything" | "audit";
+            /**
+             * @description Verify the server against the appliance's trusted CAs, or against a CA given for this destination.
+             * @enum {string}
+             */
+            ca: "appliance" | "custom";
+            /**
+             * @description OTLP only.
+             * @enum {string}
+             */
+            auth: "none" | "bearer" | "basic";
+        };
+        LogDestination: components["schemas"]["LogDestinationSettings"] & {
+            name: string;
+            /** @description The appliance presents a client certificate. */
+            clientCertificate: boolean;
+            /** @description A token or password is stored. */
+            credentialsSet: boolean;
+            status: components["schemas"]["LogDestinationStatus"];
+        };
+        LogDestinationStatus: {
+            /**
+             * @description Pending until the collector has reported; failing while the last attempt failed.
+             * @enum {string}
+             */
+            state: "pending" | "delivering" | "failing";
+            /** Format: date-time */
+            lastDelivered?: string;
+            /**
+             * Format: int64
+             * @description Records dropped because the buffer was full, since the collectors started.
+             */
+            dropped: number;
+            /**
+             * Format: int64
+             * @description Records waiting in the buffers of all nodes.
+             */
+            queuedBytes: number;
+            /** @description The collector's last error for this destination. */
+            error?: string;
+            nodes: number;
+            nodesReporting: number;
+            /** Format: date-time */
+            testSent?: string;
+            testDelivered?: boolean;
+        };
+        LogDestinationRequest: components["schemas"]["LogDestinationSettings"] & {
+            /** @description PEM CA certificates, with ca custom. */
+            caCertificate?: string;
+            /** @description PEM client certificate chain; empty removes mutual TLS. */
+            clientCertificateChain?: string;
+            /** @description PEM private key of the client certificate. */
+            clientKey?: string;
+            token?: string;
+            username?: string;
+            password?: string;
         };
         DebugLoggingRequest: {
             /** @enum {string} */
@@ -2711,7 +2829,7 @@ export interface components {
             /** @description The signed-in user, or the existing account a sign-in attempt named; `system:manager` for what the manager did on its own, an expired kubeconfig revoked or a backup it started; empty otherwise. */
             user: string;
             /** @enum {string} */
-            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-test" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight" | "audit-export" | "support-bundle-create" | "support-bundle-download" | "support-bundle-delete" | "logging-debug-on" | "logging-debug-off" | "logging-debug-expire";
+            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-test" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight" | "audit-export" | "support-bundle-create" | "support-bundle-download" | "support-bundle-delete" | "logging-debug-on" | "logging-debug-off" | "logging-debug-expire" | "logging-destination-set" | "logging-destination-delete" | "logging-destination-test";
             /**
              * @description `denied` when the request had a missing or wrong CSRF token or its session expired mid-request, `failure` when it was refused for another reason.
              * @enum {string}
@@ -4322,6 +4440,82 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    putLogDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LogDestinationRequest"];
+            };
+        };
+        responses: {
+            /** @description The destination receives logs shortly. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    deleteLogDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destination is removed shortly. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    testLogDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The test record is on its way. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
         };
     };

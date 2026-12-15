@@ -18,6 +18,7 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/runtime"
+	talosconfig "github.com/siderolabs/talos/pkg/machinery/config/types/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1256,4 +1257,68 @@ func TestClusterAccess(t *testing.T) {
 	if _, err := ClusterAccess(func(context.Context) (talos.Node, error) { return &fakeNodeConfig{}, nil }, nil)(context.Background()); err == nil {
 		t.Error("a cluster through a node without a connection")
 	}
+}
+
+// logDestinations returns the endpoints of the service log destinations of node's v1alpha1 document.
+func logDestinations(t *testing.T, node *fakeNodeConfig) []string {
+	t.Helper()
+	c := node.document(t, talosconfig.Version).(*talosconfig.Config)
+	var endpoints []string
+	if c.MachineConfig.MachineLogging != nil {
+		for _, d := range c.MachineConfig.MachineLogging.LoggingDestinations {
+			endpoints = append(endpoints, d.LoggingEndpoint.String())
+		}
+	}
+	return endpoints
+}
+
+// TestLogForwardingFollowsTheDestinations: while a log destination exists, every node, voting or worker, forwards its
+// service and kernel logs to the log collector on its own loopback; with the last destination gone it forwards
+// nothing. Neither change needs a reboot, and an unchanged forwarding is not patched again.
+func TestLogForwardingFollowsTheDestinations(t *testing.T) {
+	first, second, _, r := startCluster(t, clusterSpec(v1alpha1.NodeRoleWorker))
+	nodes := map[string]*fakeNodeConfig{"voting": first, "worker": second}
+	for _, node := range nodes {
+		node.docs = append(node.docs, &talosconfig.Config{ConfigVersion: talosconfig.Version, MachineConfig: &talosconfig.MachineConfig{}})
+	}
+	mustReconcileNode(t, r)
+	for name, node := range nodes {
+		if len(node.patches) != 0 {
+			t.Fatalf("%s: patches %q without a log destination", name, node.patches)
+		}
+	}
+
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) {
+		s.Logging = &v1alpha1.LoggingSpec{Destinations: []v1alpha1.LogDestination{{Name: "siem", Protocol: v1alpha1.LogProtocolSyslog, Endpoint: "siem.example.com:6514"}}}
+	})
+	mustReconcileNode(t, r)
+	kmsgID := runtime.KmsgLogKind + "/" + nodeconfig.KmsgLogName
+	for name, node := range nodes {
+		if got := logDestinations(t, node); !slices.Equal(got, []string{"tcp://127.0.0.1:5170/"}) {
+			t.Errorf("%s: service log destinations %v, want the collector on the node's loopback", name, got)
+		}
+		if url := node.document(t, kmsgID).(*runtime.KmsgLogV1Alpha1).KmsgLogURL.String(); url != "tcp://127.0.0.1:5170/" {
+			t.Errorf("%s: kernel log to %q, want the collector on the node's loopback", name, url)
+		}
+	}
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, false)
+
+	mustReconcileNode(t, r)
+	for name, node := range nodes {
+		if len(node.patches) != 1 || node.calls() != 1 {
+			t.Errorf("%s: patches %q and %d replacements, want the forwarding applied once", name, node.patches, node.calls())
+		}
+	}
+
+	editSpec(t, func(s *v1alpha1.ApplianceSpec) { s.Logging = nil })
+	mustReconcileNode(t, r)
+	for name, node := range nodes {
+		if got := logDestinations(t, node); len(got) != 0 {
+			t.Errorf("%s: service log destinations %v after the last destination is gone", name, got)
+		}
+		if _, removed := node.lastCall(); !slices.Equal(removed, []string{kmsgID}) {
+			t.Errorf("%s: removed %v, want the kernel log forwarding", name, removed)
+		}
+	}
+	wantNodeConfigured(t, metav1.ConditionTrue, reasonApplied, false)
 }

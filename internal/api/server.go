@@ -139,6 +139,9 @@ type Deps struct {
 	AddonSteps []string
 	// Support collects the support bundle; without it the support operations are unavailable.
 	Support SupportBundles
+	// LogShipping reports how log forwarding goes and sends test records; without it destinations show as pending
+	// and cannot be tested.
+	LogShipping LogShipping
 }
 
 // Server serves the manager's API under auth.APIBase.
@@ -163,6 +166,8 @@ type Server struct {
 	// credentialsMu keeps the saves of the wizard, the Platform page, the mail settings and the start of a restore
 	// one at a time, so that the credentials they write and the settings that use them change together.
 	credentialsMu sync.Mutex
+	// logMu keeps log destination changes one at a time, so that a destination and its Secret change together.
+	logMu sync.Mutex
 	// hsmMu keeps HSM profile changes one at a time, so that the profiles and their PIN Secrets change together.
 	hsmMu sync.Mutex
 	// restoreMu keeps the uploads, fetches, inspections and resumes of a restore one at a time.
@@ -250,6 +255,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodDelete, supportBundlePath), change(AuditEntryActionSupportBundleDelete))
 	mux.Handle(route(http.MethodPut, debugLoggingPath), change(AuditEntryActionLoggingDebugOn))
 	mux.Handle(route(http.MethodDelete, debugLoggingPath), change(AuditEntryActionLoggingDebugOff))
+	mux.Handle(route(http.MethodPut, logDestinationPath), change(AuditEntryActionLoggingDestinationSet))
+	mux.Handle(route(http.MethodDelete, logDestinationPath), change(AuditEntryActionLoggingDestinationDelete))
+	mux.Handle(route(http.MethodPost, logDestinationPath+"/test"), change(AuditEntryActionLoggingDestinationTest))
 	mux.Handle(route(http.MethodPut, auth.APIBase+"/node"), change(AuditEntryActionNodeSettings))
 	mux.Handle(route(http.MethodPut, auth.APIBase+"/cluster/address"), change(AuditEntryActionClusterAddress))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes/fingerprint"), withWriteDeadline(probeWriteTimeout, change(AuditEntryActionClusterNodeFingerprint)))
@@ -376,7 +384,10 @@ func bodyLimit(path string) int64 {
 	case hsmPath, hsmPreflightPath:
 		return maxHsmBody
 	}
-	for _, prefix := range []string{certificatePath, trustPath, recoveryKitPath + "/reissue", backupTargetsPath, restorePath, updatesRollbackPath} {
+	for _, prefix := range []string{
+		certificatePath, trustPath, recoveryKitPath + "/reissue", backupTargetsPath, restorePath, updatesRollbackPath,
+		logDestinationsPath,
+	} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return maxUploadBody
 		}

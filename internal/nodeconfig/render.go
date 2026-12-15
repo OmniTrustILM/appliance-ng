@@ -18,6 +18,7 @@ import (
 var Kinds = []string{
 	network.HostnameKind, network.LinkKind, network.ResolverKind, network.TimeSyncKind, runtime.EnvironmentConfigKind,
 	security.TrustedRootsConfig, cri.RegistryAuthConfig, cri.RegistryMirrorConfig, cri.RegistryTLSConfig,
+	runtime.KmsgLogKind,
 }
 
 // Node is what the running node adds to the Appliance for its documents.
@@ -63,8 +64,9 @@ type RegistryAuth struct {
 // Render returns the documents of the node settings of a for node: the host name of node's entry, the default route
 // of the static link through the gateway of that entry, the name servers, the time servers, with a proxy the proxy
 // environment that reaches the voting nodes' zot past the proxy, and from secrets the trusted CA certificates and the registry credentials, those of the first entry of
-// a host, and once zot is ready the mirrors that send every pull to it first. The address is never rendered: it is
-// fixed at setup, so the static link keeps the address it runs with and only its route follows the gateway.
+// a host, once zot is ready the mirrors that send every pull to it first, and while logs are shipped the forwarding
+// of the kernel log to the log collector. The address is never rendered: it is fixed at setup, so the static link
+// keeps the address it runs with and only its route follows the gateway.
 func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Document, error) {
 	spec := a.Spec
 	entry := node.Entry
@@ -95,6 +97,9 @@ func Render(a *v1alpha1.Appliance, node Node, secrets Secrets) ([]config.Documen
 	docs = append(docs, SecretDocuments(secrets)...)
 	if node.Registry != nil {
 		docs = append(docs, RegistryMirrors(node.Registry.CA, node.Registry.Upstreams, node.Registry.Voting)...)
+	}
+	if spec.ShipsLogs() {
+		docs = append(docs, KmsgLogConfig())
 	}
 	return docs, nil
 }
