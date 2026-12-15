@@ -180,6 +180,10 @@ func TestUntilDebugEnds(t *testing.T) {
 			t.Errorf("untilDebugEnds(%v) = %v, want about %v", tt.in, got, tt.want)
 		}
 	}
+	ended := &v1alpha1.Appliance{Spec: debugSpec(map[string]time.Time{v1alpha1.DebugILM: now.Add(-time.Minute)})}
+	if got := r.untilDebugEnds(ctrl.Result{RequeueAfter: 5 * time.Minute}, ended).RequeueAfter; got != time.Second {
+		t.Errorf("a time that ended during the pass: RequeueAfter = %v, want a prompt retry", got)
+	}
 	if got := r.untilDebugEnds(ctrl.Result{}, &v1alpha1.Appliance{}); got.RequeueAfter != 0 {
 		t.Errorf("no debug: RequeueAfter = %v, want unchanged", got.RequeueAfter)
 	}

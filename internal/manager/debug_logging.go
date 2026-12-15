@@ -53,15 +53,18 @@ func (r *ApplianceReconciler) expireDebug(ctx context.Context, a *v1alpha1.Appli
 	return nil
 }
 
-// untilDebugEnds lowers the requeue of result to just after the first active debug time of a ends.
+// untilDebugEnds lowers the requeue of result to just after the first debug time of a ends; a time that ended
+// during the pass is removed on a prompt retry.
 func (r *ApplianceReconciler) untilDebugEnds(result ctrl.Result, a *v1alpha1.Appliance) ctrl.Result {
-	active := a.Spec.ActiveDebug(r.clock())
-	if len(active) == 0 {
+	if a.Spec.Logging == nil {
 		return result
 	}
-	wait := active[0].Until.Sub(r.clock()) + time.Second
-	if result.RequeueAfter == 0 || wait < result.RequeueAfter {
-		result.RequeueAfter = wait
+	now := r.clock()
+	for _, d := range a.Spec.Logging.Debug {
+		wait := max(0, d.Until.Sub(now)) + time.Second
+		if result.RequeueAfter == 0 || wait < result.RequeueAfter {
+			result.RequeueAfter = wait
+		}
 	}
 	return result
 }
