@@ -79,19 +79,20 @@ describe('LoggingPage', () => {
 describe('LoggingPage refresh', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('reads the components again when a debug time ends', async () => {
+  it('reads the components again as a background refresh when a debug time ends', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const soon = new Date(Date.now() + 5000).toISOString();
     let reads = 0;
-    stubApi({ 'GET /appliance/api/v1/logging': () => (reads++ === 0 ? logging(soon) : logging()) });
+    const { mock } = stubApi({ 'GET /appliance/api/v1/logging': () => (reads++ === 0 ? logging(soon) : logging()) });
     render(<LoggingPage />);
     expect(await screen.findByRole('button', { name: 'Turn off now' })).toBeInTheDocument();
     await vi.advanceTimersByTimeAsync(7000);
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Turn on' })).toHaveLength(2));
     expect(reads).toBe(2);
+    expect(mock.mock.calls.map(([request]) => request.headers.get('X-Background-Refresh'))).toEqual([null, '1']);
   });
 
-  it('warns when the refresh fails and tries again', async () => {
+  it('warns when the refresh fails and tries again after a pause', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const soon = new Date(Date.now() + 5000).toISOString();
     const replies = [logging(soon), [500, { code: 'internal', message: 'The request failed.' }] as const, logging()];
@@ -101,7 +102,9 @@ describe('LoggingPage refresh', () => {
     await screen.findByRole('button', { name: 'Turn off now' });
     await vi.advanceTimersByTimeAsync(7000);
     expect(await screen.findByText(/could not be read again.*The request failed\./)).toBeInTheDocument();
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads).toBe(2);
+    await vi.advanceTimersByTimeAsync(6000);
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Turn on' })).toHaveLength(2));
     expect(screen.queryByText(/could not be read again/)).not.toBeInTheDocument();
   });

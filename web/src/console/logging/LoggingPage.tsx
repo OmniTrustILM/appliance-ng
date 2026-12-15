@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { components } from '../../api/schema';
 import { Alert } from '../../components/Alert';
@@ -18,7 +18,8 @@ type Component = components['schemas']['DebugComponent'];
 type Name = components['schemas']['DebugComponentName'];
 type Duration = components['schemas']['DebugLoggingRequest']['duration'];
 
-const loadLogging = () => api.GET('/logging');
+/** retryMs is the pause before a failed read of the levels is tried again. */
+const retryMs = 10_000;
 
 /** The warning of the components that restart to change their level. */
 const restarts: Partial<Record<Name, string>> = {
@@ -67,19 +68,28 @@ function DebugRow({ item, busy, onChange }: Readonly<{ item: Component; busy: bo
 
 /** Turns debug logging on for a while, and off, per component; ILM and Keycloak ask first, as they restart. */
 export function LoggingPage() {
-  const { data, error: loadError, reload, settled } = useLoaded(loadLogging);
+  const background = useRef(false);
+  const load = useCallback(
+    () => api.GET('/logging', background.current ? { params: { header: { 'X-Background-Refresh': '1' } } } : {}),
+    [],
+  );
+  const { data, error: loadError, reload, settled } = useLoaded(load);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirming, setConfirming] = useState<Change>();
 
   // The page reads the components again when the first debug time ends, so it shows the component back at its
-  // normal level; a failed read is tried again.
+  // normal level; a failed read is tried again after a pause. These reads do not keep the session from going idle.
   useEffect(() => {
     const ends = (data?.components ?? []).flatMap((c) => (c.debugUntil ? [Date.parse(c.debugUntil)] : []));
     if (ends.length === 0) return undefined;
-    const timer = setTimeout(reload, Math.max(0, Math.min(...ends) - Date.now()) + 1000);
+    const wait = Math.max(0, Math.min(...ends) - Date.now()) + (loadError ? retryMs : 1000);
+    const timer = setTimeout(() => {
+      background.current = true;
+      reload();
+    }, wait);
     return () => clearTimeout(timer);
-  }, [data, reload, settled]);
+  }, [data, loadError, reload, settled]);
 
   async function apply(change: Change) {
     setConfirming(undefined);
@@ -94,6 +104,7 @@ export function LoggingPage() {
     setBusy(false);
     if (!result) return setError(unreachable);
     if (!result.response.ok) return setError(result.error?.message ?? 'The appliance could not change the level.');
+    background.current = false;
     reload();
   }
 

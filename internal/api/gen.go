@@ -1619,6 +1619,21 @@ func (e GetHsmParamsXBackgroundRefresh) Valid() bool {
 	}
 }
 
+// Defines values for GetLoggingParamsXBackgroundRefresh.
+const (
+	GetLoggingParamsXBackgroundRefreshN1 GetLoggingParamsXBackgroundRefresh = "1"
+)
+
+// Valid indicates whether the value is a known member of the GetLoggingParamsXBackgroundRefresh enum.
+func (e GetLoggingParamsXBackgroundRefresh) Valid() bool {
+	switch e {
+	case GetLoggingParamsXBackgroundRefreshN1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetRestoreParamsXBackgroundRefresh.
 const (
 	GetRestoreParamsXBackgroundRefreshN1 GetRestoreParamsXBackgroundRefresh = "1"
@@ -3766,6 +3781,15 @@ type GetHsmParams struct {
 // GetHsmParamsXBackgroundRefresh defines parameters for GetHsm.
 type GetHsmParamsXBackgroundRefresh string
 
+// GetLoggingParams defines parameters for GetLogging.
+type GetLoggingParams struct {
+	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
+	XBackgroundRefresh *GetLoggingParamsXBackgroundRefresh `json:"X-Background-Refresh,omitempty"`
+}
+
+// GetLoggingParamsXBackgroundRefresh defines parameters for GetLogging.
+type GetLoggingParamsXBackgroundRefresh string
+
 // GetRestoreParams defines parameters for GetRestore.
 type GetRestoreParams struct {
 	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
@@ -4162,7 +4186,7 @@ type ServerInterface interface {
 	PostHsmTest(w http.ResponseWriter, r *http.Request, name string)
 	// GetLogging The components that can log at debug level
 	// (GET /logging)
-	GetLogging(w http.ResponseWriter, r *http.Request)
+	GetLogging(w http.ResponseWriter, r *http.Request, params GetLoggingParams)
 	// DeleteDebugLogging Turn off debug logging for a component
 	// (DELETE /logging/debug/{component})
 	DeleteDebugLogging(w http.ResponseWriter, r *http.Request, component DebugComponentName)
@@ -5146,8 +5170,35 @@ func (siw *ServerInterfaceWrapper) PostHsmTest(w http.ResponseWriter, r *http.Re
 // GetLogging operation middleware
 func (siw *ServerInterfaceWrapper) GetLogging(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetLoggingParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "X-Background-Refresh" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Background-Refresh")]; found {
+		var XBackgroundRefresh GetLoggingParamsXBackgroundRefresh
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-Background-Refresh", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Background-Refresh", valueList[0], &XBackgroundRefresh, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-Background-Refresh", Err: err})
+			return
+		}
+
+		params.XBackgroundRefresh = &XBackgroundRefresh
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetLogging(w, r)
+		siw.Handler.GetLogging(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9099,6 +9150,7 @@ func (response PostHsmTest503JSONResponse) VisitPostHsmTestResponse(w http.Respo
 }
 
 type GetLoggingRequestObject struct {
+	Params GetLoggingParams
 }
 
 type GetLoggingResponseObject interface {
@@ -14506,8 +14558,10 @@ func (sh *strictHandler) PostHsmTest(w http.ResponseWriter, r *http.Request, nam
 }
 
 // GetLogging operation middleware
-func (sh *strictHandler) GetLogging(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) GetLogging(w http.ResponseWriter, r *http.Request, params GetLoggingParams) {
 	var request GetLoggingRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.GetLogging(ctx, request.(GetLoggingRequestObject))

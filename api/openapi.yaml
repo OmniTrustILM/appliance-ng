@@ -561,6 +561,14 @@ paths:
         once the platform is chosen, Keycloak only while it is the managed one.
       security:
         - session: []
+      parameters:
+        - name: X-Background-Refresh
+          in: header
+          required: false
+          description: 1 marks a read the console makes on its own, which does not keep the session from going idle.
+          schema:
+            type: string
+            enum: ['1']
       responses:
         '200':
           description: The components.
