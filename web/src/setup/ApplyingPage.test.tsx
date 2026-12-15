@@ -77,6 +77,28 @@ describe('ApplyingPage on the host the browser used', () => {
     expect(call).toBe(3);
   });
 
+  it('shows the stage the appliance reports after a request failed', async () => {
+    const replies = [[503], [200, { signIn: false, stage: 'applying' }]] as const;
+    let call = 0;
+    stubApi({ [readinessRoute]: () => replies[Math.min(call++, 1)] });
+    render(<ApplyingPage />);
+    await wait(0);
+    expect(currentStep()).toHaveTextContent('Installing and restarting');
+    await wait(5);
+    expect(currentStep()).toHaveTextContent('Applying the settings');
+  });
+
+  it('follows the appliance back to an earlier stage after it restarted', async () => {
+    const replies = [[200, { signIn: false, stage: 'handover' }], [503], [200, { signIn: false, stage: 'bootstrapping' }]] as const;
+    let call = 0;
+    stubApi({ [readinessRoute]: () => replies[Math.min(call++, 2)] });
+    render(<ApplyingPage />);
+    await wait(0);
+    expect(currentStep()).toHaveTextContent('Starting the console');
+    await wait(10);
+    expect(currentStep()).toHaveTextContent('Starting Kubernetes');
+  });
+
   it('shows the install stage and counts from zero on a fresh load while nothing answers', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('network'); }));
     render(<ApplyingPage />);

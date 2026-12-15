@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -57,12 +58,14 @@ func newBridge(file []byte, store *StatusStore, files fs.FS, listen func() (net.
 		return nil, fmt.Errorf("listen: %w", err)
 	}
 	startedAt := h.StartedAt.UTC()
+	stages := &stageLatch{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+auth.APIBase+"/readiness", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_ = json.NewEncoder(w).Encode(readiness{Stage: stageOf(store.Get().State), StartedAt: startedAt})
+		stage := stages.forward(stageOf(store.Get().State))
+		_ = json.NewEncoder(w).Encode(readiness{Stage: stage, StartedAt: startedAt})
 	})
 	// Every other API path answers 404, so that none of them falls through to the pages.
 	mux.HandleFunc(auth.APIBase+"/", func(w http.ResponseWriter, _ *http.Request) {
@@ -110,12 +113,31 @@ func (b *bridge) Close() {
 	})
 }
 
+// installStages are the stages the readiness reports, in the order the install passes them.
+var installStages = []string{"applying", "installing", "bootstrapping", "handover"}
+
+// stageLatch keeps the furthest stage the readiness reported during this boot. While Kubernetes starts, Talos can
+// report another stage or fail a check, and the first-boot state then falls back to installing for a moment.
+type stageLatch struct {
+	mu       sync.Mutex
+	furthest int
+}
+
+// forward returns stage, or the furthest stage reported before when stage comes earlier in the install.
+func (l *stageLatch) forward(stage string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.furthest = max(l.furthest, slices.Index(installStages, stage))
+	return installStages[l.furthest]
+}
+
 // stageOf returns the install stage the readiness reports for the first-boot state s.
 func stageOf(s State) string {
 	switch s {
 	case StateWaitingForAddress, StateSetup, StateConfiguring:
 		return "applying"
-	case StateInstalling:
+	case "", StateInstalling:
+		// The bridge serves only after the install reboot: a state not known yet is still the install.
 		return "installing"
 	case StateBootstrapping:
 		return "bootstrapping"
