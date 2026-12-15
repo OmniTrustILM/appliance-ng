@@ -21,6 +21,7 @@ require (
 	github.com/siderolabs/go-pointer v1.0.1
 	github.com/siderolabs/talos/pkg/machinery v1.14.8
 	github.com/spf13/afero v1.16.1
+	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
@@ -153,7 +154,6 @@ require (
 	go.uber.org/zap v1.28.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	go.yaml.in/yaml/v4 v4.0.0 // indirect
 	golang.org/x/exp v0.0.0-20261211212107-2c960c75c82f // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect

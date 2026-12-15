@@ -143,3 +143,16 @@ func TestMirrorUpstreamsOfTheRelease(t *testing.T) {
 		t.Errorf("RegistryHosts() = %v, want %v", got, want)
 	}
 }
+
+func TestSupportRecipient(t *testing.T) {
+	if r, err := SupportRecipient(); r != nil || err != nil {
+		t.Errorf("SupportRecipient() = %v, %v; want nil, nil for the empty support.age.pub", r, err)
+	}
+	r, err := parseSupportRecipient([]byte("age14a95aanc7m08azycxz5czdcxc0mrrnvgfwm8q8jcr8m6rhy0445sgnyv7l\n"))
+	if err != nil || r == nil {
+		t.Errorf("valid key: %v, %v; want a recipient", r, err)
+	}
+	if r, err := parseSupportRecipient([]byte("not a key")); err == nil {
+		t.Errorf("invalid key: %v, nil; want an error", r)
+	}
+}

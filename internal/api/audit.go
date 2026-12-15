@@ -3,14 +3,27 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
+	"mime"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
+	"unicode"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
+	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 )
 
 const (
@@ -171,4 +184,130 @@ func (s *Server) GetAudit(_ context.Context, req GetAuditRequestObject) (GetAudi
 		page.Next = &next
 	}
 	return GetAudit200JSONResponse(page), nil
+}
+
+// auditExport is the file a range of the audit log is exported to.
+type auditExport struct {
+	name     string
+	from, to time.Time
+	format   GetAuditExportParamsFormat
+	audit    AuditStore
+	log      *slog.Logger
+}
+
+// GetAuditExport streams the audit entries of a time range as JSON lines or CSV. The export is audited before the
+// first line is sent.
+func (s *Server) GetAuditExport(ctx context.Context, req GetAuditExportRequestObject) (GetAuditExportResponseObject, error) {
+	format := Jsonl
+	if req.Params.Format != nil {
+		format = *req.Params.Format
+	}
+	from, to := req.Params.From, req.Params.To
+	switch {
+	case format != Jsonl && format != Csv:
+		return GetAuditExport400JSONResponse{badRequestField("format", "The format must be jsonl or csv.")}, nil
+	case !from.Before(to):
+		return GetAuditExport400JSONResponse{badRequestField("to", "The end must be after the start.")}, nil
+	}
+	name, err := ApplianceFileName(ctx, s.deps.Client)
+	if err != nil {
+		return nil, err
+	}
+	user, _ := auth.UserFromContext(ctx)
+	entry := audit.Entry{
+		Time: s.deps.Now().UTC(), User: user, Action: string(AuditEntryActionAuditExport), Result: string(Success),
+		Details: map[string]string{"from": from.UTC().Format(time.RFC3339Nano), "to": to.UTC().Format(time.RFC3339Nano), "format": string(format)},
+	}
+	if err := s.deps.Audit.Write(entry); err != nil {
+		return nil, fmt.Errorf("record the audit export: %w", err)
+	}
+	s.deps.Log.Info("audit exported", "from", from, "to", to, "format", format, "user", user)
+	// The days are those of the zones the client named, which its dates were chosen in; the last day of the range is
+	// the day of its last nanosecond.
+	const day = "2006-01-02"
+	file := fmt.Sprintf("appliance-audit-%s-%s-%s.%s", name, from.Format(day), to.Add(-time.Nanosecond).Format(day), format)
+	return auditExport{name: file, from: from, to: to, format: format, audit: s.deps.Audit, log: s.deps.Log}, nil
+}
+
+// ApplianceFileName is the host name of the appliance's first node, and the name of the Appliance before it has one.
+// Only letters, digits, dots and hyphens are kept, so that the name is safe in a file name.
+func ApplianceFileName(ctx context.Context, c client.Reader) (string, error) {
+	a := &v1alpha1.Appliance{}
+	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a)
+	name := v1alpha1.ApplianceName
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return "", fmt.Errorf("read the Appliance: %w", err)
+	case a.Spec.HostName() != "":
+		name = a.Spec.HostName()
+	}
+	return strings.Map(func(r rune) rune {
+		if r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '-') {
+			return r
+		}
+		return '-'
+	}, name), nil
+}
+
+func (d auditExport) VisitGetAuditExportResponse(w http.ResponseWriter) error {
+	contentType := "application/x-ndjson"
+	if d.format == Csv {
+		contentType = "text/csv"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": d.name}))
+	w.WriteHeader(http.StatusOK)
+	out := &deadlineWriter{w: w, rc: http.NewResponseController(w)}
+	var err error
+	if d.format == Csv {
+		err = d.writeCSV(out)
+	} else {
+		err = d.audit.Range(d.from, d.to, func(e audit.Entry) error { return writeJSONLine(out, e) })
+	}
+	if err != nil {
+		// The status is sent, so the failure cannot be told in an answer; aborting the connection is what shows the
+		// client a broken file in place of one that looks complete.
+		d.log.Error("audit export failed", "error", err)
+		panic(http.ErrAbortHandler)
+	}
+	return nil
+}
+
+func writeJSONLine(w io.Writer, e audit.Entry) error {
+	line, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("encode an audit entry: %w", err)
+	}
+	_, err = w.Write(append(line, '\n'))
+	return err
+}
+
+// writeCSV writes the entries as CSV with a header. Paths are joined with ";" and details are key=value pairs in
+// key order joined with ";". A cell a spreadsheet would read as a formula starts with a quote.
+func (d auditExport) writeCSV(w io.Writer) error {
+	out := csv.NewWriter(w)
+	if err := out.Write([]string{"time", "user", "action", "result", "paths", "details"}); err != nil {
+		return err
+	}
+	err := d.audit.Range(d.from, d.to, func(e audit.Entry) error {
+		details := make([]string, 0, len(e.Details))
+		for _, k := range slices.Sorted(maps.Keys(e.Details)) {
+			details = append(details, k+"="+e.Details[k])
+		}
+		return out.Write([]string{
+			e.Time.UTC().Format(time.RFC3339Nano), plainCell(e.User), plainCell(e.Action), plainCell(e.Result),
+			plainCell(strings.Join(e.Paths, ";")), plainCell(strings.Join(details, ";")),
+		})
+	})
+	out.Flush()
+	return errors.Join(err, out.Error())
+}
+
+// plainCell keeps a spreadsheet from running a cell as a formula.
+func plainCell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }

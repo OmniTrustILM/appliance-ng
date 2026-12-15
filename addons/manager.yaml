@@ -2287,6 +2287,87 @@ rules:
     resourceNames: [ilm-mtls]
     verbs: [get]
 ---
+# The platform and its connectors, which a support bundle holds.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: appliance-access-view-platform
+  labels:
+    appliance.otilm.com/aggregate-to-access-view: "true"
+rules:
+  - apiGroups: [otilm.com]
+    resources: [platforms, connectors]
+    verbs: [get, list]
+---
+# The database clusters and poolers of the platform, which a support bundle holds.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: appliance-access-view-database
+  labels:
+    appliance.otilm.com/aggregate-to-access-view: "true"
+rules:
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters, poolers]
+    verbs: [get, list]
+---
+# The certificates, never their Secrets, which a support bundle holds.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: appliance-access-view-certificates
+  labels:
+    appliance.otilm.com/aggregate-to-access-view: "true"
+rules:
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, list]
+---
+# The routes and TLS options of the edge, which hold no secret and which a support bundle holds.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: appliance-access-view-edge
+  labels:
+    appliance.otilm.com/aggregate-to-access-view: "true"
+rules:
+  - apiGroups: [traefik.io]
+    resources: [ingressroutes, tlsoptions]
+    verbs: [get, list]
+---
+# The persistent volumes, which a support bundle holds.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: appliance-access-view-volumes
+  labels:
+    appliance.otilm.com/aggregate-to-access-view: "true"
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list]
+---
+# The identity of the support bundle: the manager reads the cluster as this ServiceAccount with a short-lived token,
+# so that a bundle sees no more than the view role grants.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: appliance-support
+  namespace: appliance-access
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: appliance-support
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: appliance-access-view
+subjects:
+  - kind: ServiceAccount
+    name: appliance-support
+    namespace: appliance-access
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:

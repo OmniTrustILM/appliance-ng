@@ -250,6 +250,11 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		return err
 	}
 
+	collector, err := newSupport(s, rel, cfg, kubeClient, data)
+	if err != nil {
+		return err
+	}
+
 	api := apiserver.NewServer(apiserver.Deps{
 		Client:     mgr.GetClient(),
 		Reader:     mgr.GetAPIReader(),
@@ -278,6 +283,7 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		Actions:    ops.actions,
 		Hsm:        hsm.Tester{Reader: mgr.GetAPIReader(), Forward: hsmForward(cfg)},
 		AddonSteps: stepNames(reconciler),
+		Support:    collector,
 	})
 	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, peers); err != nil {
 		return err

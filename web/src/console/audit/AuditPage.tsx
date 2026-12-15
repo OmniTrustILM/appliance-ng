@@ -5,6 +5,7 @@ import { Card } from '../../components/Card';
 import { PageHeading } from '../../components/PageHeading';
 import { PageWidth } from '../../components/PageWidth';
 import { Loading } from '../../components/Spinner';
+import { AuditExport } from './AuditExport';
 import { useAuditPages, type AuditEntry } from './useAuditPages';
 
 const results = {
@@ -84,6 +85,7 @@ export function AuditPage() {
         back={<Button variant="secondary" disabled={!shown || shown.page === 0 || loading} onClick={previous}>Previous</Button>}
         actions={(
           <>
+            <AuditExport />
             <Button variant="secondary" busy={loading && !!shown} onClick={refresh}>Refresh</Button>
             <Button variant="secondary" disabled={!hasNext || loading} onClick={next}>Next</Button>
           </>

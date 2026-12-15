@@ -43,6 +43,9 @@
 //	drive kubeconfig --kit <file> --passphrase-file <file> --out <file>
 //	drive diag --url <console> --user <user> --password-file <file> --seed-file <file> --host-name <fqdn>
 //	            --out <file> --dir <dir> [--kube-addr <host:port>]
+//	drive support --url <console> --user <user> --password-file <file> --seed-file <file> --host-name <fqdn>
+//	            --kit <file> --passphrase-file <file> --dir <dir> [--code-file <file>] [--kube-addr <host:port>]
+//	            [--pin-file <file>] [--vendor-file <file>...]
 //	drive hsm --url <console> --user <user> --password <password> --seed-file <file> --host-name <fqdn>
 //	            --vendor softhsm|yubihsm|utimaco --pin-file <file> [--name <node fqdn>] [--present] [--replug]
 //	            [--image <ref> --vendor-file <file>... [--registry-user <user> --registry-password-file <file>]]
@@ -138,6 +141,10 @@
 // diag signs in, issues a one-hour view kubeconfig into --out, mode 0600, and saves into --dir the TLSOption ilm-mtls,
 // the administrator Certificates and the logs of Traefik, cert-manager and the ILM operator, for a failed connector
 // registration. It reads no Secret and prints no file's content.
+// support signs in, collects a support bundle and an audit export into --dir and checks them (see checkSupport): neither
+// may hold a secret drive knows, the setup code in --code-file and the ILM administrator's password read with the kit
+// in --kit among them, and the HSM PIN in --pin-file and the vendor files of --vendor-file when given. A file that
+// holds one is not kept, and drive names the secret and the file, never the value.
 // hsm signs in and replaces the HSM profiles with the profile boot-<vendor> and the PIN in --pin-file: a softhsm
 // network profile, a yubihsm usb profile on the node --name, or a utimaco network profile on the vendor sidecar
 // image --image with the vendor files --vendor-file. For utimaco it first adds the registry of --image with the user
@@ -238,11 +245,11 @@ func main() {
 	fs.StringVar(&o.body, "body", "", "JSON body of the request (api)")
 	fs.StringVar(&o.out, "out", "", "file the recovery kit is written to, or read from when it is issued (kit)")
 	fs.StringVar(&o.passphraseFile, "passphrase-file", "", "file holding the recovery kit passphrase (kit)")
-	fs.StringVar(&o.kubeAddr, "kube-addr", "127.0.0.1:16443", "address to reach the cluster's API server at (kit, access)")
+	fs.StringVar(&o.kubeAddr, "kube-addr", "127.0.0.1:16443", "address to reach the cluster's API server at (kit, access, support)")
 	fs.StringVar(&o.kubeServerName, "kube-server-name", "", "name the API server's certificate is verified for, instead of the kubeconfig's server")
 	fs.StringVar(&o.apid, "apid", "127.0.0.1:15000", "address to reach the node's Talos API at (kit, access)")
-	fs.StringVar(&o.kitFile, "kit", "", "file holding the recovery kit (backup)")
-	fs.StringVar(&o.dir, "dir", "", "directory the SFTP and S3 servers keep their files in (serve-targets, backup)")
+	fs.StringVar(&o.kitFile, "kit", "", "file holding the recovery kit (backup, support)")
+	fs.StringVar(&o.dir, "dir", "", "directory the SFTP and S3 servers keep their files in (serve-targets, backup); the bundle and the export go to it (support)")
 	fs.StringVar(&o.sftpListen, "sftp", "127.0.0.1:2222", "address the SFTP server listens at (serve-targets)")
 	fs.StringVar(&o.s3Listen, "s3", "127.0.0.1:9000", "address the S3 server listens at (serve-targets)")
 	fs.StringVar(&o.sftpPasswordFile, "sftp-password-file", "", "file holding the SFTP password, generated when missing (serve-targets, backup)")
@@ -278,10 +285,10 @@ func main() {
 	fs.StringVar(&o.encryption, "encryption", "", "tpm, node-key or none, how the node --name protects its volumes (cluster encryption)")
 	fs.Func("via", "address of a node's API server, repeated (cluster proxy)", appendTo(&o.vias))
 	fs.StringVar(&o.vendor, "vendor", "", "softhsm, yubihsm or utimaco, the vendor of the HSM profile (hsm)")
-	fs.Func("vendor-file", "vendor file of the HSM profile, under its base name, repeated (hsm)", appendTo(&o.vendorFiles))
+	fs.Func("vendor-file", "vendor file of the HSM profile, under its base name, repeated (hsm, support)", appendTo(&o.vendorFiles))
 	fs.StringVar(&o.registryUser, "registry-user", "", "user name of the registry of --image (hsm)")
 	fs.StringVar(&o.registryPasswordFile, "registry-password-file", "", "file holding the password of --registry-user (hsm)")
-	fs.StringVar(&o.pinFile, "pin-file", "", "file holding the PIN of the HSM profile (hsm)")
+	fs.StringVar(&o.pinFile, "pin-file", "", "file holding the PIN of the HSM profile (hsm, support)")
 	fs.BoolVar(&o.replug, "replug", false, "check the recovery after the YubiHSM is unplugged and plugged in again (hsm)")
 	fs.Int64Var(&o.event, "event", 0, "unix second of the event the outages are measured from (probe report)")
 	fs.Int64Var(&o.baselineFrom, "baseline-from", 0, "unix second the baseline starts at; earlier requests are planned work (probe report)")
@@ -306,7 +313,7 @@ func main() {
 		cmdBackup: backupNow, "serve-targets": serveTargets, cmdRestore: restoreBackup, "ilm-marker": ilmMarker,
 		cmdCBOM: cbomCommand, cmdBundleLoad: bundleLoad, cmdCredential: credentialCommand, cmdUpdate: platformUpdate,
 		cmdRollback: rollbackUpdate, cmdReboot: rebootNode, cmdCluster: clusterCommand, cmdProbe: probeCommand,
-		cmdKubeconfig: kubeconfigCommand, cmdHSM: hsmCommand, cmdDiag: diag,
+		cmdKubeconfig: kubeconfigCommand, cmdHSM: hsmCommand, cmdDiag: diag, cmdSupport: supportCommand,
 	}[cmd]
 	if !ok {
 		usage()
@@ -358,6 +365,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       drive cluster address|add|wait|primary|replace|remove|proxy|encryption|secureboot --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive kubeconfig --kit <file> --passphrase-file <file> --out <file>")
 	fmt.Fprintln(os.Stderr, "       drive diag --url <console> --out <file> --dir <dir> [flags]")
+	fmt.Fprintln(os.Stderr, "       drive support --url <console> --kit <file> --passphrase-file <file> --dir <dir> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive hsm --vendor softhsm|yubihsm|utimaco --pin-file <file> --url <console> [flags]")
 	fmt.Fprintln(os.Stderr, "       drive probe start|stop|report --dir <dir> [flags]")
 	os.Exit(2)
@@ -468,17 +476,28 @@ func (o options) validateCommand(cmd string) error {
 		return errors.New("--out and --passphrase-file are required")
 	case cmd == cmdDiag && (o.out == "" || o.dir == ""):
 		return errors.New("--out and --dir are required")
+	case cmd == cmdSupport && (o.kitFile == "" || o.passphraseFile == "" || o.dir == ""):
+		return errors.New("--kit, --passphrase-file and --dir are required")
 	case cmd == cmdBackup && (o.kitFile == "" || o.passphraseFile == "" || o.dir == "" || o.guestHost == "" ||
 		o.sftpFingerprint == "" || o.sftpPasswordFile == "" || o.s3SecretFile == ""):
 		return errors.New("--kit, --passphrase-file, --dir, --guest-host, --sftp-fingerprint, --sftp-password-file and --s3-secret-file are required")
-	case cmd == cmdRestore && o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == ""):
-		return errors.New("--backup, --kit and --passphrase-file are required")
-	case cmd == cmdRestore && !o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == "" || o.ilmHost == "" || o.out == ""):
-		return errors.New("--backup, --kit, --passphrase-file, --ilm-host and --out are required")
+	case cmd == cmdRestore:
+		return o.validateRestore()
 	case cmd == cmdCluster:
 		return o.validateCluster()
 	}
 	return o.validateOperation(cmd)
+}
+
+// validateRestore checks the flags of a restore, in place or onto a new appliance.
+func (o options) validateRestore() error {
+	switch {
+	case o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == ""):
+		return errors.New("--backup, --kit and --passphrase-file are required")
+	case !o.inPlace && (o.backupFile == "" || o.kitFile == "" || o.passphraseFile == "" || o.ilmHost == "" || o.out == ""):
+		return errors.New("--backup, --kit, --passphrase-file, --ilm-host and --out are required")
+	}
+	return nil
 }
 
 // validateOperation checks the flags of the commands that drive a CBOM, a bundle, a credential, an update or a

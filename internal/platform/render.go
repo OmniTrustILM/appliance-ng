@@ -33,13 +33,16 @@ const (
 // The managed database of the Platform, as operator v1.1.0 names it for a Platform
 // called ilm with a managed PgBouncer pooler.
 const (
-	databaseHost   = "ilm-db-pooler"
-	databasePort   = 5432
-	databaseName   = "ilm"
-	databaseSecret = "ilm-db-app"
-	usernameKey    = "username"
-	passwordKey    = "password"
+	databaseHost = "ilm-db-pooler"
+	databasePort = 5432
+	databaseName = "ilm"
+	usernameKey  = "username"
+	passwordKey  = "password"
 )
+
+// DatabaseSecret is the name, in the platform namespace, of the Secret that holds the credentials of the managed
+// database.
+const DatabaseSecret = "ilm-db-app"
 
 // TLSSecretName is the name, in the platform namespace, of the copy of the TLS Secret the Appliance references.
 const TLSSecretName = "appliance-tls"
@@ -114,7 +117,7 @@ type database struct {
 }
 
 // managedDatabase is the database the operator manages.
-var managedDatabase = database{host: databaseHost, port: databasePort, name: databaseName, secret: databaseSecret}
+var managedDatabase = database{host: databaseHost, port: databasePort, name: databaseName, secret: DatabaseSecret}
 
 // databaseOf is the database ps chooses; the copies of an external one's credentials and CA must exist.
 func databaseOf(ps *v1alpha1.PlatformSpec, secrets SecretNames) (database, error) {

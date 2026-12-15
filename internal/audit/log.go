@@ -282,6 +282,31 @@ func (l *Log) Page(before string, n int) (entries []Entry, next string, err erro
 	return entries, next, nil
 }
 
+// Range calls fn with each entry written from from up to, not including, to, oldest first across the rotated files,
+// and stops at the first error fn returns. Lines that do not decode, such as one torn by a crash, are skipped.
+func (l *Log) Range(from, to time.Time, fn func(Entry) error) error {
+	files, err := l.snapshot()
+	if err != nil {
+		return err
+	}
+	defer closeAll(files)
+	for i := len(files) - 1; i >= 0; i-- {
+		entries, _, err := readEntries(files[i], files[i].size)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if e.Time.Before(from) || !e.Time.Before(to) {
+				continue
+			}
+			if err := fn(e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // snapshot is a file of the log, open, with its size when it was opened; a missing file has no file.
 type snapshot struct {
 	file *os.File

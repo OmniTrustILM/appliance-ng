@@ -2,10 +2,26 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
-import { stubApi } from '../../setup/test-utils';
+import { stubApi as stubRoutes } from '../../setup/test-utils';
 import { SystemPage } from './SystemPage';
 
 afterEach(() => vi.unstubAllGlobals());
+
+const bundleRoute = 'GET /appliance/api/v1/support/bundle';
+const noBundle = [200, { state: 'none', progress: 0, encryptAvailable: false }] as const;
+
+/** Stubs the API as the page's tests need it, with no support bundle. */
+const stubApi = (routes: Parameters<typeof stubRoutes>[0]) => stubRoutes({ [bundleRoute]: noBundle, ...routes });
+
+/** A fetch that answers the support bundle and leaves every other request to `others`. */
+function stubFetch(others: () => Promise<Response>) {
+  vi.stubGlobal('fetch', vi.fn(async (request: Request) => {
+    if (new URL(request.url).pathname.endsWith('/support/bundle')) {
+      return new Response(JSON.stringify(noBundle[1]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return others();
+  }));
+}
 
 const status = (rebootRequired: boolean) => [200, { setup: 'complete', conditions: [], versions: {}, rebootRequired }] as const;
 
@@ -16,6 +32,12 @@ describe('SystemPage', () => {
     expect(await screen.findByText(/needs to restart/i)).toBeInTheDocument();
   });
 
+  it('shows the support bundle card', async () => {
+    stubApi({ 'GET /appliance/api/v1/status': status(false) });
+    render(<SystemPage />);
+    expect(await screen.findByRole('heading', { name: 'Support bundle' })).toBeInTheDocument();
+  });
+
   it('says that no restart is needed', async () => {
     stubApi({ 'GET /appliance/api/v1/status': status(false) });
     render(<SystemPage />);
@@ -23,7 +45,7 @@ describe('SystemPage', () => {
   });
 
   it('says nothing about a restart until the status is read, and reports a status that cannot be read', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('down')));
+    stubFetch(() => Promise.reject(new TypeError('down')));
     render(<SystemPage />);
     expect(screen.queryByText('No restart is needed.')).not.toBeInTheDocument();
     expect(await screen.findByRole('alert')).toHaveTextContent(/cannot be reached/i);
@@ -34,7 +56,8 @@ describe('SystemPage', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const ok = new Response(JSON.stringify(status(false)[1]), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(ok).mockRejectedValue(new TypeError('down')));
+      let reads = 0;
+      stubFetch(() => (reads++ === 0 ? Promise.resolve(ok) : Promise.reject(new TypeError('down'))));
       render(<SystemPage />);
       expect(await screen.findByText('No restart is needed.')).toBeInTheDocument();
       await act(() => vi.advanceTimersByTimeAsync(5000));

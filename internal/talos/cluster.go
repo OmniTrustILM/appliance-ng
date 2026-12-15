@@ -36,6 +36,8 @@ type Cluster interface {
 	Reset(ctx context.Context, node string) error
 	// SecretsBundle reads the cluster's secrets from the local node's machine configuration.
 	SecretsBundle(ctx context.Context) (*secrets.Bundle, error)
+	// Diagnostics is the read-only diagnostics view of the node with the host name name.
+	Diagnostics(name string) Diagnostics
 }
 
 // EtcdMember is a member of the cluster's etcd.
@@ -85,6 +87,8 @@ func (c *cluster) Node(name string) Node {
 func (c *cluster) at(addr string) *node {
 	return c.local.targeted(func(context.Context) (string, error) { return addr, nil })
 }
+
+func (c *cluster) Diagnostics(name string) Diagnostics { return c.Node(name).(*node) }
 
 func (c *cluster) EtcdMembers(ctx context.Context) ([]EtcdMember, error) {
 	resp, err := c.local.c.EtcdMemberList(ctx, &machineapi.EtcdMemberListRequest{QueryLocal: true})

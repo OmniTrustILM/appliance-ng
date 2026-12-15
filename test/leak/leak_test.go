@@ -3,7 +3,9 @@
 package leak
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -13,14 +15,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,10 +40,16 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/types/block"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	metadatafake "k8s.io/client-go/metadata/fake"
 	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -53,6 +64,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/recovery"
+	"github.com/OmniTrustILM/appliance-ng/internal/support"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 )
 
@@ -151,7 +163,8 @@ func (s secrets) named() map[string]string {
 		"HSM vendor file": s.vendorFile, "whole HSM vendor file": s.vendorConfig}
 }
 
-// forms returns the text as it is and as base64 and hex, whichever way a dump could have encoded it, by encoding.
+// forms returns the text as it is and as base64, hex, URL-escaped and JSON-escaped text, whichever way a dump could have encoded it,
+// by encoding.
 func forms(secret string) map[string]string {
 	raw := []byte(secret)
 	return map[string]string{
@@ -162,13 +175,21 @@ func forms(secret string) map[string]string {
 		"unpadded base64url": base64.RawURLEncoding.EncodeToString(raw),
 		"hex":                hex.EncodeToString(raw),
 		"upper-case hex":     strings.ToUpper(hex.EncodeToString(raw)),
+		"URL query escaped":  url.QueryEscape(secret),
+		"URL path escaped":   url.PathEscape(secret),
+		"JSON escaped":       jsonEscaped(secret),
 	}
 }
 
 // leaks returns the descriptions of the secrets that data holds, in any of their forms.
 func (s secrets) leaks(data []byte) []string {
+	return leaksOf(data, s.named())
+}
+
+// leaksOf returns the descriptions of the named secrets that data holds, in any of their forms.
+func leaksOf(data []byte, named map[string]string) []string {
 	var found []string
-	for name, secret := range s.named() {
+	for name, secret := range named {
 		for encoding, form := range forms(secret) {
 			if bytes.Contains(data, []byte(form)) {
 				found = append(found, name+" as "+encoding)
@@ -556,4 +577,241 @@ func hsmDevice(t *testing.T) string {
 		}
 	}()
 	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port) + "@127.0.0.1"
+}
+
+// collectedSecrets are values of the Secrets a support bundle's collector reads, as the manager lists them in
+// supportSecrets: the copies of the Secrets of the Appliance and the Secrets the platform's
+// operators write. Each holds characters that change when it is URL-escaped.
+func collectedSecrets(t *testing.T) map[string]string {
+	t.Helper()
+	value := func(what string) string { return what + " p@ss/w+rd&x=1 " + randomText(t, 8) }
+	return map[string]string{
+		"database password":         value("db"),
+		"messaging password":        value("mq"),
+		"mail password":             value("smtp"),
+		"registry credentials":      value("registry"),
+		"ILM database password":     value("ilmdb"),
+		"ILM administrator":         value("admin"),
+		"ILM OIDC client secret":    value("oidc"),
+		"Keycloak administrator":    value("keycloak"),
+		"private key of the edge":   value("edgekey"),
+		"administrator certificate": value("admincert"),
+		"CBOM store secret key":     value("cbomstore"),
+		"external CBOM secret key":  value("cbomext"),
+		"HSM PIN":                   value("hsmpin"),
+		"HSM vendor file":           value("hsmfile"),
+	}
+}
+
+// seededText holds every secret in every form, one to a line, between words that no scrubber heuristic reads as a
+// secret's key, so that only knowing the value removes it.
+func seededText(named map[string]string) string {
+	var lines []string
+	for name, secret := range named {
+		for encoding, form := range forms(secret) {
+			lines = append(lines, fmt.Sprintf("connected with %s (%s %s) ok", form, name, encoding))
+		}
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// leakyNode answers every read of a Talos node with text.
+type leakyNode struct{ text string }
+
+func (n leakyNode) ServiceLogs(context.Context, string, int) ([]byte, error) {
+	return []byte(n.text), nil
+}
+func (n leakyNode) KernelLog(context.Context, int) ([]byte, error) { return []byte(n.text), nil }
+func (n leakyNode) ResourcesYAML(context.Context, string, string) ([]byte, error) {
+	return []byte(n.text), nil
+}
+func (n leakyNode) RedactedConfig(context.Context) ([]byte, error) { return []byte(n.text), nil }
+
+// leakyAudit holds entries whose details hold text.
+type leakyAudit struct{ entries []audit.Entry }
+
+func (a leakyAudit) Range(from, to time.Time, fn func(audit.Entry) error) error {
+	for _, e := range a.entries {
+		if !e.Time.Before(from) && e.Time.Before(to) {
+			if err := fn(e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// leakyKube is a cluster whose pods, events, custom resources and logs all hold text.
+func leakyKube(text string, now time.Time) support.KubeSource {
+	pod := func(namespace, name string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, CreationTimestamp: metav1.NewTime(now),
+				Annotations: map[string]string{"example.com/note": text}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "app", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+			}},
+		}
+	}
+	event := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: "e1"}, Message: text,
+		LastTimestamp: metav1.NewTime(now),
+	}
+	cs := kubefake.NewSimpleClientset(pod("cert-manager", "cm-1"), pod(platform.Namespace, "core-1"), event)
+	cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		return true, &runtime.Unknown{Raw: []byte(text)}, nil
+	})
+	listKinds := map[schema.GroupVersionResource]string{}
+	for _, r := range []struct{ group, version, resource, kind string }{
+		{"otilm.com", "v1alpha1", "platforms", "Platform"}, {"otilm.com", "v1alpha1", "connectors", "Connector"},
+		{"postgresql.cnpg.io", "v1", "clusters", "Cluster"}, {"postgresql.cnpg.io", "v1", "poolers", "Pooler"},
+		{"cert-manager.io", "v1", "certificates", "Certificate"}, {"traefik.io", "v1alpha1", "ingressroutes", "IngressRoute"},
+		{"traefik.io", "v1alpha1", "tlsoptions", "TLSOption"},
+	} {
+		listKinds[schema.GroupVersionResource{Group: r.group, Version: r.version, Resource: r.resource}] = r.kind + "List"
+	}
+	platformObject := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "otilm.com/v1alpha1", "kind": "Platform",
+		"metadata": map[string]any{"name": "ilm", "namespace": platform.Namespace},
+		"spec":     map[string]any{"note": text},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, platformObject)
+	scheme := runtime.NewScheme()
+	_ = metav1.AddMetaToScheme(scheme)
+	return support.KubeSource{Kube: cs, Dynamic: dyn, Metadata: metadatafake.NewSimpleMetadataClient(scheme)}
+}
+
+// collectBundle collects a bundle over fakes that hold every one of named in every form everywhere a bundle reads,
+// with the ILM logs, and returns the content of its files by name. The collector knows the values of known only.
+func collectBundle(t *testing.T, named, known map[string]string) map[string][]byte {
+	t.Helper()
+	text := seededText(named)
+	now := time.Now()
+	var values [][]byte
+	for _, v := range known {
+		values = append(values, []byte(v))
+	}
+	node := leakyNode{text: text}
+	c := support.NewCollector(support.CollectorDeps{
+		Dir:  t.TempDir(),
+		Now:  func() time.Time { return now },
+		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Name: func(context.Context) (string, error) { return "ilm", nil },
+		Appliance: func(context.Context) (*v1alpha1.Appliance, error) {
+			return &v1alpha1.Appliance{Spec: v1alpha1.ApplianceSpec{Cluster: v1alpha1.ClusterSpec{
+				Nodes: []v1alpha1.ClusterNode{{HostName: nodeHostName}},
+			}}}, nil
+		},
+		// A failed read of a version quotes what the node answered, which the manifest records as an error.
+		Versions: func(context.Context) (map[string]string, error) {
+			return map[string]string{"appliance": "0.1.0"}, fmt.Errorf("reach the Talos API: %s", text)
+		},
+		Known: func(context.Context) ([][]byte, error) { return values, nil },
+		Kube:  func(context.Context) (support.KubeSource, error) { return leakyKube(text, now), nil },
+		Talos: func(context.Context) ([]string, func(string) talos.Diagnostics, error) {
+			return []string{nodeHostName}, func(string) talos.Diagnostics { return node }, nil
+		},
+		Audit: leakyAudit{entries: []audit.Entry{
+			{Time: now.Add(-time.Hour), User: user, Action: "sign-in", Result: "success", Paths: []string{text}, Details: map[string]string{"note": text}},
+		}},
+	})
+	if err := c.Start(context.Background(), support.Options{Window: "24h", IncludeILMLogs: true}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for c.Status().State == support.StateRunning {
+		if time.Now().After(deadline) {
+			t.Fatal("the bundle was not collected in time")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st := c.Status(); st.State != support.StateReady {
+		t.Fatalf("the bundle is %s: %s", st.State, st.Error)
+	}
+	f, _, _, err := c.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return files
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files[hdr.Name], err = io.ReadAll(tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSupportBundleLeaksNothing(t *testing.T) {
+	named := collectedSecrets(t)
+	files := collectBundle(t, named, named)
+	for _, part := range []string{"/kubernetes/ilm/pods.json", "/kubernetes/ilm/platforms.json", "/kubernetes/ilm/events.json",
+		"/logs/ilm/core-1/app.log", "/talos/" + nodeHostName + "/machineconfig.yaml", "/talos/" + nodeHostName + "/etcd.log",
+		"/audit/appliance-audit.jsonl", "/manifest.json"} {
+		if !hasFile(files, part) {
+			t.Errorf("the bundle holds no %s; it holds %v", part, fileNames(files))
+		}
+	}
+	for name, body := range files {
+		for _, found := range leaksOf(body, named) {
+			t.Errorf("%s holds the %s", name, found)
+		}
+	}
+}
+
+// TestSupportBundleLeakScanSeesTheSeededValues collects a bundle whose collector knows none of the secrets: every one
+// of them must then be in the bundle, which shows that the scan of the other test reads what it is meant to read.
+func TestSupportBundleLeakScanSeesTheSeededValues(t *testing.T) {
+	named := collectedSecrets(t)
+	files := collectBundle(t, named, nil)
+	var all []byte
+	for _, body := range files {
+		all = append(all, body...)
+	}
+	for name, secret := range named {
+		for encoding, form := range forms(secret) {
+			if !bytes.Contains(all, []byte(form)) {
+				t.Errorf("a bundle that does not know the %s does not hold it as %s", name, encoding)
+			}
+		}
+	}
+}
+
+func hasFile(files map[string][]byte, suffix string) bool {
+	for name := range files {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func fileNames(files map[string][]byte) []string {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// jsonEscaped returns s as the content of a JSON string, as an encoder that escapes <, > and & writes it.
+func jsonEscaped(s string) string {
+	b, _ := json.Marshal(s) // a string always encodes
+	return string(b[1 : len(b)-1])
 }
