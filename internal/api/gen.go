@@ -141,6 +141,9 @@ const (
 	AuditEntryActionHsmTest                AuditEntryAction = "hsm-test"
 	AuditEntryActionKubeconfigIssue        AuditEntryAction = "kubeconfig-issue"
 	AuditEntryActionKubeconfigRevoke       AuditEntryAction = "kubeconfig-revoke"
+	AuditEntryActionLoggingDebugExpire     AuditEntryAction = "logging-debug-expire"
+	AuditEntryActionLoggingDebugOff        AuditEntryAction = "logging-debug-off"
+	AuditEntryActionLoggingDebugOn         AuditEntryAction = "logging-debug-on"
 	AuditEntryActionMailRemove             AuditEntryAction = "mail-remove"
 	AuditEntryActionMailSettings           AuditEntryAction = "mail-settings"
 	AuditEntryActionMailTest               AuditEntryAction = "mail-test"
@@ -243,6 +246,12 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionKubeconfigIssue:
 		return true
 	case AuditEntryActionKubeconfigRevoke:
+		return true
+	case AuditEntryActionLoggingDebugExpire:
+		return true
+	case AuditEntryActionLoggingDebugOff:
+		return true
+	case AuditEntryActionLoggingDebugOn:
 		return true
 	case AuditEntryActionMailRemove:
 		return true
@@ -647,6 +656,51 @@ func (e DatabaseDependencyTlsMode) Valid() bool {
 	case TLSRequire:
 		return true
 	case TLSVerifyFull:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DebugComponentName.
+const (
+	Ilm      DebugComponentName = "ilm"
+	Keycloak DebugComponentName = "keycloak"
+	Manager  DebugComponentName = "manager"
+)
+
+// Valid indicates whether the value is a known member of the DebugComponentName enum.
+func (e DebugComponentName) Valid() bool {
+	switch e {
+	case Ilm:
+		return true
+	case Keycloak:
+		return true
+	case Manager:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DebugLoggingRequestDuration.
+const (
+	DebugLoggingRequestDurationN15m DebugLoggingRequestDuration = "15m"
+	DebugLoggingRequestDurationN1h  DebugLoggingRequestDuration = "1h"
+	DebugLoggingRequestDurationN24h DebugLoggingRequestDuration = "24h"
+	DebugLoggingRequestDurationN4h  DebugLoggingRequestDuration = "4h"
+)
+
+// Valid indicates whether the value is a known member of the DebugLoggingRequestDuration enum.
+func (e DebugLoggingRequestDuration) Valid() bool {
+	switch e {
+	case DebugLoggingRequestDurationN15m:
+		return true
+	case DebugLoggingRequestDurationN1h:
+		return true
+	case DebugLoggingRequestDurationN24h:
+		return true
+	case DebugLoggingRequestDurationN4h:
 		return true
 	default:
 		return false
@@ -2291,6 +2345,33 @@ type DatabaseDependency struct {
 // DatabaseDependencyTlsMode The sslmode of the connection; left out, the drivers' default uses TLS when the server offers it without verifying the server. ILM's core and scheduler verify the server with verify-full; its auth service and Keycloak encrypt the connection when the server offers TLS but never verify the server's certificate.
 type DatabaseDependencyTlsMode string
 
+// DebugComponent defines model for DebugComponent.
+type DebugComponent struct {
+	// Available The component can log at debug level now.
+	Available bool               `json:"available"`
+	Component DebugComponentName `json:"component"`
+
+	// DebugUntil Set while the component logs at debug level.
+	DebugUntil *time.Time `json:"debugUntil,omitempty"`
+}
+
+// DebugComponentName defines model for DebugComponentName.
+type DebugComponentName string
+
+// DebugLogging defines model for DebugLogging.
+type DebugLogging struct {
+	Component DebugComponentName `json:"component"`
+	Until     time.Time          `json:"until"`
+}
+
+// DebugLoggingRequest defines model for DebugLoggingRequest.
+type DebugLoggingRequest struct {
+	Duration DebugLoggingRequestDuration `json:"duration"`
+}
+
+// DebugLoggingRequestDuration defines model for DebugLoggingRequest.Duration.
+type DebugLoggingRequestDuration string
+
 // Dependencies defines model for Dependencies.
 type Dependencies struct {
 	// Database The database; managed, or an external PostgreSQL database with `host`, `name` and `username`.
@@ -2629,6 +2710,11 @@ type LockedError struct {
 
 	// RetryAfter Seconds until the next attempt is accepted.
 	RetryAfter int `json:"retryAfter"`
+}
+
+// LoggingSettings defines model for LoggingSettings.
+type LoggingSettings struct {
+	Components []DebugComponent `json:"components"`
 }
 
 // Mail defines model for Mail.
@@ -3322,6 +3408,9 @@ type Status struct {
 	// DataVolume The size and free space of the data volume; absent while the manager cannot read it.
 	DataVolume *DataVolume `json:"dataVolume,omitempty"`
 
+	// DebugLogging The components that log at debug level now, the one that ends first first.
+	DebugLogging *[]DebugLogging `json:"debugLogging,omitempty"`
+
 	// NodeAddress The address the node is reached at.
 	NodeAddress *string `json:"nodeAddress,omitempty"`
 
@@ -3780,6 +3869,9 @@ type PostHsmPreflightJSONRequestBody = HsmProfileUpdate
 // PostHsmTestJSONRequestBody defines body for PostHsmTest for application/json ContentType.
 type PostHsmTestJSONRequestBody = HsmTestRequest
 
+// PutDebugLoggingJSONRequestBody defines body for PutDebugLogging for application/json ContentType.
+type PutDebugLoggingJSONRequestBody = DebugLoggingRequest
+
 // PutMailJSONRequestBody defines body for PutMail for application/json ContentType.
 type PutMailJSONRequestBody = Mail
 
@@ -4068,6 +4160,15 @@ type ServerInterface interface {
 	// PostHsmTest Test an HSM profile
 	// (POST /hsm/{name}/test)
 	PostHsmTest(w http.ResponseWriter, r *http.Request, name string)
+	// GetLogging The components that can log at debug level
+	// (GET /logging)
+	GetLogging(w http.ResponseWriter, r *http.Request)
+	// DeleteDebugLogging Turn off debug logging for a component
+	// (DELETE /logging/debug/{component})
+	DeleteDebugLogging(w http.ResponseWriter, r *http.Request, component DebugComponentName)
+	// PutDebugLogging Turn on debug logging for a component
+	// (PUT /logging/debug/{component})
+	PutDebugLogging(w http.ResponseWriter, r *http.Request, component DebugComponentName)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(w http.ResponseWriter, r *http.Request)
@@ -5033,6 +5134,72 @@ func (siw *ServerInterfaceWrapper) PostHsmTest(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PostHsmTest(w, r, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetLogging operation middleware
+func (siw *ServerInterfaceWrapper) GetLogging(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLogging(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteDebugLogging operation middleware
+func (siw *ServerInterfaceWrapper) DeleteDebugLogging(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "component" -------------
+	var component DebugComponentName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "component", r.PathValue("component"), &component, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteDebugLogging(w, r, component)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutDebugLogging operation middleware
+func (siw *ServerInterfaceWrapper) PutDebugLogging(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "component" -------------
+	var component DebugComponentName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "component", r.PathValue("component"), &component, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutDebugLogging(w, r, component)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6114,6 +6281,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/catalogue", wrapper.GetCatalogue)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit", wrapper.GetAudit)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit/export", wrapper.GetAuditExport)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/logging", wrapper.GetLogging)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/logging/debug/{component}", wrapper.DeleteDebugLogging)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/logging/debug/{component}", wrapper.PutDebugLogging)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/support/bundle", wrapper.DeleteSupportBundle)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/support/bundle", wrapper.GetSupportBundle)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/support/bundle", wrapper.PostSupportBundle)
@@ -8924,6 +9094,200 @@ func (response PostHsmTest503JSONResponse) VisitPostHsmTestResponse(w http.Respo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLoggingRequestObject struct {
+}
+
+type GetLoggingResponseObject interface {
+	VisitGetLoggingResponse(w http.ResponseWriter) error
+}
+
+type GetLogging200JSONResponse LoggingSettings
+
+func (response GetLogging200JSONResponse) VisitGetLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLogging401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetLogging401JSONResponse) VisitGetLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetLogging409JSONResponse struct{ ConflictJSONResponse }
+
+func (response GetLogging409JSONResponse) VisitGetLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDebugLoggingRequestObject struct {
+	Component DebugComponentName `json:"component"`
+}
+
+type DeleteDebugLoggingResponseObject interface {
+	VisitDeleteDebugLoggingResponse(w http.ResponseWriter) error
+}
+
+type DeleteDebugLogging202Response struct {
+}
+
+func (response DeleteDebugLogging202Response) VisitDeleteDebugLoggingResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type DeleteDebugLogging400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response DeleteDebugLogging400JSONResponse) VisitDeleteDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDebugLogging401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DeleteDebugLogging401JSONResponse) VisitDeleteDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDebugLogging403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response DeleteDebugLogging403JSONResponse) VisitDeleteDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDebugLogging409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DeleteDebugLogging409JSONResponse) VisitDeleteDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDebugLoggingRequestObject struct {
+	Component DebugComponentName `json:"component"`
+	Body      *PutDebugLoggingJSONRequestBody
+}
+
+type PutDebugLoggingResponseObject interface {
+	VisitPutDebugLoggingResponse(w http.ResponseWriter) error
+}
+
+type PutDebugLogging202Response struct {
+}
+
+func (response PutDebugLogging202Response) VisitPutDebugLoggingResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type PutDebugLogging400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response PutDebugLogging400JSONResponse) VisitPutDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDebugLogging401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PutDebugLogging401JSONResponse) VisitPutDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDebugLogging403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PutDebugLogging403JSONResponse) VisitPutDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDebugLogging409JSONResponse struct{ ConflictJSONResponse }
+
+func (response PutDebugLogging409JSONResponse) VisitPutDebugLoggingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -12865,6 +13229,15 @@ type StrictServerInterface interface {
 	// PostHsmTest Test an HSM profile
 	// (POST /hsm/{name}/test)
 	PostHsmTest(ctx context.Context, request PostHsmTestRequestObject) (PostHsmTestResponseObject, error)
+	// GetLogging The components that can log at debug level
+	// (GET /logging)
+	GetLogging(ctx context.Context, request GetLoggingRequestObject) (GetLoggingResponseObject, error)
+	// DeleteDebugLogging Turn off debug logging for a component
+	// (DELETE /logging/debug/{component})
+	DeleteDebugLogging(ctx context.Context, request DeleteDebugLoggingRequestObject) (DeleteDebugLoggingResponseObject, error)
+	// PutDebugLogging Turn on debug logging for a component
+	// (PUT /logging/debug/{component})
+	PutDebugLogging(ctx context.Context, request PutDebugLoggingRequestObject) (PutDebugLoggingResponseObject, error)
 	// DeleteMail Remove the mail server and its credentials
 	// (DELETE /mail)
 	DeleteMail(ctx context.Context, request DeleteMailRequestObject) (DeleteMailResponseObject, error)
@@ -14125,6 +14498,89 @@ func (sh *strictHandler) PostHsmTest(w http.ResponseWriter, r *http.Request, nam
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PostHsmTestResponseObject); ok {
 		if err := validResponse.VisitPostHsmTestResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetLogging operation middleware
+func (sh *strictHandler) GetLogging(w http.ResponseWriter, r *http.Request) {
+	var request GetLoggingRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetLogging(ctx, request.(GetLoggingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetLogging")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetLoggingResponseObject); ok {
+		if err := validResponse.VisitGetLoggingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteDebugLogging operation middleware
+func (sh *strictHandler) DeleteDebugLogging(w http.ResponseWriter, r *http.Request, component DebugComponentName) {
+	var request DeleteDebugLoggingRequestObject
+
+	request.Component = component
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteDebugLogging(ctx, request.(DeleteDebugLoggingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteDebugLogging")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteDebugLoggingResponseObject); ok {
+		if err := validResponse.VisitDeleteDebugLoggingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutDebugLogging operation middleware
+func (sh *strictHandler) PutDebugLogging(w http.ResponseWriter, r *http.Request, component DebugComponentName) {
+	var request PutDebugLoggingRequestObject
+
+	request.Component = component
+
+	var body PutDebugLoggingJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutDebugLogging(ctx, request.(PutDebugLoggingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutDebugLogging")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutDebugLoggingResponseObject); ok {
+		if err := validResponse.VisitPutDebugLoggingResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

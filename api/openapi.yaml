@@ -33,6 +33,8 @@ tags:
     description: The audit log.
   - name: support
     description: The support bundle, a file of diagnostics for support.
+  - name: logging
+    description: Debug logging of the appliance's components.
   - name: certificate
     description: The appliance's TLS certificate and its built-in certificate authority.
   - name: platform
@@ -549,6 +551,79 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /logging:
+    get:
+      tags: [logging]
+      operationId: getLogging
+      summary: The components that can log at debug level
+      description: >-
+        Each component with whether it can log at debug level now and, while it does, until when. ILM and Keycloak can
+        once the platform is chosen, Keycloak only while it is the managed one.
+      security:
+        - session: []
+      responses:
+        '200':
+          description: The components.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoggingSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /logging/debug/{component}:
+    parameters:
+      - name: component
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/DebugComponentName'
+    put:
+      tags: [logging]
+      operationId: putDebugLogging
+      summary: Turn on debug logging for a component
+      description: >-
+        The component logs at debug level for the duration, from now; a component already at debug level gets the new
+        end. It returns to its normal level on its own at the end. ILM and Keycloak restart to change their level.
+        Refused with 409 `component_unavailable` while the component cannot log at debug level.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebugLoggingRequest'
+      responses:
+        '202':
+          description: The component logs at debug level shortly.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [logging]
+      operationId: deleteDebugLogging
+      summary: Turn off debug logging for a component
+      description: The component returns to its normal level; nothing changes when it is not at debug level.
+      security:
+        - session: []
+      responses:
+        '202':
+          description: The component returns to its normal level shortly.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /support/bundle:
     get:
       tags: [support]
@@ -3835,6 +3910,51 @@ components:
             been downloaded yet; the credential downloaded before no longer signs in.
         cluster:
           $ref: '#/components/schemas/StatusCluster'
+        debugLogging:
+          type: array
+          description: The components that log at debug level now, the one that ends first first.
+          items:
+            $ref: '#/components/schemas/DebugLogging'
+    DebugComponentName:
+      type: string
+      enum: [manager, ilm, keycloak]
+    DebugLogging:
+      type: object
+      required: [component, until]
+      properties:
+        component:
+          $ref: '#/components/schemas/DebugComponentName'
+        until:
+          type: string
+          format: date-time
+    DebugComponent:
+      type: object
+      required: [component, available]
+      properties:
+        component:
+          $ref: '#/components/schemas/DebugComponentName'
+        available:
+          type: boolean
+          description: The component can log at debug level now.
+        debugUntil:
+          type: string
+          format: date-time
+          description: Set while the component logs at debug level.
+    LoggingSettings:
+      type: object
+      required: [components]
+      properties:
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/DebugComponent'
+    DebugLoggingRequest:
+      type: object
+      required: [duration]
+      properties:
+        duration:
+          type: string
+          enum: [15m, 1h, 4h, 24h]
     StatusCluster:
       type: object
       description: How many of the cluster's nodes are ready, and how many of them are voting nodes.
@@ -4298,7 +4418,7 @@ components:
             system-update, cluster-address, cluster-node-fingerprint, cluster-node-probe, cluster-node-add,
             node-join, cluster-node-action, cluster-node-tags, cluster-shutdown, node-action, hsm-set, hsm-test,
             hsm-preflight, audit-export, support-bundle-create, support-bundle-download,
-            support-bundle-delete]
+            support-bundle-delete, logging-debug-on, logging-debug-off, logging-debug-expire]
         result:
           type: string
           enum: [success, failure, denied]

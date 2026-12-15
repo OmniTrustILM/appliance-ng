@@ -835,3 +835,23 @@ func TestCollectAuditStreamsTheHistory(t *testing.T) {
 		t.Errorf("the audit history was written as %v, want all %d bytes in parts", a.files, written)
 	}
 }
+
+func TestCollectorRecordsTheComponentsInDebug(t *testing.T) {
+	d := testDeps(t, "core started\n")
+	d.Appliance = func(context.Context) (*v1alpha1.Appliance, error) {
+		a := &v1alpha1.Appliance{}
+		a.Spec.SetDebug(v1alpha1.DebugILM, time.Now().Add(time.Hour))
+		a.Spec.SetDebug(v1alpha1.DebugManager, time.Now().Add(-time.Hour))
+		return a, nil
+	}
+	c := NewCollector(d)
+	if err := c.Start(context.Background(), Options{Window: "1h"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := waitSettled(t, c); st.State != StateReady {
+		t.Fatalf("state %v, want ready", st.State)
+	}
+	if _, m := readBundle(t, c, nil); len(m.DebugComponents) != 1 || m.DebugComponents[0] != v1alpha1.DebugILM {
+		t.Errorf("debugComponents = %v, want only ilm", m.DebugComponents)
+	}
+}

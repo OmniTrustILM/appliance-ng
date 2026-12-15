@@ -485,6 +485,28 @@ Send the downloaded file to OmniTrust support, for example with your support req
 The audit page has an "Export" button. The dialog "Export audit log" asks for "From" and "To" and a "Format": "JSON
 lines" or "CSV". The dates are days in your local time and the end date is included. The default is the last 30 days.
 
+### Debug logging
+
+The Logging page turns on debug logging for a while, per component: "Appliance manager", "ILM" and "Keycloak". ILM is
+listed once the platform is chosen, and Keycloak only while the appliance runs its own Keycloak.
+
+1. Choose how long: 15 minutes, 1 hour (the default), 4 hours or 24 hours.
+2. Select "Turn on". The row then shows "Debug until" with the time it ends.
+3. Select "Turn off now" to end it earlier.
+
+The component returns to its normal level on its own when the time ends, also when the manager restarted meanwhile.
+There is no permanent debug level. ILM and Keycloak restart to change their level, which takes about 2 minutes, so the
+console asks before it turns them on or off. Keycloak logs its own categories at debug level, not every library. While
+any component logs at debug level, the start page says so. A support bundle records which components were at debug
+level in `manifest.json`. While a system update or a restore is running, the appliance does not change ILM, so ILM and
+Keycloak return to their normal level once it is done.
+
+Debug logs hold more detail than normal logs. The support bundle scrubs them like every other log; `kubectl logs`
+shows them as they are.
+
+ILM 2.20 and later log one JSON object per line in the Elastic Common Schema (`ecs`) format, with a stack trace in the
+same record as its message.
+
 ### When the console is down
 
 Use the recovery kit. Its talosconfig reaches the Talos API on port 50000:

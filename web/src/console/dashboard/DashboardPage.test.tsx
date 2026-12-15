@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stubApi } from '../../setup/test-utils';
 import { DashboardPage } from './DashboardPage';
+import { timeOfDay } from '../logging/debug';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -60,6 +61,18 @@ describe('DashboardPage', () => {
     renderPage();
     expect(await screen.findByText(/19\.0 GB free of 100\.0 GB/)).toBeInTheDocument();
     expect(screen.getByText(/running low/i)).toBeInTheDocument();
+  });
+
+  it('warns while components log at debug level', async () => {
+    const debugLogging = [
+      { component: 'ilm', until: '2026-12-15T14:30:00Z' },
+      { component: 'manager', until: '2026-12-15T15:00:00Z' },
+    ];
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, debugLogging }] });
+    renderPage();
+    const text = `Debug logging is on for ILM until ${timeOfDay(debugLogging[0].until)}, Appliance manager until ${timeOfDay(debugLogging[1].until)}.`;
+    expect(await screen.findByText(text, { exact: false })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the logging page' })).toHaveAttribute('href', '/logging');
   });
 
   it('does not judge low space on the rounded free space', async () => {

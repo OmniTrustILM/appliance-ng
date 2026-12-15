@@ -7,6 +7,8 @@ spec:
   version: "2.21.0"
   common:
     hostName: ilm.appliance.internal
+    logging:
+      format: ecs
   # The stateless components' spread from the first node on, as the high-availability profile sets it, so that
   # growing only adds a copy: the operator replaces Core and auth by stopping the old pod first.
   core:

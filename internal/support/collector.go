@@ -493,6 +493,9 @@ func (c *Collector) collectAppliance(ctx context.Context, a *Archive, m *Manifes
 		a.Error("appliance", err)
 		return
 	}
+	for _, d := range app.Spec.ActiveDebug(m.Created) {
+		m.DebugComponents = append(m.DebugComponents, d.Component)
+	}
 	status := app.Status
 	if kit := status.RecoveryKit; kit != nil {
 		kit = kit.DeepCopy()

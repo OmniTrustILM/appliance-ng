@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -54,6 +55,12 @@ const CoreAPIURL = "http://core." + Namespace + ".svc.cluster.local:8080/api"
 // TrustKey is the key of the trust Secret holding the CA bundle, the operator's default
 // for trustedCertificates.
 const TrustKey = "ca.crt"
+
+// The debug levels of ILM and of the managed Keycloak; Keycloak's is scoped to its own categories.
+const (
+	ilmDebugLevel      = "DEBUG"
+	keycloakDebugLevel = "info,org.keycloak:debug"
+)
 
 // TLSOptionName is the Traefik TLSOption of the edge's client-certificate login; the edge's Ingress selects it.
 const TLSOptionName = "ilm-mtls"
@@ -239,7 +246,18 @@ func renderPlatform(a *v1alpha1.Appliance, m *release.Manifest, secrets SecretNa
 			return nil, err
 		}
 	}
+	debugLevels(&p.Spec, &a.Spec, time.Now())
 	return p, nil
+}
+
+// debugLevels sets the debug level of ILM and of the managed Keycloak while the appliance asks for it at now.
+func debugLevels(spec *otilm.PlatformSpec, a *v1alpha1.ApplianceSpec, now time.Time) {
+	if a.DebugActive(v1alpha1.DebugILM, now) {
+		spec.Common.Logging.Level = ilmDebugLevel
+	}
+	if kc := spec.Keycloak; kc != nil && kc.Managed != nil && a.DebugActive(v1alpha1.DebugKeycloak, now) {
+		kc.Managed.LogLevel = keycloakDebugLevel
+	}
 }
 
 // dependencies points spec at the external database db, broker and identity provider ps chooses, and switches utils
@@ -519,8 +537,10 @@ func defaultPlatform(version, hostName string) *otilm.Platform {
 		TypeMeta:   metav1.TypeMeta{APIVersion: otilm.GroupVersion.String(), Kind: "Platform"},
 		ObjectMeta: metav1.ObjectMeta{Name: Name, Namespace: Namespace},
 		Spec: otilm.PlatformSpec{
-			Version:         version,
-			Common:          otilm.CommonSpec{HostName: hostName},
+			Version: version,
+			// One JSON object per line, with the severity and a stack trace in the same record; the operator sets it
+			// only on the ILM versions that support it.
+			Common:          otilm.CommonSpec{HostName: hostName, Logging: otilm.LoggingSpec{Format: "ecs"}},
 			Core:            otilm.CoreSpec{ClientCertHeader: "X-Forwarded-Tls-Client-Cert", ComponentSpec: spread("core")},
 			Auth:            otilm.AuthSpec{ComponentSpec: spread("auth")},
 			Scheduler:       otilm.SchedulerSpec{ComponentSpec: spread("scheduler")},

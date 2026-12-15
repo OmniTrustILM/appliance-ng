@@ -341,6 +341,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/logging": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The components that can log at debug level
+         * @description Each component with whether it can log at debug level now and, while it does, until when. ILM and Keycloak can once the platform is chosen, Keycloak only while it is the managed one.
+         */
+        get: operations["getLogging"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/logging/debug/{component}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                component: components["schemas"]["DebugComponentName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Turn on debug logging for a component
+         * @description The component logs at debug level for the duration, from now; a component already at debug level gets the new end. It returns to its normal level on its own at the end. ILM and Keycloak restart to change their level. Refused with 409 `component_unavailable` while the component cannot log at debug level.
+         */
+        put: operations["putDebugLogging"];
+        post?: never;
+        /**
+         * Turn off debug logging for a component
+         * @description The component returns to its normal level; nothing changes when it is not at debug level.
+         */
+        delete: operations["deleteDebugLogging"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/support/bundle": {
         parameters: {
             query?: never;
@@ -2392,6 +2438,32 @@ export interface components {
             /** @description The ILM administrator's certificate was renewed and ILM's administrator holds the new one, which has not been downloaded yet; the credential downloaded before no longer signs in. */
             adminCredentialRenewed?: boolean;
             cluster?: components["schemas"]["StatusCluster"];
+            /** @description The components that log at debug level now, the one that ends first first. */
+            debugLogging?: components["schemas"]["DebugLogging"][];
+        };
+        /** @enum {string} */
+        DebugComponentName: "manager" | "ilm" | "keycloak";
+        DebugLogging: {
+            component: components["schemas"]["DebugComponentName"];
+            /** Format: date-time */
+            until: string;
+        };
+        DebugComponent: {
+            component: components["schemas"]["DebugComponentName"];
+            /** @description The component can log at debug level now. */
+            available: boolean;
+            /**
+             * Format: date-time
+             * @description Set while the component logs at debug level.
+             */
+            debugUntil?: string;
+        };
+        LoggingSettings: {
+            components: components["schemas"]["DebugComponent"][];
+        };
+        DebugLoggingRequest: {
+            /** @enum {string} */
+            duration: "15m" | "1h" | "4h" | "24h";
         };
         /** @description How many of the cluster's nodes are ready, and how many of them are voting nodes. */
         StatusCluster: {
@@ -2639,7 +2711,7 @@ export interface components {
             /** @description The signed-in user, or the existing account a sign-in attempt named; `system:manager` for what the manager did on its own, an expired kubeconfig revoked or a backup it started; empty otherwise. */
             user: string;
             /** @enum {string} */
-            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-test" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight" | "audit-export" | "support-bundle-create" | "support-bundle-download" | "support-bundle-delete";
+            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-test" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight" | "audit-export" | "support-bundle-create" | "support-bundle-download" | "support-bundle-delete" | "logging-debug-on" | "logging-debug-off" | "logging-debug-expire";
             /**
              * @description `denied` when the request had a missing or wrong CSRF token or its session expired mid-request, `failure` when it was refused for another reason.
              * @enum {string}
@@ -4174,6 +4246,80 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    getLogging: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The components. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoggingSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    putDebugLogging: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                component: components["schemas"]["DebugComponentName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugLoggingRequest"];
+            };
+        };
+        responses: {
+            /** @description The component logs at debug level shortly. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    deleteDebugLogging: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                component: components["schemas"]["DebugComponentName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The component returns to its normal level shortly. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
         };
     };
     getSupportBundle: {

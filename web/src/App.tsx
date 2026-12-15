@@ -3,6 +3,7 @@ import { Navigate, Outlet, Route, Routes } from 'react-router';
 import { Layout } from './components/Layout';
 import { AccessPage } from './console/access/AccessPage';
 import { AuditPage } from './console/audit/AuditPage';
+import { LoggingPage } from './console/logging/LoggingPage';
 import { BackupsPage } from './console/backups/BackupsPage';
 import { CertificatePage } from './console/certificate/CertificatePage';
 import { ClusterPage } from './console/cluster/ClusterPage';
@@ -62,6 +63,7 @@ export default function App() {
         <Route path="/updates" element={<ConsolePage><UpdatesPage /></ConsolePage>} />
         <Route path="/system" element={<ConsolePage><SystemPage /></ConsolePage>} />
         <Route path="/audit" element={<ConsolePage><AuditPage /></ConsolePage>} />
+        <Route path="/logging" element={<ConsolePage><LoggingPage /></ConsolePage>} />
         <Route path="/" element={<ConsolePage><DashboardPage /></ConsolePage>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
