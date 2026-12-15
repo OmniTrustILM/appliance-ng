@@ -291,6 +291,7 @@ func TestBridgeCloseIsIdempotent(t *testing.T) {
 
 func TestStageOf(t *testing.T) {
 	tests := map[State]string{
+		"":                     "installing",
 		StateWaitingForAddress: "applying",
 		StateSetup:             "applying",
 		StateConfiguring:       "applying",
@@ -466,5 +467,37 @@ func TestRunFreesTheSetupPortWhenTheWizardRunsAgain(t *testing.T) {
 	h.stop(t)
 	if tl.calls() != 2 || !tl.allClosed() {
 		t.Errorf("listener opened %d times, closed %v; want opened for each answer and closed", tl.calls(), tl.allClosed())
+	}
+}
+
+func TestBridgeReadinessNeverGoesBack(t *testing.T) {
+	store := NewStatusStore()
+	client, base, _ := startBridge(t, store, time.Time{}, nil)
+	stage := func() string {
+		t.Helper()
+		resp, err := client.Get(base + auth.APIBase + "/readiness")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var r readiness
+		if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r.Stage
+	}
+	for _, step := range []struct {
+		state State
+		want  string
+	}{
+		{"", "installing"},
+		{StateBootstrapping, "bootstrapping"},
+		{StateInstalling, "bootstrapping"},
+		{StateHandover, "handover"},
+	} {
+		store.set(step.state, "", "")
+		if got := stage(); got != step.want {
+			t.Errorf("state %q: stage %s, want %s", step.state, got, step.want)
+		}
 	}
 }

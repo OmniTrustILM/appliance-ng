@@ -2,6 +2,14 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "pinDigests": true,
+  "ignoreDeps": [
+    "hub.omnitrustregistry.com/ilm-private/cryptosense-discovery-provider",
+    "hub.omnitrustregistry.com/ilm-private/external-authority-provider",
+    "hub.omnitrustregistry.com/ilm-private/pkcs11-cryptography-provider",
+    "hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-softhsm",
+    "hub.omnitrustregistry.com/ilm-private/pkcs11-sidecar-yubihsm",
+    "hub.omnitrustregistry.com/ilm-private/timestamp-formatting-connector"
+  ],
   "customManagers": [
     {
       "customType": "regex",
@@ -48,6 +56,12 @@
       "matchManagers": ["npm"],
       "matchFileNames": ["web/package.json"],
       "groupName": "web"
+    },
+    {
+      "description": "Keep TypeScript at 5.x while typescript-eslint and openapi-typescript support no later major",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<6.0.0"
     },
     {
       "description": "Update the Talos release with the imager and the Kubernetes images",
