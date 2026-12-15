@@ -67,19 +67,19 @@ function DebugRow({ item, busy, onChange }: Readonly<{ item: Component; busy: bo
 
 /** Turns debug logging on for a while, and off, per component; ILM and Keycloak ask first, as they restart. */
 export function LoggingPage() {
-  const { data, error: loadError, reload } = useLoaded(loadLogging);
+  const { data, error: loadError, reload, settled } = useLoaded(loadLogging);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirming, setConfirming] = useState<Change>();
 
   // The page reads the components again when the first debug time ends, so it shows the component back at its
-  // normal level.
+  // normal level; a failed read is tried again.
   useEffect(() => {
     const ends = (data?.components ?? []).flatMap((c) => (c.debugUntil ? [Date.parse(c.debugUntil)] : []));
     if (ends.length === 0) return undefined;
     const timer = setTimeout(reload, Math.max(0, Math.min(...ends) - Date.now()) + 1000);
     return () => clearTimeout(timer);
-  }, [data, reload]);
+  }, [data, reload, settled]);
 
   async function apply(change: Change) {
     setConfirming(undefined);
@@ -121,6 +121,7 @@ export function LoggingPage() {
           lead="Debug logging for a while; each component returns to its normal level on its own at the end, after 24 hours at most."
         />
         {error && <Alert tone="error">{error}</Alert>}
+        {loadError && <Alert tone="warning">The levels could not be read again, so they may be out of date: {loadError}</Alert>}
         <h2 className="mb-2 text-base font-semibold">Debug logging</h2>
         <ul>
           {available.map((item) => <DebugRow key={item.component} item={item} busy={busy} onChange={request} />)}

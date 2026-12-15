@@ -90,4 +90,19 @@ describe('LoggingPage refresh', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Turn on' })).toHaveLength(2));
     expect(reads).toBe(2);
   });
+
+  it('warns when the refresh fails and tries again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const soon = new Date(Date.now() + 5000).toISOString();
+    const replies = [logging(soon), [500, { code: 'internal', message: 'The request failed.' }] as const, logging()];
+    let reads = 0;
+    stubApi({ 'GET /appliance/api/v1/logging': () => replies[Math.min(reads++, 2)] });
+    render(<LoggingPage />);
+    await screen.findByRole('button', { name: 'Turn off now' });
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(await screen.findByText(/could not be read again.*The request failed\./)).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(2000);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Turn on' })).toHaveLength(2));
+    expect(screen.queryByText(/could not be read again/)).not.toBeInTheDocument();
+  });
 });

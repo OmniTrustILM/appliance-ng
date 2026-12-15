@@ -46,9 +46,10 @@ func debugAvailable(spec *v1alpha1.ApplianceSpec, component DebugComponentName) 
 	}
 }
 
-// GetLogging lists the components with whether they can log at debug level and until when they do.
+// GetLogging lists the components with whether they can log at debug level and until when they do. It reads past
+// the cache, so that the page shows a change it just made.
 func (s *Server) GetLogging(ctx context.Context, _ GetLoggingRequestObject) (GetLoggingResponseObject, error) {
-	a, err := s.appliance(ctx)
+	a, err := s.liveAppliance(ctx)
 	if apierrors.IsNotFound(err) {
 		return GetLogging409JSONResponse{ConflictJSONResponse: notSetUp()}, nil
 	}
@@ -127,11 +128,11 @@ func (s *Server) DeleteDebugLogging(ctx context.Context, req DeleteDebugLoggingR
 	return DeleteDebugLogging202Response{}, nil
 }
 
-// updateDebug changes the Appliance's spec with change on a fresh read, retried on a conflict; change reports
-// whether it changed anything to write.
+// updateDebug changes the Appliance's spec with change on a read past the cache, retried on a conflict; change
+// reports whether it changed anything to write.
 func (s *Server) updateDebug(ctx context.Context, change func(*v1alpha1.ApplianceSpec) (bool, error)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		a, err := s.appliance(ctx)
+		a, err := s.liveAppliance(ctx)
 		if err != nil {
 			return err
 		}
