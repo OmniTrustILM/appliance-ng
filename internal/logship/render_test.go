@@ -224,6 +224,28 @@ func TestDaemonSet(t *testing.T) {
 	}
 }
 
+func TestPodTemplateCarriesTheRevisions(t *testing.T) {
+	siem := destination("siem", v1alpha1.LogProtocolSyslog, "siem.example.com:6514")
+	otel := destination("otel", v1alpha1.LogProtocolOTLPHTTP, "https://otel.example.com")
+	in := inputs(siem, otel)
+	in.Destinations[0].SecretVersion = "7"
+	annotations := render(t, in).daemonSet.Spec.Template.Annotations
+	for name, want := range map[string]string{
+		"siem": logship.Revision(siem, "7"),
+		"otel": logship.Revision(otel, ""),
+	} {
+		if got := annotations["appliance.otilm.com/log-destination-"+name]; got != want {
+			t.Errorf("%s: revision annotation %q, want %q", name, got, want)
+		}
+	}
+	if len(annotations) != 3 || annotations[logship.ChecksumAnnotation] == "" {
+		t.Errorf("annotations %v, want the checksum and one revision per destination", annotations)
+	}
+	if got := logship.Revision(siem, "7"); got != logship.ExporterID(siem)+"@7" {
+		t.Errorf("revision %s, want the exporter and the secret version", got)
+	}
+}
+
 func TestQueueCleanupKeepsTheConfiguredExporters(t *testing.T) {
 	siem := destination("siem", v1alpha1.LogProtocolSyslog, "siem.example.com:6514")
 	otel := destination("otel", v1alpha1.LogProtocolOTLPHTTP, "https://otel.example.com")
@@ -283,6 +305,9 @@ func TestPipelinePerDestination(t *testing.T) {
 		if processors[0] != "memory_limiter" || !contains(processors, "filter/test-"+name) || !contains(processors, "transform/component") {
 			t.Errorf("%s: processors %v", name, processors)
 		}
+		if i := index(processors, "transform/severity"); i < 0 || i < index(processors, "transform/component") {
+			t.Errorf("%s: processors %v, want transform/severity after transform/component", name, processors)
+		}
 		if contains(processors, "filter/audit") {
 			t.Errorf("%s: an everything pipeline filters audit", name)
 		}
@@ -305,7 +330,7 @@ func TestAuditPipeline(t *testing.T) {
 	for i, p := range processors {
 		got[i] = p.(string)
 	}
-	want := "memory_limiter,resource,transform/component,filter/test-audit,transform/audit-mark,filter/audit,transform/audit-unmark"
+	want := "memory_limiter,resource,transform/component,transform/severity,filter/test-audit,transform/audit-mark,filter/audit,transform/audit-unmark"
 	if strings.Join(got, ",") != want {
 		t.Errorf("processors %s, want %s", strings.Join(got, ","), want)
 	}
@@ -535,6 +560,23 @@ func TestConfigShared(t *testing.T) {
 			t.Errorf("component statements lack %s", want)
 		}
 	}
+	severity := toStrings(r.at(t, "processors", "transform/severity", "log_statements"))
+	if len(severity) != 4 || r.at(t, "processors", "transform/severity", "error_mode") != "ignore" {
+		t.Errorf("severity processor %v", r.at(t, "processors", "transform/severity"))
+	}
+	for i, want := range []string{
+		`SEVERITY_NUMBER_ERROR) where log.severity_number == SEVERITY_NUMBER_UNSPECIFIED and IsMatch(log.body, "(?i)\"level\"\\s*:\\s*\"(error|err|fatal|panic|critical)\"")`,
+		`SEVERITY_NUMBER_WARN) where log.severity_number == SEVERITY_NUMBER_UNSPECIFIED and IsMatch(log.body, "(?i)\"level\"\\s*:\\s*\"(warn|warning)\"")`,
+		`SEVERITY_NUMBER_INFO) where log.severity_number == SEVERITY_NUMBER_UNSPECIFIED and IsMatch(log.body, "(?i)\"level\"\\s*:\\s*\"(info|notice)\"")`,
+		`SEVERITY_NUMBER_DEBUG) where log.severity_number == SEVERITY_NUMBER_UNSPECIFIED and IsMatch(log.body, "(?i)\"level\"\\s*:\\s*\"(debug|trace)\"")`,
+	} {
+		if i >= len(severity) || !strings.HasPrefix(severity[i], "set(log.severity_number, ") || !strings.HasSuffix(severity[i], want) {
+			t.Errorf("severity statement %d %q, want it to end with %s", i, severity[i:min(i+1, len(severity))], want)
+		}
+	}
+	if raw := r.configMap.Data["config.yaml"]; strings.Count(raw, "transform/severity") < 2 {
+		t.Errorf("rendered config names transform/severity %d times, want the processor and the pipeline", strings.Count(raw, "transform/severity"))
+	}
 	syslog := strings.Join(toStrings(r.at(t, "processors", "transform/syslog", "log_statements")), "\n")
 	for _, want := range []string{`set(log.attributes["message"], log.body)`, `log.attributes["appname"]`, `log.attributes["hostname"]`} {
 		if !strings.Contains(syslog, want) {
@@ -615,6 +657,13 @@ func TestExporterID(t *testing.T) {
 	if got := changed(func(d *v1alpha1.LogDestination) { d.Content = v1alpha1.LogContentAudit }); got == id {
 		t.Error("a changed content keeps the ID")
 	}
+	grpc := destination("x", v1alpha1.LogProtocolOTLPGRPC, "otel.example.com:4318")
+	http := grpc
+	http.Protocol = v1alpha1.LogProtocolOTLPHTTP
+	grpcID, httpID := logship.ExporterID(grpc), logship.ExporterID(http)
+	if grpcID[strings.LastIndex(grpcID, "-"):] == httpID[strings.LastIndex(httpID, "-"):] {
+		t.Errorf("a changed protocol keeps the hash: %s, %s", grpcID, httpID)
+	}
 	if got := changed(func(d *v1alpha1.LogDestination) { d.Content = "" }); got != id {
 		t.Errorf("an empty content %s, want the ID of everything %s", got, id)
 	}
@@ -635,6 +684,15 @@ func TestTestRecord(t *testing.T) {
 	if record["appliance.test"] != "siem" || !strings.Contains(record["msg"], "siem") || record["talos-level"] != "info" || record["talos-time"] == "" {
 		t.Errorf("record %v", record)
 	}
+}
+
+func index(list []any, s string) int {
+	for i, v := range list {
+		if v == s {
+			return i
+		}
+	}
+	return -1
 }
 
 func contains(list []any, s string) bool {

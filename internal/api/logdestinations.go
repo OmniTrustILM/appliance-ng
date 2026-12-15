@@ -43,7 +43,7 @@ const putBackTimeout = 10 * time.Second
 // LogShipping reports how forwarding to the log destinations goes and sends test records.
 type LogShipping interface {
 	Status(name string) logship.Status
-	SendTest(ctx context.Context, d v1alpha1.LogDestination) error
+	SendTest(ctx context.Context, d v1alpha1.LogDestination, secretVersion string) error
 }
 
 // logDestinationName is the form of a destination's name, which ends up in the collector's component names.
@@ -139,8 +139,7 @@ func (s *Server) PutLogDestination(ctx context.Context, req PutLogDestinationReq
 	if !exists && destinationCount(&a.Spec) >= maxLogDestinations {
 		return PutLogDestination409JSONResponse{ConflictJSONResponse: tooManyDestinations}, nil
 	}
-	secretName := v1alpha1.DestinationSecretName(spec.Name)
-	stored, err := s.systemSecret(ctx, secretName)
+	stored, err := s.systemSecret(ctx, v1alpha1.DestinationSecretName(spec.Name))
 	if err != nil {
 		return nil, err
 	}
@@ -152,9 +151,27 @@ func (s *Server) PutLogDestination(ctx context.Context, req PutLogDestinationReq
 	if ferr != nil {
 		return PutLogDestination400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
 	}
-	written, err := s.writeDestinationSecret(ctx, secretName, stored, data)
+	written, err := s.saveLogDestination(ctx, spec, stored, data)
+	if errors.Is(err, errTooManyDestinations) {
+		return PutLogDestination409JSONResponse{ConflictJSONResponse: tooManyDestinations}, nil
+	}
 	if err != nil {
 		return nil, err
+	}
+	if written || !exists || previous != spec {
+		recordPaths(ctx, []string{pathLogDestinations})
+	}
+	s.deps.Log.Info("log destination saved", "destination", spec.Name, "protocol", spec.Protocol, "content", spec.Content)
+	return PutLogDestination202Response{}, nil
+}
+
+// saveLogDestination writes spec's Secret with data, stored being the one there, and then spec; it puts the Secret
+// back when spec cannot be saved, and reports whether the Secret changed.
+func (s *Server) saveLogDestination(ctx context.Context, spec v1alpha1.LogDestination, stored *corev1.Secret, data map[string][]byte) (bool, error) {
+	secretName := v1alpha1.DestinationSecretName(spec.Name)
+	written, err := s.writeDestinationSecret(ctx, secretName, stored, data)
+	if err != nil {
+		return false, err
 	}
 	err = s.updateLogging(ctx, func(as *v1alpha1.ApplianceSpec) (bool, error) {
 		current, ok := as.LogDestination(spec.Name)
@@ -164,20 +181,10 @@ func (s *Server) PutLogDestination(ctx context.Context, req PutLogDestinationReq
 		as.SetLogDestination(spec)
 		return !ok || current != spec, nil
 	})
-	if err != nil {
-		if written {
-			s.putBackDestinationSecret(ctx, secretName, stored)
-		}
-		if errors.Is(err, errTooManyDestinations) {
-			return PutLogDestination409JSONResponse{ConflictJSONResponse: tooManyDestinations}, nil
-		}
-		return nil, err
+	if err != nil && written {
+		s.putBackDestinationSecret(ctx, secretName, stored)
 	}
-	if written || !exists || previous != spec {
-		recordPaths(ctx, []string{pathLogDestinations})
-	}
-	s.deps.Log.Info("log destination saved", "destination", spec.Name, "protocol", spec.Protocol, "content", spec.Content)
-	return PutLogDestination202Response{}, nil
+	return written, err
 }
 
 // DeleteLogDestination removes a log destination and its Secret.
@@ -228,7 +235,15 @@ func (s *Server) TestLogDestination(ctx context.Context, req TestLogDestinationR
 	if s.deps.LogShipping == nil {
 		return TestLogDestination409JSONResponse{ConflictJSONResponse: collectorNotReady}, nil
 	}
-	if err := s.deps.LogShipping.SendTest(ctx, dest); err != nil {
+	stored, err := s.systemSecret(ctx, v1alpha1.DestinationSecretName(dest.Name))
+	if err != nil {
+		return nil, err
+	}
+	var secretVersion string
+	if stored != nil {
+		secretVersion = stored.ResourceVersion
+	}
+	if err := s.deps.LogShipping.SendTest(ctx, dest, secretVersion); err != nil {
 		if errors.Is(err, logship.ErrCollectorNotReady) {
 			return TestLogDestination409JSONResponse{ConflictJSONResponse: collectorNotReady}, nil
 		}
@@ -287,6 +302,11 @@ func checkLogEndpoint(protocol, endpoint string) *fieldError {
 		if err != nil || u.Scheme != "https" || u.Host == "" || !validHost(u.Hostname()) || u.User != nil || u.Fragment != "" ||
 			u.RawQuery != "" || u.ForceQuery {
 			return &fieldError{"endpoint", "Enter an https:// URL, such as https://otel.example.com:4318."}
+		}
+		if port := u.Port(); port != "" {
+			if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+				return &fieldError{"endpoint", "The port must be from 1 to 65535."}
+			}
 		}
 		if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/v1/logs") {
 			return &fieldError{"endpoint", "Leave out /v1/logs: the appliance adds it."}
@@ -386,32 +406,44 @@ func destinationClientCertificate(data map[string][]byte, body *LogDestinationRe
 func destinationCredentials(data map[string][]byte, d *v1alpha1.LogDestination, body *LogDestinationRequest, stored *corev1.Secret, sameServer bool) *fieldError {
 	switch d.Auth {
 	case v1alpha1.LogAuthBearer:
-		token := deref(body.Token)
-		if token == "" && sameServer {
-			token = string(secretValue(stored, v1alpha1.LogSecretToken))
-		}
-		if token == "" || !printable(token) {
-			return &fieldError{"token", "Enter the token."}
-		}
-		data[v1alpha1.LogSecretToken] = []byte(token)
+		return bearerCredentials(data, body, stored, sameServer)
 	case v1alpha1.LogAuthBasic:
-		username := deref(body.Username)
-		storedUser := string(secretValue(stored, v1alpha1.LogSecretUsername))
-		if username == "" {
-			username = storedUser
-		}
-		if username == "" || !printable(username) || strings.Contains(username, ":") {
-			return &fieldError{"username", "Enter the user name, without a colon."}
-		}
-		password := deref(body.Password)
-		if password == "" && sameServer && username == storedUser {
-			password = string(secretValue(stored, v1alpha1.LogSecretPassword))
-		}
-		if password == "" || !printable(password) {
-			return &fieldError{"password", "Enter the password."}
-		}
-		data[v1alpha1.LogSecretUsername], data[v1alpha1.LogSecretPassword] = []byte(username), []byte(password)
+		return basicCredentials(data, body, stored, sameServer)
 	}
+	return nil
+}
+
+// bearerCredentials puts the token in data.
+func bearerCredentials(data map[string][]byte, body *LogDestinationRequest, stored *corev1.Secret, sameServer bool) *fieldError {
+	token := deref(body.Token)
+	if token == "" && sameServer {
+		token = string(secretValue(stored, v1alpha1.LogSecretToken))
+	}
+	if token == "" || !printable(token) {
+		return &fieldError{"token", "Enter the token."}
+	}
+	data[v1alpha1.LogSecretToken] = []byte(token)
+	return nil
+}
+
+// basicCredentials puts the user name and password in data; a stored password is kept only with its user name.
+func basicCredentials(data map[string][]byte, body *LogDestinationRequest, stored *corev1.Secret, sameServer bool) *fieldError {
+	username := deref(body.Username)
+	storedUser := string(secretValue(stored, v1alpha1.LogSecretUsername))
+	if username == "" {
+		username = storedUser
+	}
+	if username == "" || !printable(username) || strings.Contains(username, ":") {
+		return &fieldError{"username", "Enter the user name, without a colon."}
+	}
+	password := deref(body.Password)
+	if password == "" && sameServer && username == storedUser {
+		password = string(secretValue(stored, v1alpha1.LogSecretPassword))
+	}
+	if password == "" || !printable(password) {
+		return &fieldError{"password", "Enter the password."}
+	}
+	data[v1alpha1.LogSecretUsername], data[v1alpha1.LogSecretPassword] = []byte(username), []byte(password)
 	return nil
 }
 

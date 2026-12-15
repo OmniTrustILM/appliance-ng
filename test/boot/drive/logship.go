@@ -760,27 +760,33 @@ func (s *logshipSession) waitChecks(ctx context.Context, checks []logCheck) erro
 		if err != nil {
 			return err
 		}
-		var missing []string
-		for _, check := range checks {
-			if met[check.name] {
-				continue
-			}
-			if detail, ok := check.met(r, st); ok {
-				met[check.name] = true
-				if detail != "" {
-					detail = " (" + detail + ")"
-				}
-				fmt.Printf("drive: logship check passed: %s%s\n", check.name, detail)
-				continue
-			}
-			missing = append(missing, check.name)
-		}
-		if len(missing) > 0 {
+		if missing := unmet(checks, met, r, st); len(missing) > 0 {
 			return fmt.Errorf("not yet: %s; %d syslog and %d OTLP records received", strings.Join(missing, "; "),
 				len(r.syslog), len(r.otlp))
 		}
 		return nil
 	})
+}
+
+// unmet returns the names of the checks not met yet, recording in met and printing those met now.
+func unmet(checks []logCheck, met map[string]bool, r received, st loggingState) []string {
+	var missing []string
+	for _, check := range checks {
+		if met[check.name] {
+			continue
+		}
+		detail, ok := check.met(r, st)
+		if !ok {
+			missing = append(missing, check.name)
+			continue
+		}
+		met[check.name] = true
+		if detail != "" {
+			detail = " (" + detail + ")"
+		}
+		fmt.Printf("drive: logship check passed: %s%s\n", check.name, detail)
+	}
+	return missing
 }
 
 // validateLogship checks the flags of drive logship's action besides those of the sign-in.

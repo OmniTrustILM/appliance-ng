@@ -16,17 +16,19 @@ import (
 
 func destinationPath(name string) string { return pathLogging + "/destinations/" + name }
 
-// fakeShipping is a LogShipping with a fixed status that records the tests sent.
+// fakeShipping is a LogShipping with a fixed status that records the tests sent and their Secret versions.
 type fakeShipping struct {
-	status logship.Status
-	tested []v1alpha1.LogDestination
-	err    error
+	status   logship.Status
+	tested   []v1alpha1.LogDestination
+	versions []string
+	err      error
 }
 
 func (f *fakeShipping) Status(string) logship.Status { return f.status }
 
-func (f *fakeShipping) SendTest(_ context.Context, d v1alpha1.LogDestination) error {
+func (f *fakeShipping) SendTest(_ context.Context, d v1alpha1.LogDestination, secretVersion string) error {
 	f.tested = append(f.tested, d)
+	f.versions = append(f.versions, secretVersion)
 	return f.err
 }
 
@@ -122,6 +124,13 @@ func TestLogDestinationLifecycle(t *testing.T) {
 	if len(shipping.tested) != 1 || shipping.tested[0].Name != "otel" || shipping.tested[0].Endpoint != "https://otel.example.com:4318" ||
 		shipping.tested[0].Content != v1alpha1.LogContentEverything {
 		t.Errorf("tests sent %v", shipping.tested)
+	}
+	if v := systemSecret(t, v1alpha1.DestinationSecretName("otel")).ResourceVersion; v == "" || shipping.versions[0] != v {
+		t.Errorf("test sent with Secret version %q, want the stored Secret's %q", shipping.versions[0], v)
+	}
+	wantStatus(t, h.request(http.MethodPost, destinationPath("siem")+"/test", nil, s), http.StatusAccepted)
+	if len(shipping.versions) != 2 || shipping.versions[1] != "" {
+		t.Errorf("test of a destination without a Secret sent with versions %q, want an empty one", shipping.versions)
 	}
 	shipping.err = logship.ErrCollectorNotReady
 	rec = h.request(http.MethodPost, destinationPath("otel")+"/test", nil, s)
@@ -356,6 +365,18 @@ func TestParseLogDestination(t *testing.T) {
 	logsPath.Protocol, logsPath.Endpoint = LogDestinationRequestProtocolOtlpHttp, "https://otel.example.com/v1/logs"
 	if _, ferr := parseLogDestination("otel", &logsPath); ferr == nil || !strings.Contains(ferr.message, "Leave out /v1/logs") {
 		t.Fatalf("a /v1/logs endpoint: %+v", ferr)
+	}
+	for _, endpoint := range []string{"https://otel.example.com:70000", "https://otel.example.com:0"} {
+		port := ok
+		port.Protocol, port.Endpoint = LogDestinationRequestProtocolOtlpHttp, endpoint
+		if _, ferr := parseLogDestination("otel", &port); ferr == nil || ferr.field != "endpoint" || ferr.message != "The port must be from 1 to 65535." {
+			t.Errorf("%s: %+v, want the port refused", endpoint, ferr)
+		}
+	}
+	withPort := ok
+	withPort.Protocol, withPort.Endpoint = LogDestinationRequestProtocolOtlpHttp, "https://otel.example.com:4318"
+	if _, ferr := parseLogDestination("otel", &withPort); ferr != nil {
+		t.Fatalf("an endpoint with port 4318: %+v", ferr)
 	}
 	prefixed := ok
 	prefixed.Protocol, prefixed.Endpoint = LogDestinationRequestProtocolOtlpHttp, "https://otel.example.com/otlp"

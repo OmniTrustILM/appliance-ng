@@ -48,6 +48,7 @@ const (
 	memoryLimiter  = "memory_limiter"
 	resourceAttrs  = "resource"
 	componentAttr  = "transform/component"
+	severityAttr   = "transform/severity"
 	auditMark      = "transform/audit-mark"
 	auditFilter    = "filter/audit"
 	auditUnmark    = "transform/audit-unmark"
@@ -82,9 +83,9 @@ func ExporterID(d v1alpha1.LogDestination) string {
 	}
 }
 
-// exporterName is the name of destination d's exporter: its name and a hash of its endpoint and content.
+// exporterName is the name of destination d's exporter: its name and a hash of its server and content.
 func exporterName(d v1alpha1.LogDestination) string {
-	sum := sha256.Sum256([]byte(d.Endpoint + "\x00" + cmp.Or(d.Content, v1alpha1.LogContentEverything)))
+	sum := sha256.Sum256([]byte(d.Server() + "\x00" + cmp.Or(d.Content, v1alpha1.LogContentEverything)))
 	return d.Name + "-" + hex.EncodeToString(sum[:4])
 }
 
@@ -191,7 +192,7 @@ func collectorConfig(in Inputs) ([]byte, error) {
 				fmt.Sprintf(`attributes[%q] != nil and attributes[%q] != %q`, testAttribute, testAttribute, d.Name),
 			}},
 		}
-		chain := []any{memoryLimiter, resourceAttrs, componentAttr, testFilter}
+		chain := []any{memoryLimiter, resourceAttrs, componentAttr, severityAttr, testFilter}
 		if d.Content == v1alpha1.LogContentAudit {
 			chain = append(chain, auditMark, auditFilter, auditUnmark)
 		}
@@ -287,6 +288,12 @@ func sharedProcessors(in Inputs) map[string]any {
 				fmt.Sprintf(`set(%s, "log-shipping-test") where log.attributes[%q] != nil`, component, testAttribute),
 			},
 		},
+		// A container's log line carries no severity of its own; a JSON line's level gives it, so that syslog
+		// priorities and SIEM rules see the errors.
+		severityAttr: map[string]any{
+			"error_mode":     "ignore",
+			"log_statements": severityStatements(),
+		},
 		// An audit pipeline keeps the appliance's audit, ILM's audit and its own test records; only the manager's
 		// container and ILM's namespace are believed, so another pod cannot pass its records off as audit.
 		auditMark: map[string]any{
@@ -320,6 +327,22 @@ func sharedProcessors(in Inputs) map[string]any {
 			},
 		},
 	}
+}
+
+// severityStatements set the severity of a record without one from the level field of its JSON body.
+func severityStatements() []any {
+	levels := []struct{ number, pattern string }{
+		{"SEVERITY_NUMBER_ERROR", "error|err|fatal|panic|critical"},
+		{"SEVERITY_NUMBER_WARN", "warn|warning"},
+		{"SEVERITY_NUMBER_INFO", "info|notice"},
+		{"SEVERITY_NUMBER_DEBUG", "debug|trace"},
+	}
+	out := make([]any, 0, len(levels))
+	for _, l := range levels {
+		out = append(out, fmt.Sprintf(`set(log.severity_number, %s) where log.severity_number == SEVERITY_NUMBER_UNSPECIFIED and IsMatch(log.body, %q)`,
+			l.number, `(?i)"level"\s*:\s*"(`+l.pattern+`)"`))
+	}
+	return out
 }
 
 // exporterConfig returns the exporter of destination d, with a persistent queue retried without limit.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -57,9 +58,7 @@ type destination struct {
 	// id is the exporter the state belongs to; a changed endpoint or content starts over.
 	id string
 	// nodes are the counters per node of the last scrape that reached the node.
-	nodes map[string]counters
-	// ready says that every node of the last scrape runs the exporter.
-	ready         bool
+	nodes         map[string]counters
 	lastDelivered time.Time
 	failing       bool
 	lastError     string
@@ -148,7 +147,6 @@ func (m *Monitor) reset() {
 func (m *Monitor) update(dests []v1alpha1.LogDestination, nodes []string, scraped map[string]map[string]counters, errs map[string]map[string]string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.Now()
 	kept := map[string]*destination{}
 	for _, d := range dests {
 		id := ExporterID(d)
@@ -157,52 +155,54 @@ func (m *Monitor) update(dests []v1alpha1.LogDestination, nodes []string, scrape
 			st = &destination{id: id, nodes: map[string]counters{}}
 		}
 		kept[d.Name] = st
-		// A node fails while its failed counter moves, or while it logs errors without delivering: an exporter
-		// retries without limit, so a down destination shows in its errors before its counter moves. One failing
-		// node fails the destination, whatever the others deliver.
-		var delivered, failing bool
-		st.ready = len(scraped) > 0
-		for node, byExporter := range scraped {
-			c, ok := byExporter[id]
-			if !ok {
-				st.ready = false
-				continue
-			}
-			before, seen := st.nodes[node]
-			// A counter that went down belongs to a restarted collector: its whole value is new.
-			if !seen || c.sent < before.sent || c.sendFailed < before.sendFailed {
-				before = counters{}
-			}
-			nodeDelivered := c.sent > before.sent
-			e, erred := errs[node][id]
-			if c.sendFailed > before.sendFailed || (erred && !nodeDelivered) {
-				failing = true
-				st.lastError = cmp.Or(e, st.lastError)
-			}
-			delivered = delivered || nodeDelivered
-			st.nodes[node] = c
-		}
-		// A node that left the cluster takes its counters along; one that was not reached keeps its last.
-		for node := range st.nodes {
-			if !slices.Contains(nodes, node) {
-				delete(st.nodes, node)
-			}
-		}
-		// Without records or errors the state stays as it was.
-		if delivered {
-			st.lastDelivered = now
-		}
-		switch {
-		case failing:
-			st.failing = true
-		case delivered:
-			st.failing = false
-		}
-		if !st.testSent.IsZero() && !st.testDelivered && st.sent() > st.testBefore {
-			st.testDelivered = true
-		}
+		st.fold(nodes, scraped, errs, m.Now())
 	}
 	m.destinations, m.nodeCount, m.reporting = kept, len(nodes), len(scraped)
+}
+
+// fold adds one scrape to the destination's state. A node fails while its failed counter moves, or while it logs
+// errors without delivering: an exporter retries without limit, so a down destination shows in its errors before its
+// counter moves. One failing node fails the destination, whatever the others deliver; without records or errors the
+// state stays as it was.
+func (d *destination) fold(nodes []string, scraped map[string]map[string]counters, errs map[string]map[string]string, now time.Time) {
+	var delivered, failing bool
+	for node, byExporter := range scraped {
+		c, ok := byExporter[d.id]
+		if !ok {
+			continue
+		}
+		nodeDelivered, nodeFailed := d.nodes[node].since(c)
+		e, erred := errs[node][d.id]
+		if nodeFailed || (erred && !nodeDelivered) {
+			failing = true
+			d.lastError = cmp.Or(e, d.lastError)
+		}
+		delivered = delivered || nodeDelivered
+		d.nodes[node] = c
+	}
+	// A node that left the cluster takes its counters along; one that was not reached keeps its last.
+	maps.DeleteFunc(d.nodes, func(node string, _ counters) bool { return !slices.Contains(nodes, node) })
+	if delivered {
+		d.lastDelivered = now
+	}
+	switch {
+	case failing:
+		d.failing = true
+	case delivered:
+		d.failing = false
+	}
+	if !d.testSent.IsZero() && !d.testDelivered && d.sent() > d.testBefore {
+		d.testDelivered = true
+	}
+}
+
+// since reports whether c, a node's counters, delivered or failed records after before, its previous ones. A counter
+// that went down belongs to a restarted collector: its whole value is new.
+func (before counters) since(c counters) (delivered, failed bool) {
+	if c.sent < before.sent || c.sendFailed < before.sendFailed {
+		before = counters{}
+	}
+	return c.sent > before.sent, c.sendFailed > before.sendFailed
 }
 
 // sent is the sum of records sent over the nodes.
@@ -237,13 +237,14 @@ func (m *Monitor) Status(name string) Status {
 	return out
 }
 
-// SendTest writes a test record for destination d into the collector on this node. Until every collector runs d as
-// it is now, the test could go to an older config that drops it or sends it to the old server, so it is refused.
-func (m *Monitor) SendTest(ctx context.Context, d v1alpha1.LogDestination) error {
-	m.mu.Lock()
-	st := m.destinations[d.Name]
-	ready := st != nil && st.id == ExporterID(d) && st.ready
-	m.mu.Unlock()
+// SendTest writes a test record for destination d, whose Secret has the resource version secretVersion, into the
+// collector on this node. Until every collector runs d as saved, the test could go to an older config that drops it or
+// uses the old server or credentials, so it is refused.
+func (m *Monitor) SendTest(ctx context.Context, d v1alpha1.LogDestination, secretVersion string) error {
+	ready, err := m.rolledOut(ctx, d, secretVersion)
+	if err != nil {
+		return err
+	}
 	if !ready {
 		return ErrCollectorNotReady
 	}
@@ -265,12 +266,41 @@ func (m *Monitor) SendTest(ctx context.Context, d v1alpha1.LogDestination) error
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	st = m.destinations[d.Name]
-	if st == nil {
-		return ErrCollectorNotReady
+	if m.destinations == nil {
+		m.destinations = map[string]*destination{}
+	}
+	st := m.destinations[d.Name]
+	if st == nil || st.id != ExporterID(d) {
+		st = &destination{id: ExporterID(d), nodes: map[string]counters{}}
+		m.destinations[d.Name] = st
 	}
 	st.testSent, st.testBefore, st.testDelivered = m.Now(), st.sent(), false
 	return nil
+}
+
+// rolledOut reports whether every collector pod is ready and runs the Revision of d with secretVersion.
+func (m *Monitor) rolledOut(ctx context.Context, d v1alpha1.LogDestination, secretVersion string) (bool, error) {
+	pods, err := m.Kube.CoreV1().Pods(Namespace).List(ctx, listCollectors())
+	if err != nil {
+		return false, fmt.Errorf("list the log collectors: %w", err)
+	}
+	want := Revision(d, secretVersion)
+	for _, p := range pods.Items {
+		if p.Annotations[revisionAnnotationPrefix+d.Name] != want || !podReady(&p) {
+			return false, nil
+		}
+	}
+	return len(pods.Items) > 0, nil
+}
+
+// podReady reports whether pod p is ready.
+func podReady(p *corev1.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 // scrapeNode reads the exporter counters from the collector metrics on the node at addr.

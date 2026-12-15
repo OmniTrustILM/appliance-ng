@@ -461,26 +461,8 @@ func (o *options) loadSecrets(cmd string) error {
 }
 
 func (o options) validate(cmd string) error {
-	switch cmd {
-	case "serve-targets":
-		if o.dir == "" || o.guestHost == "" || o.sftpPasswordFile == "" || o.s3SecretFile == "" {
-			return errors.New("--dir, --guest-host, --sftp-password-file and --s3-secret-file are required")
-		}
-		return nil
-	case cmdServeLogs:
-		if o.dir == "" || o.guestHost == "" || o.tokenFile == "" {
-			return errors.New("--dir, --guest-host and --token-file are required")
-		}
-		return nil
-	case "ilm-marker":
-		return o.validateMarker()
-	case cmdProbe:
-		return o.validateProbe()
-	case cmdKubeconfig:
-		if o.kitFile == "" || o.passphraseFile == "" || o.out == "" {
-			return errors.New("--kit, --passphrase-file and --out are required")
-		}
-		return nil
+	if done, err := o.validateWithoutSignIn(cmd); done {
+		return err
 	}
 	switch {
 	case o.user == "" || o.password == "" || o.seedFile == "":
@@ -495,6 +477,31 @@ func (o options) validate(cmd string) error {
 		return errors.New("--body is not valid JSON")
 	}
 	return o.validateCommand(cmd)
+}
+
+// validateWithoutSignIn checks the flags of a command that does not sign in, and reports whether cmd is one.
+func (o options) validateWithoutSignIn(cmd string) (bool, error) {
+	switch cmd {
+	case "serve-targets":
+		if o.dir == "" || o.guestHost == "" || o.sftpPasswordFile == "" || o.s3SecretFile == "" {
+			return true, errors.New("--dir, --guest-host, --sftp-password-file and --s3-secret-file are required")
+		}
+	case cmdServeLogs:
+		if o.dir == "" || o.guestHost == "" || o.tokenFile == "" {
+			return true, errors.New("--dir, --guest-host and --token-file are required")
+		}
+	case "ilm-marker":
+		return true, o.validateMarker()
+	case cmdProbe:
+		return true, o.validateProbe()
+	case cmdKubeconfig:
+		if o.kitFile == "" || o.passphraseFile == "" || o.out == "" {
+			return true, errors.New("--kit, --passphrase-file and --out are required")
+		}
+	default:
+		return false, nil
+	}
+	return true, nil
 }
 
 // validateCommand checks the flags a command that signs in needs besides those of the sign-in.

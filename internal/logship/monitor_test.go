@@ -3,6 +3,7 @@ package logship
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -150,6 +151,24 @@ func TestMonitorRunStops(t *testing.T) {
 	}
 }
 
+// collector is a collector pod that runs revision and is ready or not.
+func collector(name, revision string, ready bool) *corev1.Pod {
+	status := corev1.ConditionFalse
+	if ready {
+		status = corev1.ConditionTrue
+	}
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: Namespace, Name: name, Labels: map[string]string{"app.kubernetes.io/name": Name},
+			Annotations: map[string]string{"appliance.otilm.com/log-destination-siem": revision},
+		},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{
+			{Type: corev1.PodScheduled, Status: corev1.ConditionTrue},
+			{Type: corev1.PodReady, Status: status},
+		}},
+	}
+}
+
 func TestSendTest(t *testing.T) {
 	bodies := map[string]string{"10.0.0.1": exposition(5, 0, 0, 0)}
 	m, _ := newMonitor(t, []client.Object{shippingAppliance(), node("a", "10.0.0.1")}, bodies)
@@ -160,17 +179,18 @@ func TestSendTest(t *testing.T) {
 		dialed = true
 		return nil, io.ErrUnexpectedEOF
 	}
-	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady || dialed {
-		t.Fatalf("before a scrape: %v, dialed %v", err, dialed)
+	if err := m.SendTest(ctx, siem, "1"); err != ErrCollectorNotReady || dialed {
+		t.Fatalf("without collectors: %v, dialed %v", err, dialed)
 	}
 
+	m.Kube = kubefake.NewSimpleClientset(collector("log-collector-a", Revision(siem, "1"), true))
 	m.Scrape(ctx)
 	m.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
-	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady {
+	if err := m.SendTest(ctx, siem, "1"); err != ErrCollectorNotReady {
 		t.Fatalf("refused: %v", err)
 	}
 	m.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, io.ErrUnexpectedEOF }
-	if err := m.SendTest(ctx, siem); err == nil || err == ErrCollectorNotReady {
+	if err := m.SendTest(ctx, siem, "1"); err == nil || err == ErrCollectorNotReady {
 		t.Fatalf("other dial failure: %v", err)
 	}
 
@@ -183,7 +203,7 @@ func TestSendTest(t *testing.T) {
 	}()
 	var addr string
 	m.Dial = func(_ context.Context, _, a string) (net.Conn, error) { addr = a; return server, nil }
-	if err := m.SendTest(ctx, siem); err != nil {
+	if err := m.SendTest(ctx, siem, "1"); err != nil {
 		t.Fatal(err)
 	}
 	if line := <-got; !strings.Contains(line, `"appliance.test":"siem"`) || addr != "127.0.0.1:5170" {
@@ -196,6 +216,116 @@ func TestSendTest(t *testing.T) {
 	m.Scrape(ctx)
 	if st := m.Status("siem"); !st.TestDelivered {
 		t.Fatalf("after the next scrape %+v, want the test delivered", st)
+	}
+}
+
+// pipeDial answers a dial with a connection whose writes are read and dropped.
+func pipeDial(context.Context, string, string) (net.Conn, error) {
+	server, peer := net.Pipe()
+	go func() {
+		_, _ = io.Copy(io.Discard, peer)
+		_ = peer.Close()
+	}()
+	return server, nil
+}
+
+func TestSendTestRecordsTheTestOfANewExporter(t *testing.T) {
+	m, now := newMonitor(t, nil, nil)
+	m.Dial = pipeDial
+	ctx := context.Background()
+	moved := siem
+	moved.Endpoint = "other:6514"
+	m.Kube = kubefake.NewSimpleClientset(collector("log-collector-a", Revision(moved, "1"), true))
+
+	m.update([]v1alpha1.LogDestination{siem}, []string{"a"}, scrape(ExporterID(siem), map[string]counters{"a": {sent: 5}}), nil)
+	if err := m.SendTest(ctx, moved, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Status("siem"); st.TestSent.IsZero() || !st.LastDelivered.IsZero() {
+		t.Fatalf("after a test of the moved destination %+v, want a new state with the test", st)
+	}
+	*now = now.Add(time.Minute)
+	m.update([]v1alpha1.LogDestination{moved}, []string{"a"}, scrape(ExporterID(moved), map[string]counters{"a": {sent: 1}}), nil)
+	if st := m.Status("siem"); !st.TestDelivered {
+		t.Fatalf("after the next scrape %+v, want the test kept and delivered", st)
+	}
+
+	m.reset()
+	if err := m.SendTest(ctx, moved, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Status("siem"); st.TestSent.IsZero() {
+		t.Fatalf("a test before any scrape %+v, want it recorded", st)
+	}
+}
+
+func TestSendTestNeedsEveryCollectorRolledOut(t *testing.T) {
+	moved := siem
+	moved.Endpoint = "other:6514"
+	current := Revision(siem, "2")
+	for name, tc := range map[string]struct {
+		pods []*corev1.Pod
+		sent bool
+	}{
+		"no collector":        {nil, false},
+		"a collector unready": {[]*corev1.Pod{collector("a", current, true), collector("b", current, false)}, false},
+		"no ready condition":  {[]*corev1.Pod{{ObjectMeta: collector("a", current, true).ObjectMeta}}, false},
+		"an old secret":       {[]*corev1.Pod{collector("a", current, true), collector("b", Revision(siem, "1"), true)}, false},
+		"an old endpoint":     {[]*corev1.Pod{collector("a", current, true), collector("b", Revision(moved, "2"), true)}, false},
+		"no annotation":       {[]*corev1.Pod{collector("a", current, true), collector("b", "", true)}, false},
+		"every collector":     {[]*corev1.Pod{collector("a", current, true), collector("b", current, true)}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := newMonitor(t, nil, nil)
+			objs := make([]runtime.Object, 0, len(tc.pods))
+			for _, p := range tc.pods {
+				objs = append(objs, p)
+			}
+			m.Kube = kubefake.NewSimpleClientset(objs...)
+			dialed := 0
+			m.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dialed++
+				return pipeDial(ctx, network, addr)
+			}
+			err := m.SendTest(context.Background(), siem, "2")
+			if tc.sent && (err != nil || dialed != 1) {
+				t.Fatalf("%v, dialed %d, want the test sent", err, dialed)
+			}
+			if !tc.sent && (err != ErrCollectorNotReady || dialed != 0) {
+				t.Fatalf("%v, dialed %d, want refused before dialing", err, dialed)
+			}
+		})
+	}
+}
+
+func TestSendTestOnlyCountsTheCollectors(t *testing.T) {
+	m, _ := newMonitor(t, nil, nil)
+	m.Dial = pipeDial
+	other := collector("other", "", false)
+	other.Labels = map[string]string{"app.kubernetes.io/name": "something-else"}
+	elsewhere := collector("log-collector-x", "", false)
+	elsewhere.Namespace = "default"
+	m.Kube = kubefake.NewSimpleClientset(collector("log-collector-a", Revision(siem, ""), true), other, elsewhere)
+	if err := m.SendTest(context.Background(), siem, ""); err != nil {
+		t.Fatalf("%v, want the other pods ignored", err)
+	}
+}
+
+func TestSendTestReturnsAListError(t *testing.T) {
+	m, _ := newMonitor(t, nil, nil)
+	kube := kubefake.NewSimpleClientset()
+	kube.PrependReactor("list", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, io.ErrUnexpectedEOF
+	})
+	m.Kube = kube
+	dialed := false
+	m.Dial = func(context.Context, string, string) (net.Conn, error) {
+		dialed = true
+		return nil, io.ErrUnexpectedEOF
+	}
+	err := m.SendTest(context.Background(), siem, "1")
+	if !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, ErrCollectorNotReady) || dialed {
+		t.Fatalf("%v, dialed %v, want the list error", err, dialed)
 	}
 }
 
@@ -259,35 +389,6 @@ func TestMonitorFailsWhenOneNodeFails(t *testing.T) {
 	m.update(dests, nodes, scrape(id, map[string]counters{"a": {sent: 1, sendFailed: 1}, "b": {sent: 9}}), nil)
 	if st := m.Status("siem"); st.State != StateDelivering {
 		t.Fatalf("both nodes well %+v, want delivering", st)
-	}
-}
-
-func TestSendTestNeedsEveryCollectorReady(t *testing.T) {
-	m, _ := newMonitor(t, nil, nil)
-	dialed := 0
-	m.Dial = func(context.Context, string, string) (net.Conn, error) { dialed++; return nil, syscall.ECONNREFUSED }
-	ctx := context.Background()
-	id := ExporterID(siem)
-	dests := []v1alpha1.LogDestination{siem}
-
-	partial := scrape(id, map[string]counters{"a": {}})
-	partial["b"] = map[string]counters{"syslog/siem-00000000": {}}
-	m.update(dests, []string{"a", "b"}, partial, nil)
-	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady || dialed != 0 {
-		t.Fatalf("with node b on an older config: %v, dialed %d", err, dialed)
-	}
-	m.update(dests, []string{"a", "b", "c"}, scrape(id, map[string]counters{"a": {}, "b": {}}), nil)
-	moved := siem
-	moved.Endpoint = "other:6514"
-	if err := m.SendTest(ctx, moved); err != ErrCollectorNotReady || dialed != 0 {
-		t.Fatalf("for a destination changed since the scrape: %v, dialed %d", err, dialed)
-	}
-	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady || dialed != 1 {
-		t.Fatalf("with every reached node ready: %v, dialed %d, want the collector dialed", err, dialed)
-	}
-	m.update(dests, []string{"a"}, nil, nil)
-	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady || dialed != 1 {
-		t.Fatalf("with no node reached: %v, dialed %d", err, dialed)
 	}
 }
 

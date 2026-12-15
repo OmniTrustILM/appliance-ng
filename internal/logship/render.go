@@ -43,8 +43,17 @@ const (
 	QueueBytes = 512 << 20
 )
 
-// ChecksumAnnotation on the pod template is the checksum of the config and the Secret, so a change rolls the pods.
+// ChecksumAnnotation on the pod template is the checksum of the config and the Secrets, so a change rolls the pods.
 const ChecksumAnnotation = "appliance.otilm.com/config-checksum"
+
+// revisionAnnotationPrefix starts the pod annotation that holds a destination's Revision.
+const revisionAnnotationPrefix = "appliance.otilm.com/log-destination-"
+
+// Revision is what a collector runs of destination d whose Secret has the resource version secretVersion; a pod
+// carries it in an annotation, so a test waits for the pods that run the destination as saved.
+func Revision(d v1alpha1.LogDestination, secretVersion string) string {
+	return ExporterID(d) + "@" + secretVersion
+}
 
 const labelName = "app.kubernetes.io/name"
 
@@ -145,6 +154,15 @@ func checksum(config []byte, in Inputs) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// podAnnotations are the checksum and the Revision of every destination.
+func podAnnotations(in Inputs, sum string) map[string]string {
+	out := map[string]string{ChecksumAnnotation: sum}
+	for _, d := range in.Destinations {
+		out[revisionAnnotationPrefix+d.Name] = Revision(d.LogDestination, d.SecretVersion)
+	}
+	return out
+}
+
 // queueCleanup is the init container's script: it removes the queue files of exporters that are no longer
 // configured, so a renamed or removed destination's backlog does not keep its disk.
 func queueCleanup(in Inputs) string {
@@ -194,7 +212,7 @@ func daemonSet(in Inputs, sum string) *appsv1.DaemonSet {
 		Spec: appsv1.DaemonSetSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: labels()},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels(), Annotations: map[string]string{ChecksumAnnotation: sum}},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels(), Annotations: podAnnotations(in, sum)},
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           Name,
 					AutomountServiceAccountToken: ptr.To(false),
