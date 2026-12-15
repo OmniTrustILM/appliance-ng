@@ -2,6 +2,7 @@ package logship
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,8 +54,12 @@ type counters struct {
 
 // destination is what the monitor keeps of a destination between scrapes.
 type destination struct {
+	// id is the exporter the state belongs to; a changed endpoint or content starts over.
+	id string
 	// nodes are the counters per node of the last scrape that reached the node.
-	nodes         map[string]counters
+	nodes map[string]counters
+	// ready says that every node of the last scrape runs the exporter.
+	ready         bool
 	lastDelivered time.Time
 	failing       bool
 	lastError     string
@@ -111,8 +117,10 @@ func (m *Monitor) Scrape(ctx context.Context) {
 		m.Log.Warn("could not list the nodes for the log collector status", "failure", err.Error())
 		return
 	}
+	names := make([]string, 0, len(nodes.Items))
 	scraped := map[string]map[string]counters{}
 	for _, n := range nodes.Items {
+		names = append(names, n.Name)
 		addr := internalIP(&n)
 		if addr == "" {
 			continue
@@ -125,7 +133,7 @@ func (m *Monitor) Scrape(ctx context.Context) {
 		scraped[n.Name] = byExporter
 	}
 	errs := m.collectorErrors(ctx)
-	m.update(a.Spec.Logging.Destinations, len(nodes.Items), scraped, errs)
+	m.update(a.Spec.Logging.Destinations, names, scraped, errs)
 }
 
 // reset forgets every destination.
@@ -135,23 +143,29 @@ func (m *Monitor) reset() {
 	m.destinations, m.nodeCount, m.reporting = nil, 0, 0
 }
 
-// update folds one scrape into the destinations' status.
-func (m *Monitor) update(dests []v1alpha1.LogDestination, nodeCount int, scraped map[string]map[string]counters, errs map[string]string) {
+// update folds one scrape into the destinations' status: scraped holds the counters of the nodes reached, by node,
+// and errs the recent errors of the exporters, by node.
+func (m *Monitor) update(dests []v1alpha1.LogDestination, nodes []string, scraped map[string]map[string]counters, errs map[string]map[string]string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.Now()
 	kept := map[string]*destination{}
 	for _, d := range dests {
+		id := ExporterID(d)
 		st := m.destinations[d.Name]
-		if st == nil {
-			st = &destination{nodes: map[string]counters{}}
+		if st == nil || st.id != id {
+			st = &destination{id: id, nodes: map[string]counters{}}
 		}
 		kept[d.Name] = st
-		id := ExporterID(d)
-		var delivered, failed bool
+		// A node fails while its failed counter moves, or while it logs errors without delivering: an exporter
+		// retries without limit, so a down destination shows in its errors before its counter moves. One failing
+		// node fails the destination, whatever the others deliver.
+		var delivered, failing bool
+		st.ready = len(scraped) > 0
 		for node, byExporter := range scraped {
 			c, ok := byExporter[id]
 			if !ok {
+				st.ready = false
 				continue
 			}
 			before, seen := st.nodes[node]
@@ -159,27 +173,36 @@ func (m *Monitor) update(dests []v1alpha1.LogDestination, nodeCount int, scraped
 			if !seen || c.sent < before.sent || c.sendFailed < before.sendFailed {
 				before = counters{}
 			}
-			delivered = delivered || c.sent > before.sent
-			failed = failed || c.sendFailed > before.sendFailed
+			nodeDelivered := c.sent > before.sent
+			e, erred := errs[node][id]
+			if c.sendFailed > before.sendFailed || (erred && !nodeDelivered) {
+				failing = true
+				st.lastError = cmp.Or(e, st.lastError)
+			}
+			delivered = delivered || nodeDelivered
 			st.nodes[node] = c
 		}
-		// An exporter retries without limit, so a down destination shows in its recent errors before its failed
-		// counter moves. Without records or errors the state stays as it was.
-		e, erred := errs[id]
-		switch {
-		case delivered:
-			st.lastDelivered, st.failing = now, false
-		case failed || erred:
-			st.failing = true
+		// A node that left the cluster takes its counters along; one that was not reached keeps its last.
+		for node := range st.nodes {
+			if !slices.Contains(nodes, node) {
+				delete(st.nodes, node)
+			}
 		}
-		if erred {
-			st.lastError = e
+		// Without records or errors the state stays as it was.
+		if delivered {
+			st.lastDelivered = now
+		}
+		switch {
+		case failing:
+			st.failing = true
+		case delivered:
+			st.failing = false
 		}
 		if !st.testSent.IsZero() && !st.testDelivered && st.sent() > st.testBefore {
 			st.testDelivered = true
 		}
 	}
-	m.destinations, m.nodeCount, m.reporting = kept, nodeCount, len(scraped)
+	m.destinations, m.nodeCount, m.reporting = kept, len(nodes), len(scraped)
 }
 
 // sent is the sum of records sent over the nodes.
@@ -214,8 +237,16 @@ func (m *Monitor) Status(name string) Status {
 	return out
 }
 
-// SendTest writes a test record for destination name into the collector on this node.
-func (m *Monitor) SendTest(ctx context.Context, name string) error {
+// SendTest writes a test record for destination d into the collector on this node. Until every collector runs d as
+// it is now, the test could go to an older config that drops it or sends it to the old server, so it is refused.
+func (m *Monitor) SendTest(ctx context.Context, d v1alpha1.LogDestination) error {
+	m.mu.Lock()
+	st := m.destinations[d.Name]
+	ready := st != nil && st.id == ExporterID(d) && st.ready
+	m.mu.Unlock()
+	if !ready {
+		return ErrCollectorNotReady
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	conn, err := m.Dial(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(TalosPort)))
@@ -229,26 +260,22 @@ func (m *Monitor) SendTest(ctx context.Context, name string) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
-	if _, err := conn.Write(TestRecord(name)); err != nil {
+	if _, err := conn.Write(TestRecord(d.Name)); err != nil {
 		return fmt.Errorf("send the test record: %w", err)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.destinations == nil {
-		m.destinations = map[string]*destination{}
+	st = m.destinations[d.Name]
+	if st == nil {
+		return ErrCollectorNotReady
 	}
-	d := m.destinations[name]
-	if d == nil {
-		d = &destination{nodes: map[string]counters{}}
-		m.destinations[name] = d
-	}
-	d.testSent, d.testBefore, d.testDelivered = m.Now(), d.sent(), false
+	st.testSent, st.testBefore, st.testDelivered = m.Now(), st.sent(), false
 	return nil
 }
 
 // scrapeNode reads the exporter counters from the collector metrics on the node at addr.
 func (m *Monitor) scrapeNode(ctx context.Context, addr string) (map[string]counters, error) {
-	url := "http://" + net.JoinHostPort(addr, strconv.Itoa(MetricsPort)) + "/metrics"
+	url := "http://" + net.JoinHostPort(addr, strconv.Itoa(MetricsPort)) + "/metrics" // NOSONAR: the collector serves counters only, no log content, on the node network
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -337,9 +364,9 @@ func label(labels, key string) string {
 	return ""
 }
 
-// collectorErrors returns the last error each exporter logged in the collectors' recent log lines.
-func (m *Monitor) collectorErrors(ctx context.Context) map[string]string {
-	out := map[string]string{}
+// collectorErrors returns the last error each exporter logged in the collectors' recent log lines, by node.
+func (m *Monitor) collectorErrors(ctx context.Context) map[string]map[string]string {
+	out := map[string]map[string]string{}
 	pods, err := m.Kube.CoreV1().Pods(Namespace).List(ctx, listCollectors())
 	if err != nil {
 		m.Log.Debug("could not list the log collectors", "failure", err.Error())
@@ -351,7 +378,10 @@ func (m *Monitor) collectorErrors(ctx context.Context) map[string]string {
 		if err != nil {
 			continue
 		}
-		lastErrors(io.LimitReader(stream, 4<<20), out)
+		if out[p.Spec.NodeName] == nil {
+			out[p.Spec.NodeName] = map[string]string{}
+		}
+		lastErrors(io.LimitReader(stream, 4<<20), out[p.Spec.NodeName])
 		_ = stream.Close()
 	}
 	return out

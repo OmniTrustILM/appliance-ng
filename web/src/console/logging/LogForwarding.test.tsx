@@ -204,6 +204,24 @@ describe('Log forwarding', () => {
     expect(sent[`GET ${base}`]).toHaveLength(2);
   });
 
+  it('keeps the name read-only while the destination is being saved', async () => {
+    let answer: (reply: readonly [number]) => void = () => undefined;
+    stubApi({
+      [`GET ${base}`]: logging(),
+      [`PUT ${base}/destinations/siem`]: () => new Promise((resolve) => { answer = resolve; }),
+      [`POST ${base}/destinations/siem/test`]: [202],
+    });
+    render(<LoggingPage />);
+    const dialog = await openAdd();
+    const name = within(dialog).getByLabelText('Name');
+    await userEvent.type(name, 'siem');
+    expect(name).not.toHaveAttribute('readonly');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save and test' }));
+    await waitFor(() => expect(name).toHaveAttribute('readonly'));
+    answer([202]);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
   it('tests a destination and shows a refusal', async () => {
     const message = 'The log collector on this node does not accept records yet; try again in a minute.';
     const { sent } = stubApi({

@@ -19,14 +19,14 @@ func destinationPath(name string) string { return pathLogging + "/destinations/"
 // fakeShipping is a LogShipping with a fixed status that records the tests sent.
 type fakeShipping struct {
 	status logship.Status
-	tested []string
+	tested []v1alpha1.LogDestination
 	err    error
 }
 
 func (f *fakeShipping) Status(string) logship.Status { return f.status }
 
-func (f *fakeShipping) SendTest(_ context.Context, name string) error {
-	f.tested = append(f.tested, name)
+func (f *fakeShipping) SendTest(_ context.Context, d v1alpha1.LogDestination) error {
+	f.tested = append(f.tested, d)
 	return f.err
 }
 
@@ -119,7 +119,8 @@ func TestLogDestinationLifecycle(t *testing.T) {
 	wantField(t, rec.Body.Bytes(), "token", "token")
 
 	wantStatus(t, h.request(http.MethodPost, destinationPath("otel")+"/test", nil, s), http.StatusAccepted)
-	if len(shipping.tested) != 1 || shipping.tested[0] != "otel" {
+	if len(shipping.tested) != 1 || shipping.tested[0].Name != "otel" || shipping.tested[0].Endpoint != "https://otel.example.com:4318" ||
+		shipping.tested[0].Content != v1alpha1.LogContentEverything {
 		t.Errorf("tests sent %v", shipping.tested)
 	}
 	shipping.err = logship.ErrCollectorNotReady
@@ -270,6 +271,33 @@ func TestLogDestinationBasicAuth(t *testing.T) {
 	rec = h.request(http.MethodPut, destinationPath("otel"), body, s)
 	wantStatus(t, rec, http.StatusBadRequest)
 	wantField(t, rec.Body.Bytes(), "password", "password")
+}
+
+func TestLogDestinationDropsTheCredentialsOfAnotherServer(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	installedAppliance(t)
+	body := otlpDestination(LogDestinationRequestAuthBearer)
+	body.Token = ptr("s3cret-token")
+	wantStatus(t, h.request(http.MethodPut, destinationPath("otel"), body, s), http.StatusAccepted)
+
+	// A save to another server that stopped after the Secret leaves the Secret for that server.
+	stored := systemSecret(t, v1alpha1.DestinationSecretName("otel"))
+	stored.Data[v1alpha1.LogSecretServer] = []byte("otlp-http https://elsewhere.example.com")
+	if err := testClient.Update(context.Background(), stored); err != nil {
+		t.Fatal(err)
+	}
+	body.Token = nil
+	rec := h.request(http.MethodPut, destinationPath("otel"), body, s)
+	wantStatus(t, rec, http.StatusBadRequest)
+	wantField(t, rec.Body.Bytes(), "token", "token")
+	body.Token = ptr("new-token")
+	wantStatus(t, h.request(http.MethodPut, destinationPath("otel"), body, s), http.StatusAccepted)
+	data := systemSecret(t, v1alpha1.DestinationSecretName("otel")).Data
+	if string(data[v1alpha1.LogSecretToken]) != "new-token" || string(data[v1alpha1.LogSecretServer]) != "otlp-http https://otel.example.com:4318" {
+		t.Fatalf("secret token %q for server %q, want the new token for the destination's server",
+			data[v1alpha1.LogSecretToken], data[v1alpha1.LogSecretServer])
+	}
 }
 
 func TestParseLogDestination(t *testing.T) {

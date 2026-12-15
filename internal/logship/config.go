@@ -71,8 +71,7 @@ const ilmAuditLogger = "com.otilm.core.service.impl.AuditLogServiceImpl"
 // ID changes with the endpoint and the content, so that a changed destination never gets the backlog queued for
 // another server or with other content.
 func ExporterID(d v1alpha1.LogDestination) string {
-	sum := sha256.Sum256([]byte(d.Endpoint + "\x00" + cmp.Or(d.Content, v1alpha1.LogContentEverything)))
-	name := d.Name + "-" + hex.EncodeToString(sum[:4])
+	name := exporterName(d)
 	switch d.Protocol {
 	case v1alpha1.LogProtocolOTLPGRPC:
 		return "otlp_grpc/" + name
@@ -83,15 +82,23 @@ func ExporterID(d v1alpha1.LogDestination) string {
 	}
 }
 
+// exporterName is the name of destination d's exporter: its name and a hash of its endpoint and content.
+func exporterName(d v1alpha1.LogDestination) string {
+	sum := sha256.Sum256([]byte(d.Endpoint + "\x00" + cmp.Or(d.Content, v1alpha1.LogContentEverything)))
+	return d.Name + "-" + hex.EncodeToString(sum[:4])
+}
+
 // queueFile is the name of the file in which the file_storage extension keeps the queue of exporter id.
 func queueFile(id string) string {
 	kind, name, _ := strings.Cut(id, "/")
 	return "exporter_" + kind + "_" + name + "_logs"
 }
 
-// secretFile is the Secret's file of destination name's secret key.
-func secretFile(name, key string) string {
-	return name + "-" + key
+// secretFile is the Secret's file of destination d's secret key. It is named after the exporter, so that a collector
+// still running an older config finds no file of a changed server's credentials rather than sending them to the old
+// server.
+func secretFile(d v1alpha1.LogDestination, key string) string {
+	return exporterName(d) + "-" + key
 }
 
 // The suffixes of a destination's files in the collector's Secret.
@@ -121,7 +128,7 @@ func secretFiles(in Inputs) (map[string][]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			files[secretFile(d.Name, fileCA)] = ca
+			files[secretFile(d.LogDestination, fileCA)] = ca
 		}
 		if d.ClientCertificate {
 			cert, err := need(v1alpha1.LogSecretCert)
@@ -132,7 +139,7 @@ func secretFiles(in Inputs) (map[string][]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			files[secretFile(d.Name, fileCert)], files[secretFile(d.Name, fileKey)] = cert, key
+			files[secretFile(d.LogDestination, fileCert)], files[secretFile(d.LogDestination, fileKey)] = cert, key
 		}
 		if d.Protocol == v1alpha1.LogProtocolSyslog {
 			continue
@@ -155,7 +162,7 @@ func secretFiles(in Inputs) (map[string][]byte, error) {
 			continue
 		}
 		// The collector expands ${...} in what the file provider reads too.
-		files[secretFile(d.Name, fileAuthorization)] = []byte(escape(header))
+		files[secretFile(d.LogDestination, fileAuthorization)] = []byte(escape(header))
 	}
 	return files, nil
 }
@@ -280,13 +287,13 @@ func sharedProcessors(in Inputs) map[string]any {
 				fmt.Sprintf(`set(%s, "log-shipping-test") where log.attributes[%q] != nil`, component, testAttribute),
 			},
 		},
-		// An audit pipeline keeps the appliance's audit, ILM's audit and its own test records; only the manager and
-		// ILM's own pods are believed, so another pod cannot pass its records off as audit.
+		// An audit pipeline keeps the appliance's audit, ILM's audit and its own test records; only the manager's
+		// container and ILM's namespace are believed, so another pod cannot pass its records off as audit.
 		auditMark: map[string]any{
 			"error_mode": "ignore",
 			"log_statements": []any{
 				`set(log.cache["json"], ParseJSON(log.body)) where IsMatch(log.body, "^\\s*\\{")`,
-				fmt.Sprintf(`set(log.attributes[%q], true) where log.cache["json"]["log.type"] == "audit" and %s == "appliance-manager"`, auditAttribute, component),
+				fmt.Sprintf(`set(log.attributes[%q], true) where log.cache["json"]["log.type"] == "audit" and %s == %q and %s == "manager"`, auditAttribute, namespace, kube.SystemNamespace, container),
 				fmt.Sprintf(`set(log.attributes[%q], true) where %s == %q and log.cache["json"]["log"]["logger"] == %q and log.cache["json"]["log_record"]["audited"] == true`, auditAttribute, namespace, platform.Namespace, ilmAuditLogger),
 				fmt.Sprintf(`set(log.attributes[%q], true) where log.attributes[%q] != nil`, auditAttribute, testAttribute),
 			},
@@ -320,14 +327,14 @@ func exporterConfig(d v1alpha1.LogDestination, trustBundle bool) (map[string]any
 	tls := map[string]any{"insecure": false}
 	switch {
 	case d.CA == v1alpha1.LogCACustom:
-		tls["ca_file"] = path.Join(secretDir, secretFile(d.Name, fileCA))
+		tls["ca_file"] = path.Join(secretDir, secretFile(d, fileCA))
 	case trustBundle:
 		tls["ca_file"] = path.Join(secretDir, trustBundleFile)
 		tls["include_system_ca_certs_pool"] = true
 	}
 	if d.ClientCertificate {
-		tls["cert_file"] = path.Join(secretDir, secretFile(d.Name, fileCert))
-		tls["key_file"] = path.Join(secretDir, secretFile(d.Name, fileKey))
+		tls["cert_file"] = path.Join(secretDir, secretFile(d, fileCert))
+		tls["key_file"] = path.Join(secretDir, secretFile(d, fileKey))
 	}
 	exporter := map[string]any{
 		"tls": tls,
@@ -356,7 +363,7 @@ func exporterConfig(d v1alpha1.LogDestination, trustBundle bool) (map[string]any
 	exporter["endpoint"] = escape(d.Endpoint)
 	if d.Auth == v1alpha1.LogAuthBearer || d.Auth == v1alpha1.LogAuthBasic {
 		exporter["headers"] = map[string]any{
-			"Authorization": "${file:" + path.Join(secretDir, secretFile(d.Name, fileAuthorization)) + "}",
+			"Authorization": "${file:" + path.Join(secretDir, secretFile(d, fileAuthorization)) + "}",
 		}
 	}
 	return exporter, nil

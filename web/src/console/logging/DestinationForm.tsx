@@ -82,7 +82,7 @@ export function DestinationForm({ editing, onSaved, onClose }: Props) {
     <Dialog title={editing ? `Edit ${editing.name}` : 'Add a log destination'} wide onCancel={cancel}>
       <form onSubmit={(event) => void submit(event)} noValidate>
         {error && <Alert tone="error">{error}</Alert>}
-        {text('name', 'Name', { readOnly: saved, hint: 'Lowercase letters, digits and hyphens, such as siem.' })}
+        {text('name', 'Name', { readOnly: saved || busy, hint: 'Lowercase letters, digits and hyphens, such as siem.' })}
 
         <div className="mb-[18px]">
           <label htmlFor={protocolId} className="mb-1.5 block text-sm font-medium">Protocol</label>

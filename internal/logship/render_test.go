@@ -311,7 +311,7 @@ func TestAuditPipeline(t *testing.T) {
 	}
 	mark := strings.Join(toStrings(r.at(t, "processors", "transform/audit-mark", "log_statements")), "\n")
 	for _, want := range []string{
-		`["log.type"] == "audit" and log.attributes["component"] == "appliance-manager"`,
+		`["log.type"] == "audit" and resource.attributes["k8s.namespace.name"] == "appliance-system" and resource.attributes["k8s.container.name"] == "manager"`,
 		`resource.attributes["k8s.namespace.name"] == "ilm" and log.cache["json"]["log"]["logger"] == "com.otilm.core.service.impl.AuditLogServiceImpl"`,
 		`["log_record"]["audited"] == true`,
 		`log.attributes["appliance.test"] != nil`,
@@ -320,9 +320,24 @@ func TestAuditPipeline(t *testing.T) {
 			t.Errorf("audit mark lacks %s", want)
 		}
 	}
+	if strings.Contains(mark, `log.attributes["component"]`) {
+		t.Error("the audit mark believes the derived component")
+	}
+}
+
+// secretFile is the name of destination d's file of key in the collector's Secret: its exporter's name and the key.
+func secretFile(d v1alpha1.LogDestination, key string) string {
+	_, name, _ := strings.Cut(logship.ExporterID(d), "/")
+	return name + "-" + key
 }
 
 func TestExporters(t *testing.T) {
+	mtls := destination("siem", v1alpha1.LogProtocolSyslog, "[fd00::1]:6514")
+	mtls.ClientCertificate = true
+	bearer := destination("otel", v1alpha1.LogProtocolOTLPGRPC, "otel.example.com:4317")
+	bearer.CA, bearer.Auth = v1alpha1.LogCACustom, v1alpha1.LogAuthBearer
+	basic := destination("otel", v1alpha1.LogProtocolOTLPHTTP, "https://otel.example.com/a$b")
+	basic.Auth = v1alpha1.LogAuthBasic
 	tests := []struct {
 		name        string
 		dest        v1alpha1.LogDestination
@@ -338,36 +353,26 @@ func TestExporters(t *testing.T) {
 			absent: []string{"tls.ca_file", "tls.cert_file", "headers"},
 		},
 		{
-			name: "syslog with the trust bundle and a client certificate",
-			dest: func() v1alpha1.LogDestination {
-				d := destination("siem", v1alpha1.LogProtocolSyslog, "[fd00::1]:6514")
-				d.ClientCertificate = true
-				return d
-			}(),
+			name:        "syslog with the trust bundle and a client certificate",
+			dest:        mtls,
 			trustBundle: true,
 			want: map[string]any{"endpoint": "fd00::1", "port": float64(6514), "tls.ca_file": secretDir + "trust-bundle.crt",
-				"tls.include_system_ca_certs_pool": true, "tls.cert_file": secretDir + "siem-tls.crt", "tls.key_file": secretDir + "siem-tls.key"},
+				"tls.include_system_ca_certs_pool": true, "tls.cert_file": secretDir + secretFile(mtls, "tls.crt"),
+				"tls.key_file": secretDir + secretFile(mtls, "tls.key")},
 		},
 		{
-			name: "otlp/grpc with a custom CA and a bearer token",
-			dest: func() v1alpha1.LogDestination {
-				d := destination("otel", v1alpha1.LogProtocolOTLPGRPC, "otel.example.com:4317")
-				d.CA, d.Auth = v1alpha1.LogCACustom, v1alpha1.LogAuthBearer
-				return d
-			}(),
+			name:        "otlp/grpc with a custom CA and a bearer token",
+			dest:        bearer,
 			trustBundle: true,
-			want: map[string]any{"endpoint": "otel.example.com:4317", "tls.ca_file": secretDir + "otel-ca.crt",
-				"headers.Authorization": "${file:" + secretDir + "otel-authorization}"},
+			want: map[string]any{"endpoint": "otel.example.com:4317", "tls.ca_file": secretDir + secretFile(bearer, "ca.crt"),
+				"headers.Authorization": "${file:" + secretDir + secretFile(bearer, "authorization") + "}"},
 			absent: []string{"tls.include_system_ca_certs_pool", "network"},
 		},
 		{
 			name: "otlp/http with basic authentication",
-			dest: func() v1alpha1.LogDestination {
-				d := destination("otel", v1alpha1.LogProtocolOTLPHTTP, "https://otel.example.com/a$b")
-				d.Auth = v1alpha1.LogAuthBasic
-				return d
-			}(),
-			want: map[string]any{"endpoint": "https://otel.example.com/a$$b", "headers.Authorization": "${file:" + secretDir + "otel-authorization}"},
+			dest: basic,
+			want: map[string]any{"endpoint": "https://otel.example.com/a$$b",
+				"headers.Authorization": "${file:" + secretDir + secretFile(basic, "authorization") + "}"},
 		},
 	}
 	for _, tt := range tests {
@@ -415,12 +420,12 @@ func TestSecretFiles(t *testing.T) {
 	in.TrustBundle = []byte("BUNDLE-PEM")
 	r := render(t, in)
 	want := map[string]string{
-		"siem-ca.crt":          "CUSTOM-CA-PEM",
-		"siem-tls.crt":         "CLIENT-CERT-PEM",
-		"siem-tls.key":         "CLIENT-KEY-PEM",
-		"bearer-authorization": "Bearer s3cr3t-t0ken$$x",
-		"basic-authorization":  "Basic c2hpcHBlcjpwYTU1d29yZA==",
-		"trust-bundle.crt":     "BUNDLE-PEM",
+		secretFile(mtls, "ca.crt"):          "CUSTOM-CA-PEM",
+		secretFile(mtls, "tls.crt"):         "CLIENT-CERT-PEM",
+		secretFile(mtls, "tls.key"):         "CLIENT-KEY-PEM",
+		secretFile(bearer, "authorization"): "Bearer s3cr3t-t0ken$$x",
+		secretFile(basic, "authorization"):  "Basic c2hpcHBlcjpwYTU1d29yZA==",
+		"trust-bundle.crt":                  "BUNDLE-PEM",
 	}
 	if len(r.secret.Data) != len(want) {
 		t.Errorf("secret files %v", keys(r.secret.Data))

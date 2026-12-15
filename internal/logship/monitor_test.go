@@ -155,16 +155,25 @@ func TestSendTest(t *testing.T) {
 	m, _ := newMonitor(t, []client.Object{shippingAppliance(), node("a", "10.0.0.1")}, bodies)
 	ctx := context.Background()
 
-	m.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
-	if err := m.SendTest(ctx, "siem"); err != ErrCollectorNotReady {
-		t.Fatalf("refused: %v", err)
+	dialed := false
+	m.Dial = func(context.Context, string, string) (net.Conn, error) {
+		dialed = true
+		return nil, io.ErrUnexpectedEOF
 	}
-	m.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, io.ErrUnexpectedEOF }
-	if err := m.SendTest(ctx, "siem"); err == nil || err == ErrCollectorNotReady {
-		t.Fatalf("other dial failure: %v", err)
+	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady || dialed {
+		t.Fatalf("before a scrape: %v, dialed %v", err, dialed)
 	}
 
 	m.Scrape(ctx)
+	m.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
+	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady {
+		t.Fatalf("refused: %v", err)
+	}
+	m.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, io.ErrUnexpectedEOF }
+	if err := m.SendTest(ctx, siem); err == nil || err == ErrCollectorNotReady {
+		t.Fatalf("other dial failure: %v", err)
+	}
+
 	server, peer := net.Pipe()
 	got := make(chan string, 1)
 	go func() {
@@ -174,7 +183,7 @@ func TestSendTest(t *testing.T) {
 	}()
 	var addr string
 	m.Dial = func(_ context.Context, _, a string) (net.Conn, error) { addr = a; return server, nil }
-	if err := m.SendTest(ctx, "siem"); err != nil {
+	if err := m.SendTest(ctx, siem); err != nil {
 		t.Fatal(err)
 	}
 	if line := <-got; !strings.Contains(line, `"appliance.test":"siem"`) || addr != "127.0.0.1:5170" {
@@ -187,6 +196,125 @@ func TestSendTest(t *testing.T) {
 	m.Scrape(ctx)
 	if st := m.Status("siem"); !st.TestDelivered {
 		t.Fatalf("after the next scrape %+v, want the test delivered", st)
+	}
+}
+
+// scrape is one scrape's counters of an exporter by node.
+func scrape(id string, byNode map[string]counters) map[string]map[string]counters {
+	out := map[string]map[string]counters{}
+	for node, c := range byNode {
+		out[node] = map[string]counters{id: c}
+	}
+	return out
+}
+
+func TestMonitorStartsOverWhenTheDestinationChanges(t *testing.T) {
+	m, now := newMonitor(t, nil, nil)
+	nodes := []string{"a"}
+	m.update([]v1alpha1.LogDestination{siem}, nodes, scrape(ExporterID(siem), map[string]counters{"a": {sent: 5, dropped: 2}}), nil)
+	if st := m.Status("siem"); st.State != StateDelivering || st.Dropped != 2 {
+		t.Fatalf("before the change %+v, want delivering", st)
+	}
+	moved := siem
+	moved.Endpoint = "other:6514"
+	*now = now.Add(time.Minute)
+	m.update([]v1alpha1.LogDestination{moved}, nodes, scrape(ExporterID(moved), map[string]counters{"a": {}}), nil)
+	if st := m.Status("siem"); st.State != StatePending || st.Dropped != 0 || !st.LastDelivered.IsZero() {
+		t.Fatalf("after an endpoint change %+v, want the old server's state gone", st)
+	}
+}
+
+func TestMonitorKeepsTheCountersOfExistingNodes(t *testing.T) {
+	m, _ := newMonitor(t, nil, nil)
+	id := ExporterID(siem)
+	dests := []v1alpha1.LogDestination{siem}
+	m.update(dests, []string{"a", "b"}, scrape(id, map[string]counters{"a": {sent: 1, dropped: 2}, "b": {sent: 1, dropped: 3}}), nil)
+	m.update(dests, []string{"a", "b"}, scrape(id, map[string]counters{"a": {sent: 1, dropped: 2}}), nil)
+	if st := m.Status("siem"); st.Dropped != 5 || st.Nodes != 2 || st.NodesReporting != 1 {
+		t.Fatalf("with node b unreached %+v, want its counters kept", st)
+	}
+	m.update(dests, []string{"a"}, scrape(id, map[string]counters{"a": {sent: 1, dropped: 2}}), nil)
+	if st := m.Status("siem"); st.Dropped != 2 || st.Nodes != 1 {
+		t.Fatalf("with node b gone %+v, want its counters dropped", st)
+	}
+}
+
+func TestMonitorFailsWhenOneNodeFails(t *testing.T) {
+	m, now := newMonitor(t, nil, nil)
+	id := ExporterID(siem)
+	dests, nodes := []v1alpha1.LogDestination{siem}, []string{"a", "b"}
+	m.update(dests, nodes, scrape(id, map[string]counters{"a": {}, "b": {}}), nil)
+	*now = now.Add(time.Minute)
+	errs := map[string]map[string]string{"a": {id: "dial tcp: connection refused"}, "b": {id: "an old error"}}
+	m.update(dests, nodes, scrape(id, map[string]counters{"a": {}, "b": {sent: 5}}), errs)
+	st := m.Status("siem")
+	if st.State != StateFailing || st.Error != "dial tcp: connection refused" || !st.LastDelivered.Equal(*now) {
+		t.Fatalf("node a erring while b delivers %+v, want failing with a's error", st)
+	}
+	*now = now.Add(time.Minute)
+	m.update(dests, nodes, scrape(id, map[string]counters{"a": {sendFailed: 1}, "b": {sent: 9}}), nil)
+	if st := m.Status("siem"); st.State != StateFailing || st.Error != "dial tcp: connection refused" || !st.LastDelivered.Equal(*now) {
+		t.Fatalf("node a's failed counter rising while b delivers %+v, want failing", st)
+	}
+	m.update(dests, nodes, scrape(id, map[string]counters{"a": {sent: 1, sendFailed: 1}, "b": {sent: 9}}), nil)
+	if st := m.Status("siem"); st.State != StateDelivering {
+		t.Fatalf("both nodes well %+v, want delivering", st)
+	}
+}
+
+func TestSendTestNeedsEveryCollectorReady(t *testing.T) {
+	m, _ := newMonitor(t, nil, nil)
+	dialed := 0
+	m.Dial = func(context.Context, string, string) (net.Conn, error) { dialed++; return nil, syscall.ECONNREFUSED }
+	ctx := context.Background()
+	id := ExporterID(siem)
+	dests := []v1alpha1.LogDestination{siem}
+
+	partial := scrape(id, map[string]counters{"a": {}})
+	partial["b"] = map[string]counters{"syslog/siem-00000000": {}}
+	m.update(dests, []string{"a", "b"}, partial, nil)
+	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady || dialed != 0 {
+		t.Fatalf("with node b on an older config: %v, dialed %d", err, dialed)
+	}
+	m.update(dests, []string{"a", "b", "c"}, scrape(id, map[string]counters{"a": {}, "b": {}}), nil)
+	moved := siem
+	moved.Endpoint = "other:6514"
+	if err := m.SendTest(ctx, moved); err != ErrCollectorNotReady || dialed != 0 {
+		t.Fatalf("for a destination changed since the scrape: %v, dialed %d", err, dialed)
+	}
+	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady || dialed != 1 {
+		t.Fatalf("with every reached node ready: %v, dialed %d, want the collector dialed", err, dialed)
+	}
+	m.update(dests, []string{"a"}, nil, nil)
+	if err := m.SendTest(ctx, siem); err != ErrCollectorNotReady || dialed != 1 {
+		t.Fatalf("with no node reached: %v, dialed %d", err, dialed)
+	}
+}
+
+func TestCollectorErrorsByNode(t *testing.T) {
+	m, _ := newMonitor(t, nil, nil)
+	pod := func(name, node string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: name, Labels: map[string]string{"app.kubernetes.io/name": Name}},
+			Spec:       corev1.PodSpec{NodeName: node},
+		}
+	}
+	kube := kubefake.NewSimpleClientset(pod("log-collector-a", "a"), pod("log-collector-b", "b"))
+	// The fake log request does not name its pod, so each read logs another error of the same exporter.
+	reads := 0
+	kube.PrependReactor("get", "pods", func(a ktesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		reads++
+		line := `{"level":"error","otelcol.component.id":"syslog/x","error":"error ` + strconv.Itoa(reads) + `"}`
+		return true, &runtime.Unknown{Raw: []byte(line + "\n")}, nil
+	})
+	m.Kube = kube
+	got := m.collectorErrors(context.Background())
+	if len(got) != 2 || len(got["a"]) != 1 || len(got["b"]) != 1 || got["a"]["syslog/x"] == "" ||
+		got["b"]["syslog/x"] == "" || got["a"]["syslog/x"] == got["b"]["syslog/x"] {
+		t.Fatalf("errors %v, want each pod's under its node", got)
 	}
 }
 
@@ -208,7 +336,7 @@ func TestMonitorFollowsCollectorErrors(t *testing.T) {
 	m, _ := newMonitor(t, []client.Object{shippingAppliance(), node("a", "10.0.0.1")}, bodies)
 	kube := kubefake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 		Namespace: Namespace, Name: "log-collector-x", Labels: map[string]string{"app.kubernetes.io/name": Name},
-	}})
+	}, Spec: corev1.PodSpec{NodeName: "a"}})
 	var containers []string
 	kube.PrependReactor("get", "pods", func(a ktesting.Action) (bool, runtime.Object, error) {
 		if a.GetSubresource() != "log" {

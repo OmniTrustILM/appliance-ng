@@ -43,7 +43,7 @@ const putBackTimeout = 10 * time.Second
 // LogShipping reports how forwarding to the log destinations goes and sends test records.
 type LogShipping interface {
 	Status(name string) logship.Status
-	SendTest(ctx context.Context, name string) error
+	SendTest(ctx context.Context, d v1alpha1.LogDestination) error
 }
 
 // logDestinationName is the form of a destination's name, which ends up in the collector's component names.
@@ -144,7 +144,10 @@ func (s *Server) PutLogDestination(ctx context.Context, req PutLogDestinationReq
 	if err != nil {
 		return nil, err
 	}
-	sameServer := exists && previous.Protocol == spec.Protocol && previous.Endpoint == spec.Endpoint
+	// A save that stopped between the Secret and the destination leaves a Secret for another server: its
+	// credentials are kept only when both still name this one.
+	sameServer := exists && previous.Server() == spec.Server() &&
+		string(secretValue(stored, v1alpha1.LogSecretServer)) == spec.Server()
 	data, ferr := destinationSecretData(&spec, req.Body, stored, sameServer)
 	if ferr != nil {
 		return PutLogDestination400JSONResponse{BadRequestJSONResponse: badRequestField(ferr.field, ferr.message)}, nil
@@ -218,13 +221,14 @@ func (s *Server) TestLogDestination(ctx context.Context, req TestLogDestinationR
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := a.Spec.LogDestination(req.Name); !ok {
+	dest, ok := a.Spec.LogDestination(req.Name)
+	if !ok {
 		return TestLogDestination404JSONResponse{NotFoundJSONResponse: destinationNotFound}, nil
 	}
 	if s.deps.LogShipping == nil {
 		return TestLogDestination409JSONResponse{ConflictJSONResponse: collectorNotReady}, nil
 	}
-	if err := s.deps.LogShipping.SendTest(ctx, req.Name); err != nil {
+	if err := s.deps.LogShipping.SendTest(ctx, dest); err != nil {
 		if errors.Is(err, logship.ErrCollectorNotReady) {
 			return TestLogDestination409JSONResponse{ConflictJSONResponse: collectorNotReady}, nil
 		}
