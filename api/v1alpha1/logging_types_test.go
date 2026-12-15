@@ -76,3 +76,39 @@ func TestSetAndRemoveDebug(t *testing.T) {
 		t.Fatal("nothing to remove without spec.logging")
 	}
 }
+
+func TestLogDestinations(t *testing.T) {
+	var s ApplianceSpec
+	if s.ShipsLogs() || s.RemoveLogDestination("siem") {
+		t.Fatal("no spec.logging: nothing shipped, nothing to remove")
+	}
+	if _, ok := s.LogDestination("siem"); ok {
+		t.Fatal("no destination without spec.logging")
+	}
+	s.SetLogDestination(LogDestination{Name: "siem", Protocol: LogProtocolSyslog})
+	s.SetLogDestination(LogDestination{Name: "otel", Protocol: LogProtocolOTLPGRPC})
+	s.SetLogDestination(LogDestination{Name: "siem", Protocol: LogProtocolOTLPHTTP})
+	if d, ok := s.LogDestination("siem"); !ok || d.Protocol != LogProtocolOTLPHTTP || len(s.Logging.Destinations) != 2 {
+		t.Fatalf("destinations %v, want siem replaced in place", s.Logging.Destinations)
+	}
+	if _, ok := s.LogDestination("other"); ok {
+		t.Fatal("unknown destination found")
+	}
+	s.SetDebug(DebugILM, time.Now().Add(time.Hour))
+	if !s.RemoveLogDestination("siem") || !s.RemoveLogDestination("otel") || s.Logging == nil || s.ShipsLogs() {
+		t.Fatalf("removing every destination keeps debug entries: %v", s.Logging)
+	}
+	s.SetLogDestination(LogDestination{Name: "siem"})
+	if !s.RemoveDebug(DebugILM) || s.Logging == nil || !s.ShipsLogs() {
+		t.Fatal("removing the last debug entry keeps the destinations")
+	}
+	if s.RemoveExpiredDebug(time.Now()); s.Logging == nil {
+		t.Fatal("expiry keeps the destinations")
+	}
+	if !s.RemoveLogDestination("siem") || s.Logging != nil {
+		t.Fatal("the last removal drops spec.logging")
+	}
+	if DestinationSecretName("siem") != "log-destination-siem" {
+		t.Fatal("secret name")
+	}
+}

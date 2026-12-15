@@ -50,6 +50,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
+	"github.com/OmniTrustILM/appliance-ng/internal/logship"
 	"github.com/OmniTrustILM/appliance-ng/internal/manager"
 	"github.com/OmniTrustILM/appliance-ng/internal/nodeconfig"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
@@ -82,6 +83,8 @@ const (
 	postgresImage = "ghcr.io/cloudnative-pg/postgresql:18"
 	// busyboxImage is the image of the NFS backup target's pod, as release.yaml lists it.
 	busyboxImage = "docker.io/library/busybox:1.38.0"
+	// logShippingInterval is how often the leader reads the log collectors' counters.
+	logShippingInterval = 30 * time.Second
 )
 
 // logLevel is the level of the manager's log, raised to debug while the Appliance asks for it.
@@ -264,6 +267,15 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 		return err
 	}
 
+	// The leader reads the log collectors' counters and errors on every node; never through a proxy.
+	shipping := &logship.Monitor{
+		Reader: mgr.GetClient(), Kube: kubeClient, Log: log, Now: time.Now, Interval: logShippingInterval,
+		HTTP: &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}, Dial: (&net.Dialer{}).DialContext,
+	}
+	if err := mgr.Add(manager.OnLeader(shipping.Run)); err != nil {
+		return fmt.Errorf("add the log shipping status: %w", err)
+	}
+
 	api := apiserver.NewServer(apiserver.Deps{
 		Client:     mgr.GetClient(),
 		Reader:     mgr.GetAPIReader(),
@@ -282,17 +294,18 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 			db.Image = postgres
 			return backup.CheckExternal(ctx, direct, cfg, db, username, password, ca)
 		},
-		ILM:        manager.ILMClient(mgr.GetClient(), mgr.GetAPIReader(), identity),
-		Updates:    ops.loader,
-		Finder:     ops.finder,
-		UpdatesDir: filepath.Join(data, updatesDir),
-		Platform:   ops.jobs,
-		Address:    ops.addresses,
-		Joins:      ops.joins,
-		Actions:    ops.actions,
-		Hsm:        hsm.Tester{Reader: mgr.GetAPIReader(), Forward: hsmForward(cfg)},
-		AddonSteps: stepNames(reconciler),
-		Support:    collector,
+		ILM:         manager.ILMClient(mgr.GetClient(), mgr.GetAPIReader(), identity),
+		Updates:     ops.loader,
+		Finder:      ops.finder,
+		UpdatesDir:  filepath.Join(data, updatesDir),
+		Platform:    ops.jobs,
+		Address:     ops.addresses,
+		Joins:       ops.joins,
+		Actions:     ops.actions,
+		Hsm:         hsm.Tester{Reader: mgr.GetAPIReader(), Forward: hsmForward(cfg)},
+		AddonSteps:  stepNames(reconciler),
+		Support:     collector,
+		LogShipping: shipping,
 	})
 	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, peers); err != nil {
 		return err

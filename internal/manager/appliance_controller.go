@@ -53,6 +53,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
+	"github.com/OmniTrustILM/appliance-ng/internal/logship"
 	"github.com/OmniTrustILM/appliance-ng/internal/peer"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
@@ -171,13 +172,14 @@ const (
 	auditSuccess          = "success"
 )
 
-// CacheOptions limits the informer cache of Secrets and Leases to the system namespace: the reconciler reads only the
-// Secrets the Appliance references there, the peer lookups only the leader election Lease, and the manager's RBAC
+// CacheOptions limits the informer cache of Secrets to the system namespace and the log collector's, and that of
+// Leases to the system namespace: the reconciler reads only the Secrets the Appliance references there and applies the
+// collector's, the peer lookups only the leader election Lease, and the manager's RBAC
 // grants no cluster-wide read of either.
 func CacheOptions() cache.Options {
 	system := map[string]cache.Config{SystemNamespace: {}}
 	return cache.Options{ByObject: map[client.Object]cache.ByObject{
-		&corev1.Secret{}:        {Namespaces: system},
+		&corev1.Secret{}:        {Namespaces: map[string]cache.Config{SystemNamespace: {}, logship.Namespace: {}}},
 		&coordinationv1.Lease{}: {Namespaces: system},
 	}}
 }
@@ -303,6 +305,14 @@ func (r *ApplianceReconciler) reconcile(ctx context.Context, a *v1alpha1.Applian
 		setCondition(a, v1alpha1.ConditionAddonsReady, metav1.ConditionFalse, reasonFailed, messageAddonsFailed)
 		return ctrl.Result{}, err
 	}
+	// Forwarding stops with the last destination at once, without waiting for the add-ons or a system update.
+	if !a.Spec.ShipsLogs() {
+		err := r.deleteLogCollector(ctx)
+		setLogShippingCondition(a, err)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	progress, updateHeld, err := r.addonsProgress(ctx, a)
 	if errors.Is(err, errBundleMissing) {
 		setCondition(a, v1alpha1.ConditionAddonsReady, metav1.ConditionFalse, reasonBundleMissing, messageBundleMissing)
@@ -318,7 +328,17 @@ func (r *ApplianceReconciler) reconcile(ctx context.Context, a *v1alpha1.Applian
 		return ctrl.Result{RequeueAfter: addonsRequeue}, nil
 	}
 	setAddonsReady(a, updateHeld)
+	// Log shipping does not wait for the platform; while a system update holds the add-on pass it is left as
+	// applied, like the CBOM repository.
+	var shipErr error
+	if !updateHeld && a.Spec.ShipsLogs() {
+		shipErr = r.reconcileLogShipping(ctx, a)
+		setLogShippingCondition(a, shipErr)
+	}
 	if a.Spec.Platform == nil {
+		if shipErr != nil {
+			return ctrl.Result{}, shipErr
+		}
 		return requeue(certificate), nil
 	}
 	// The CBOM repository runs apart from the operator, also while a restore writes the stored CBOMs back; its failure
@@ -330,7 +350,7 @@ func (r *ApplianceReconciler) reconcile(ctx context.Context, a *v1alpha1.Applian
 		setCBOMCondition(a, cbomErr)
 	}
 	result, err := r.reconcileOperated(ctx, a, certificate, updateHeld)
-	if err = errors.Join(err, cbomErr); err != nil {
+	if err = errors.Join(err, cbomErr, shipErr); err != nil {
 		return ctrl.Result{}, err
 	}
 	return result, nil

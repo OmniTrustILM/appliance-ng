@@ -230,7 +230,7 @@ func TestGetAppliance(t *testing.T) {
 	if len(got.Registries) != 2 || !got.Registries[0].CredentialsSet || got.Registries[1].CredentialsSet {
 		t.Errorf("registries = %+v", got.Registries)
 	}
-	if m := got.Mail; m == nil || !m.PasswordSet || m.Username == nil || *m.Username != "mailer" || m.Port != 587 || m.Security != Starttls {
+	if m := got.Mail; m == nil || !m.PasswordSet || m.Username == nil || *m.Username != "mailer" || m.Port != 587 || m.Security != MailSecurityStarttls {
 		t.Errorf("mail = %+v", got.Mail)
 	}
 	if p := got.Platform; p == nil || *p.HostName != "ilm.example.com" || *p.IlmVersion != "2.20.0" || len(p.Components) != 1 {

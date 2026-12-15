@@ -64,7 +64,7 @@ func TestMailPasswordWriteOnly(t *testing.T) {
 	}
 	var got MailState
 	decode(t, rec, &got)
-	want := MailSettings{Host: "smtp.example.com", Port: 587, Security: Starttls, From: "ilm@example.com", Username: ptr("mailer"), PasswordSet: true}
+	want := MailSettings{Host: "smtp.example.com", Port: 587, Security: MailSecurityStarttls, From: "ilm@example.com", Username: ptr("mailer"), PasswordSet: true}
 	if got.Mail == nil || *got.Mail.Username != *want.Username || got.Mail.Host != want.Host || got.Mail.Port != want.Port ||
 		got.Mail.Security != want.Security || got.Mail.From != want.From || !got.Mail.PasswordSet {
 		t.Errorf("mail %+v, want %+v", got.Mail, want)
@@ -104,7 +104,7 @@ func TestMailValidates(t *testing.T) {
 	wantStatus(t, rec, http.StatusBadRequest)
 	wantField(t, rec.Body.Bytes(), "port", "port")
 	m = validMail()
-	m.Security = None
+	m.Security = MailSecurityNone
 	rec = h.request(http.MethodPut, pathMail, m, s)
 	wantStatus(t, rec, http.StatusBadRequest)
 	wantField(t, rec.Body.Bytes(), "username", "starttls or tls")

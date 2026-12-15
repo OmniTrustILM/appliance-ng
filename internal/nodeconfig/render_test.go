@@ -619,3 +619,99 @@ func TestRenderWorkerMirrorsVotingNodes(t *testing.T) {
 		t.Errorf("mirror TLS for %v, want the voting node's zot %v", names, want)
 	}
 }
+
+// TestRenderForwardsKernelLogWhileShippingLogs: the kernel log goes to the log collector on the node's loopback only
+// while a log destination exists; its kind is managed, so the document is removed with the last destination.
+func TestRenderForwardsKernelLogWhileShippingLogs(t *testing.T) {
+	if !slices.Contains(nodeconfig.Kinds, runtime.KmsgLogKind) {
+		t.Fatalf("kinds %v lack %s, so the document would never be removed", nodeconfig.Kinds, runtime.KmsgLogKind)
+	}
+	a := appliance()
+	if got := kinds(render(t, a, nodeconfig.Node{IP: nodeIP, Link: runningLink()})); slices.Contains(got, runtime.KmsgLogKind) {
+		t.Fatalf("kinds %v without a log destination", got)
+	}
+
+	a.Spec.Logging = &v1alpha1.LoggingSpec{Destinations: []v1alpha1.LogDestination{{Name: "siem", Protocol: v1alpha1.LogProtocolSyslog, Endpoint: "siem.example.com:6514"}}}
+	docs := render(t, a, nodeconfig.Node{IP: nodeIP, Link: runningLink()})
+	var kmsg *runtime.KmsgLogV1Alpha1
+	for _, doc := range docs {
+		if d, ok := doc.(*runtime.KmsgLogV1Alpha1); ok {
+			kmsg = d
+		}
+	}
+	if kmsg == nil {
+		t.Fatalf("kinds %v, want %s while shipping logs", kinds(docs), runtime.KmsgLogKind)
+	}
+	if kmsg.Name() != "appliance" || kmsg.KmsgLogURL.String() != "tcp://127.0.0.1:5170/" {
+		t.Errorf("kernel log %q to %q, want appliance to tcp://127.0.0.1:5170/", kmsg.Name(), kmsg.KmsgLogURL.String())
+	}
+	if _, err := withDocuments(t, generated(t), docs).ValidateAsClient(metalMode{}, validation.WithStrict()); err != nil {
+		t.Fatalf("the configuration with the kernel log forwarding does not validate: %v", err)
+	}
+}
+
+// TestLogForwardingPatch: through Talos's own patcher the patch sets the service logs' only destination to the log
+// collector, replacing any other, and removes every destination when logs are no longer shipped; once the
+// configuration forwards as asked, there is no patch.
+func TestLogForwardingPatch(t *testing.T) {
+	cfg := generated(t)
+	if patch := nodeconfig.LogForwardingPatch(cfg.Documents(), false); patch != nil {
+		t.Fatalf("patch %q for a node that forwards nothing", patch)
+	}
+	cfg = applyPatch(t, cfg, nodeconfig.LogForwardingPatch(cfg.Documents(), true))
+	wantDestinations(t, cfg, "tcp://127.0.0.1:5170/")
+	if patch := nodeconfig.LogForwardingPatch(cfg.Documents(), true); patch != nil {
+		t.Errorf("patch %q for a node that forwards already", patch)
+	}
+
+	// A destination set past the manager is replaced, not kept next to the collector.
+	cfg = applyPatch(t, cfg, []byte("machine:\n  logging:\n    destinations:\n      - endpoint: tcp://192.0.2.99:5170/\n        format: json_lines\n"))
+	wantDestinations(t, cfg, "tcp://127.0.0.1:5170/", "tcp://192.0.2.99:5170/")
+	cfg = applyPatch(t, cfg, nodeconfig.LogForwardingPatch(cfg.Documents(), true))
+	wantDestinations(t, cfg, "tcp://127.0.0.1:5170/")
+
+	cfg = applyPatch(t, cfg, nodeconfig.LogForwardingPatch(cfg.Documents(), false))
+	wantDestinations(t, cfg)
+	if patch := nodeconfig.LogForwardingPatch(cfg.Documents(), false); patch != nil {
+		t.Errorf("patch %q for a node that no longer forwards", patch)
+	}
+	if patch := nodeconfig.LogForwardingPatch(nil, true); patch != nil {
+		t.Errorf("patch %q without the v1alpha1 document", patch)
+	}
+}
+
+// applyPatch applies patch to cfg as Talos does and checks that the result validates.
+func applyPatch(t *testing.T, cfg coreconfig.Provider, patch []byte) coreconfig.Provider {
+	t.Helper()
+	p, err := configpatcher.LoadPatch(patch)
+	if err != nil {
+		t.Fatalf("load patch %q: %v", patch, err)
+	}
+	out, err := configpatcher.Apply(configpatcher.WithConfig(cfg), []configpatcher.Patch{p})
+	if err != nil {
+		t.Fatalf("apply patch %q: %v", patch, err)
+	}
+	patched, err := out.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := patched.ValidateAsClient(metalMode{}, validation.WithStrict()); err != nil {
+		t.Fatalf("the patched configuration does not validate: %v", err)
+	}
+	return patched
+}
+
+// wantDestinations checks the endpoints of the service log destinations of cfg, each as JSON lines.
+func wantDestinations(t *testing.T, cfg coreconfig.Provider, want ...string) {
+	t.Helper()
+	var got []string
+	for _, d := range cfg.Machine().Logging().Destinations() {
+		if d.Format() != "json_lines" {
+			t.Errorf("destination %s format %q, want json_lines", d.Endpoint(), d.Format())
+		}
+		got = append(got, d.Endpoint().String())
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("service log destinations %v, want %v", got, want)
+	}
+}

@@ -423,7 +423,8 @@ func (e *Engine) restoreAppliance(ctx context.Context, j *job) error {
 		}
 		spec := *restored.DeepCopy()
 		spec.Cluster = a.Spec.Cluster
-		// Debug logging belongs to the running appliance: a backup taken during it must not turn it on again.
+		// Logging belongs to the running appliance: a backup taken during debug logging must not turn it on again,
+		// and the backup holds no log destination's Secret.
 		spec.Logging = a.Spec.Logging
 		if spec.Platform == nil {
 			spec.Platform = &v1alpha1.PlatformSpec{}

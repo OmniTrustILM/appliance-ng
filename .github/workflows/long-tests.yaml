@@ -118,7 +118,7 @@ jobs:
       CONTAINER_REGISTRY_PASSWORD: ${{ secrets.CONTAINER_REGISTRY_PASSWORD }}
 
   # Loads the platform bundle signed with the build's throw-away key offline; the images of a calling run trust only
-  # cosign.pub, so this job needs the build here.
+  # cosign.pub, so this job needs the build here. It also forwards the logs to receivers on the host.
   bundle-load:
     name: bundle load
     needs: build
@@ -158,10 +158,10 @@ jobs:
       - name: Install the boot test tools
         uses: ./.github/actions/boot-test-tools
 
-      - name: Bundle load test
+      - name: Bundle load and log shipping test
         run: |
           mkdir -p out
-          BUNDLE=1 make boot-test MEDIA=iso ARCH=amd64 2>&1 | tee out/boot-test.log
+          BUNDLE=1 LOGSHIP=1 make boot-test MEDIA=iso ARCH=amd64 2>&1 | tee out/boot-test.log
 
       - name: Upload failure logs
         if: failure()

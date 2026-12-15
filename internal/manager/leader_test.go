@@ -1,8 +1,11 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -255,7 +258,8 @@ func TestLeaderStopsWritingWhenLeaseLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fencedLog := FencedAudit{Log: log, Lease: lease}
+	var stdout bytes.Buffer
+	fencedLog := FencedAudit{Log: log, Lease: lease, Stdout: slog.New(slog.NewJSONHandler(&stdout, nil))}
 	if err := fencedLog.Write(audit.Entry{Action: "backup"}); err != nil {
 		t.Fatalf("the leader's audit entry: %v", err)
 	}
@@ -280,6 +284,10 @@ func TestLeaderStopsWritingWhenLeaseLost(t *testing.T) {
 	}
 	if entries, _, err := log.Page("", 10); err != nil || len(entries) != 1 {
 		t.Errorf("audit log %v, %v, want the leader's entry only", entries, err)
+	}
+	if lines := strings.Split(strings.TrimSpace(stdout.String()), "\n"); len(lines) != 1 ||
+		!strings.Contains(lines[0], `"log.type":"audit"`) || !strings.Contains(lines[0], `"action":"backup"`) {
+		t.Errorf("stdout %q, want the leader's entry only, marked as audit", stdout.String())
 	}
 	if _, err := access(ctx); !errors.Is(err, ErrNotLeader) || dialled != 1 {
 		t.Errorf("a stale leader reaches Talos: %v, dialled %d", err, dialled)

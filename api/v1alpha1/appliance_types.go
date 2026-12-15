@@ -26,6 +26,9 @@ const (
 	// ConditionCBOMRepositoryApplied reports whether the CBOM repository and its store are applied; it is absent
 	// while the repository was never chosen.
 	ConditionCBOMRepositoryApplied = "CBOMRepositoryApplied"
+	// ConditionLogShippingApplied reports whether the log collector is applied; it is absent while no log destination
+	// exists.
+	ConditionLogShippingApplied = "LogShippingApplied"
 	// ConditionAdminCertificateRegistered reports whether ILM's administrator holds the certificate the console hands
 	// out; it is absent while there is none or ILM has no administrator to give it to.
 	ConditionAdminCertificateRegistered = "AdminCertificateRegistered"

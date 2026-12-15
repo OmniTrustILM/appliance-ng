@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -456,11 +457,22 @@ func (n fencedNode) fenced(call func() error) error {
 type FencedAudit struct {
 	*audit.Log
 	Lease *Lease
+	// Stdout receives every written entry as a log record marked log.type=audit, so that log forwarding ships the
+	// audit once, from the leader; nil is slog's default logger.
+	Stdout *slog.Logger
 }
 
-// Write appends e unless Check fails.
+// Write appends e unless Check fails, and then logs it.
 func (a FencedAudit) Write(e audit.Entry) error {
-	return a.Lease.Fenced(func() error { return a.Log.Write(e) })
+	if err := a.Lease.Fenced(func() error { return a.Log.Write(e) }); err != nil {
+		return err
+	}
+	logger := a.Stdout
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Info("audit", "log.type", "audit", "audit", e)
+	return nil
 }
 
 // electedRunnable is a runnable that runs on the leader only, or on every manager.

@@ -274,20 +274,21 @@ func (r *NodeReconciler) clusterInputs(ctx context.Context, a *v1alpha1.Applianc
 }
 
 // configure brings tn, the node of entry with the Kubernetes node kn, in line with the Appliance: it replaces the
-// documents of its running machine configuration that differ and sets the node-loss detection timings it lacks. It
-// returns the reason of the NodeConfigured condition for the node and whether its mirrors wait for zot.
+// documents of its running machine configuration that differ, forwards its service logs to the log collector while
+// logs are shipped and sets the node-loss detection timings it lacks. It returns the reason of the NodeConfigured
+// condition for the node and whether its mirrors wait for zot.
 func (r *NodeReconciler) configure(ctx context.Context, a *v1alpha1.Appliance, tn talos.Node, kn *corev1.Node, entry *v1alpha1.ClusterNode, in clusterInputs) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
 	logger := log.FromContext(ctx).WithValues("node", kn.Name)
 	ctx = log.IntoContext(ctx, logger)
-	all, err := tn.Documents(ctx, slices.Concat(nodeconfig.Kinds, nodeconfig.NodeDetectionKinds)...)
+	all, err := tn.Documents(ctx, slices.Concat(nodeconfig.Kinds, nodeconfig.NodeDetectionKinds, nodeconfig.LogForwardingKinds)...)
 	if err != nil {
 		logger.Error(err, "could not read the running node settings")
 		return reasonFailed, false, err
 	}
 	running := slices.DeleteFunc(slices.Clone(all), func(d configdoc.Document) bool {
-		return slices.Contains(nodeconfig.NodeDetectionKinds, d.Kind())
+		return !slices.Contains(nodeconfig.Kinds, d.Kind())
 	})
 	voting := entry.Voting()
 	zot, err := r.registry(ctx, running)
@@ -312,6 +313,9 @@ func (r *NodeReconciler) configure(ctx context.Context, a *v1alpha1.Appliance, t
 		return reasonInvalid, false, nil
 	}
 	if err := r.replace(ctx, a, tn, kn, running, rendered); err != nil {
+		return reasonFailed, false, err
+	}
+	if err := setLogForwarding(ctx, tn, all, a.Spec.ShipsLogs()); err != nil {
 		return reasonFailed, false, err
 	}
 	if err := setNodeDetection(ctx, tn, kn.Name, all, voting, in.controlPlanes); err != nil {
@@ -349,6 +353,22 @@ func (r *NodeReconciler) replace(ctx context.Context, a *v1alpha1.Appliance, tn 
 	logger.Info("node settings applied", "documents", documentIDs(replace), "removed", remove, "rebootRequired", reboot)
 	r.remember(kn.Name, rendered)
 	r.reportDrift(ctx, a, kn.Name, drifted)
+	return nil
+}
+
+// setLogForwarding makes tn, whose running documents are running, forward its service logs to the log collector on
+// the node itself with forward, and stop forwarding them without. Nothing is applied when it already does so; the
+// change needs no reboot.
+func setLogForwarding(ctx context.Context, tn talos.Node, running []configdoc.Document, forward bool) error {
+	patch := nodeconfig.LogForwardingPatch(running, forward)
+	if patch == nil {
+		return nil
+	}
+	if err := tn.PatchConfig(ctx, patch); err != nil {
+		log.FromContext(ctx).Error(err, "could not change the forwarding of the node's service logs", "forward", forward)
+		return err
+	}
+	log.FromContext(ctx).Info("forwarding of the node's service logs changed", "forward", forward)
 	return nil
 }
 

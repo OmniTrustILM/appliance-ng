@@ -507,6 +507,43 @@ shows them as they are.
 ILM 2.20 and later log one JSON object per line in the Elastic Common Schema (`ecs`) format, with a stack trace in the
 same record as its message.
 
+### Log forwarding
+
+The Logging page's "Log forwarding" card sends the appliance's logs to up to two destinations of your own, such as a
+SIEM or a central log system. Select "Add destination" and choose:
+
+- the protocol: Syslog (RFC 5424 over TCP with TLS), OTLP/gRPC or OTLP/HTTP. The endpoint is `host:port` for syslog
+  and OTLP/gRPC (`siem.example.com:6514`, `otel.example.com:4317`) and an `https://` URL for OTLP/HTTP;
+- "What to send": "Everything" (the default) or "Audit only";
+- the "Server CA": the appliance's trusted CAs (the Trusted CAs page and the public CAs), or a CA certificate for this
+  destination;
+- optionally a client certificate and its key, for mutual TLS;
+- for OTLP, the credentials: none, a bearer token, or a user name and password.
+
+TLS is always on. Keys, tokens and passwords are stored in a Secret and never shown again; leave a field empty to keep
+the stored value. A key, token or password must be entered again when the protocol or endpoint changes.
+
+"Everything" sends the logs of every container on every node, the logs of the Talos services and the kernel, and the
+appliance's audit log. "Audit only" sends the appliance's audit records and ILM's audit records. ILM's audit records
+need ILM's audit log output set to console (or all) in ILM's platform settings; ILM does not print the audit records
+of its scheduled jobs. Keycloak events are not included. OTLP records carry the appliance's name and version and the
+node they come from; syslog records carry the node as their host name.
+
+"Save and test" saves the destination and sends a test record through the collector to it. The row then shows
+"Testing…" and "Test delivered", and afterwards "Delivering" with the time of the last delivery, or the collector's
+last error. OTLP uses the proxy of the Node page when one is set; syslog always connects directly.
+
+The first destination starts a log collector (the OpenTelemetry Collector) on every node; removing the last one stops
+it. While a destination cannot be reached, each node buffers up to 512 MB of records for it on its data volume and
+delivers them once the destination is back. When the buffer is full, the newest records for that destination are
+dropped and the row shows "Buffer full, newest records dropped" with their number; the other destination is not
+affected. Changing a destination's endpoint or "What to send" starts a new buffer and drops what the old one held.
+While it runs, the collector reports its counters (no log content) on port 8890 of each node's address, where the
+active manager reads them.
+
+Backups do not hold the destinations or their credentials: a restore keeps the destinations the appliance has, and a
+new appliance restored from a backup needs them added again.
+
 ### When the console is down
 
 Use the recovery kit. Its talosconfig reaches the Talos API on port 50000:
@@ -560,6 +597,13 @@ With `RESTORE=1` the first VM also creates an ILM group and stores a CBOM in the
 second VM then restores that backup under another ILM host name and the test checks, with the first VM's ILM
 administrator certificate, that the group and the CBOM are back and that Keycloak accepts the restored client. It
 prints `PASS <seconds> restored <seconds>`.
+
+With `LOGSHIP=1` the test runs a TLS syslog and an OTLP/HTTP receiver on the host and adds two log destinations: syslog
+with "Everything" and OTLP/HTTP with "Audit only" and a bearer token drawn for the run, both trusting a CA the test
+makes. Syslog must receive its test record, a container's, a Talos and an audit record, and OTLP its test record and
+audit records only. The test then stops the receivers, makes audit entries, starts them again and waits until those
+entries arrive at both, and finally removes both destinations and waits until the collector is gone. No answer, audit
+entry or serial log may hold the token. The PASS line ends with `logship <seconds>`.
 
 With `SYSTEM_UPDATE=1` the VM boots the qcow2 of a previous release, installs the system bundle of the checked-out
 code from the console and checks that the appliance runs the new versions with its data intact. It then power-cycles
