@@ -2818,7 +2818,7 @@ spec:
       # hands it to the manager's user before the manager starts.
       initContainers:
         - name: data-owner
-          image: docker.io/library/busybox:latest
+          image: docker.io/library/busybox:1.38.0
           imagePullPolicy: IfNotPresent
           command: [sh, -c, "chown 65532:65532 /data && chmod 0700 /data"]
           securityContext:

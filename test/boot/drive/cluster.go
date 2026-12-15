@@ -83,7 +83,7 @@ const (
 	proxyPort      = 8080
 	proxyPage      = "reached"
 	// proxyImage is the image the release pins by digest, which the appliance mirrors.
-	proxyImage = "busybox"
+	proxyImage = "docker.io/library/busybox:1.38.0"
 	// proxyTimeout bounds the start of the pod and each fetch through an API server.
 	proxyTimeout = 5 * time.Minute
 
