@@ -258,6 +258,9 @@ func (r *ApplianceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 		r.Schedule.Sync(targets)
 	}
+	if err := r.expireDebug(ctx, a); err != nil {
+		return ctrl.Result{}, err
+	}
 	before := a.Status.DeepCopy()
 	r.setReleaseVersions(a)
 	r.setDataVolume(ctx, a)
@@ -266,7 +269,7 @@ func (r *ApplianceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if serr := r.writeStatus(ctx, a, before); serr != nil {
 		return ctrl.Result{}, errors.Join(err, serr)
 	}
-	return result, err
+	return r.untilDebugEnds(result, a), err
 }
 
 // removeExpiredAccess revokes the issued kubeconfigs that expired and drops the records of expired talosconfigs. A
@@ -414,9 +417,6 @@ func setAddonsReady(a *v1alpha1.Appliance, updateHeld bool) {
 // which updateHeld tells, every reconcile only checks the steps that were applied and the next one after it applies
 // them all.
 func (r *ApplianceReconciler) addonsProgress(ctx context.Context, a *v1alpha1.Appliance) (progress addons.Progress, updateHeld bool, err error) {
-	if r.now == nil {
-		r.now = time.Now
-	}
 	live, err := r.liveStatus(ctx)
 	if err != nil {
 		return addons.Progress{}, false, err
@@ -430,7 +430,7 @@ func (r *ApplianceReconciler) addonsProgress(ctx context.Context, a *v1alpha1.Ap
 		return addons.Progress{}, false, err
 	}
 	if r.passed && a.Generation == r.passedGen && held == r.passedHeld && operator == r.passedOperator &&
-		r.now().Sub(r.passedAt) < resync {
+		r.clock().Sub(r.passedAt) < resync {
 		progress, err = addons.Check(ctx, r.Cluster, r.Steps)
 		return progress, false, err
 	}
@@ -447,7 +447,7 @@ func (r *ApplianceReconciler) addonsProgress(ctx context.Context, a *v1alpha1.Ap
 	}
 	r.passed = err == nil && progress.Done
 	if r.passed {
-		r.passedAt, r.passedGen, r.passedHeld, r.passedOperator = r.now(), a.Generation, held, operator
+		r.passedAt, r.passedGen, r.passedHeld, r.passedOperator = r.clock(), a.Generation, held, operator
 		keepKnown(&a.Status.Versions.Operator, operator)
 	}
 	return progress, false, err

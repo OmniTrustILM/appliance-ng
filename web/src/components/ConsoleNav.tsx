@@ -18,6 +18,7 @@ export const consoleLinks = [
   { to: '/updates', label: 'Updates' },
   { to: '/system', label: 'System' },
   { to: '/audit', label: 'Audit log' },
+  { to: '/logging', label: 'Logging' },
 ] as const;
 
 /** The console menu: a row under the top bar that scrolls sideways on a narrow screen. */

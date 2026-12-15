@@ -16,6 +16,27 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for DebugComponentName.
+const (
+	Ilm      DebugComponentName = "ilm"
+	Keycloak DebugComponentName = "keycloak"
+	Manager  DebugComponentName = "manager"
+)
+
+// Valid indicates whether the value is a known member of the DebugComponentName enum.
+func (e DebugComponentName) Valid() bool {
+	switch e {
+	case Ilm:
+		return true
+	case Keycloak:
+		return true
+	case Manager:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SetupModeMode.
 const (
 	New     SetupModeMode = "new"
@@ -77,6 +98,9 @@ type AdminAccount struct {
 type CsrfToken struct {
 	CsrfToken string `json:"csrfToken"`
 }
+
+// DebugComponentName defines model for DebugComponentName.
+type DebugComponentName string
 
 // DhcpSettings defines model for DhcpSettings.
 type DhcpSettings struct {

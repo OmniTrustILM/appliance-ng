@@ -396,6 +396,38 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              logging:
+                description: Logging holds the components that log at debug level
+                  for a while.
+                properties:
+                  debug:
+                    description: Debug lists the components that log at debug level,
+                      each until a time.
+                    items:
+                      description: DebugLogging is a component that logs at debug
+                        level until a time.
+                      properties:
+                        component:
+                          enum:
+                          - manager
+                          - ilm
+                          - keycloak
+                          type: string
+                        until:
+                          description: Until is when the component returns to its
+                            normal level.
+                          format: date-time
+                          type: string
+                      required:
+                      - component
+                      - until
+                      type: object
+                    maxItems: 3
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - component
+                    x-kubernetes-list-type: map
+                type: object
               mail:
                 description: MailSpec is the outbound SMTP configuration.
                 properties:
@@ -2786,7 +2818,7 @@ spec:
       # hands it to the manager's user before the manager starts.
       initContainers:
         - name: data-owner
-          image: docker.io/library/busybox:latest
+          image: docker.io/library/busybox:1.38.0
           imagePullPolicy: IfNotPresent
           command: [sh, -c, "chown 65532:65532 /data && chmod 0700 /data"]
           securityContext:

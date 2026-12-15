@@ -229,6 +229,9 @@ func backupSpec() v1alpha1.ApplianceSpec {
 		DNS:      v1alpha1.DNSSpec{Servers: []string{"10.0.0.53"}},
 		NTP:      v1alpha1.NTPSpec{Servers: []string{"ntp.example.com"}},
 		Platform: &v1alpha1.PlatformSpec{HostName: "ilm-old.example.com", Components: []v1alpha1.ComponentSpec{{Name: "software-cryptography-provider"}}},
+		Logging: &v1alpha1.LoggingSpec{Debug: []v1alpha1.DebugLogging{
+			{Component: v1alpha1.DebugILM, Until: metav1.NewTime(time.Now().Add(time.Hour).UTC().Truncate(time.Second))},
+		}},
 	}
 }
 
@@ -722,6 +725,9 @@ func TestRestoreKeepsLocalNode(t *testing.T) {
 	spec := getAppliance(t).Spec
 	if !reflect.DeepEqual(spec.Cluster, before) {
 		t.Errorf("cluster = %+v, want this appliance's node alone %+v", spec.Cluster, before)
+	}
+	if spec.Logging != nil {
+		t.Errorf("logging = %+v, want this appliance's debug logging, not the backup's", spec.Logging)
 	}
 	want := backupSpec()
 	if !slices.Equal(spec.DNS.Servers, want.DNS.Servers) || !slices.Equal(spec.NTP.Servers, want.NTP.Servers) {

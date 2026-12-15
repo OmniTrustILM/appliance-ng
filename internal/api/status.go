@@ -57,6 +57,7 @@ func (s *Server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 	}
 	out.AddonStep = addonStep(st.Conditions)
 	out.Cluster = statusCluster(a)
+	out.DebugLogging = statusDebug(&a.Spec, s.deps.Now())
 	out.Backup = s.statusBackup(a)
 	// Without the kit the rest of the status still helps; the console reads an absent kit as unknown.
 	if out.RecoveryKit, err = s.recoveryKitInfo(ctx, st.RecoveryKit); err != nil {

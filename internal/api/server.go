@@ -248,6 +248,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPut, adminPasswordPath), change(AuditEntryActionAdminPasswordReset))
 	mux.Handle(route(http.MethodPost, supportBundlePath), change(AuditEntryActionSupportBundleCreate))
 	mux.Handle(route(http.MethodDelete, supportBundlePath), change(AuditEntryActionSupportBundleDelete))
+	mux.Handle(route(http.MethodPut, debugLoggingPath), change(AuditEntryActionLoggingDebugOn))
+	mux.Handle(route(http.MethodDelete, debugLoggingPath), change(AuditEntryActionLoggingDebugOff))
 	mux.Handle(route(http.MethodPut, auth.APIBase+"/node"), change(AuditEntryActionNodeSettings))
 	mux.Handle(route(http.MethodPut, auth.APIBase+"/cluster/address"), change(AuditEntryActionClusterAddress))
 	mux.Handle(route(http.MethodPost, auth.APIBase+"/cluster/nodes/fingerprint"), withWriteDeadline(probeWriteTimeout, change(AuditEntryActionClusterNodeFingerprint)))

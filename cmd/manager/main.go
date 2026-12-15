@@ -80,7 +80,12 @@ const (
 	updatesDir = "updates"
 	// postgresImage, cached offline, runs the dumps, loads and checks of an external database.
 	postgresImage = "ghcr.io/cloudnative-pg/postgresql:18"
+	// busyboxImage is the image of the NFS backup target's pod, as release.yaml lists it.
+	busyboxImage = "docker.io/library/busybox:1.38.0"
 )
+
+// logLevel is the level of the manager's log, raised to debug while the Appliance asks for it.
+var logLevel = &slog.LevelVar{}
 
 func main() {
 	listen := flag.String("listen", ":8443", "HTTPS address of the console")
@@ -91,7 +96,7 @@ func main() {
 		"repository holding the system and platform bundles in <repository>/system and <repository>/platform")
 	flag.Parse()
 
-	handler := slog.NewJSONHandler(os.Stdout, nil)
+	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel})
 	log := slog.New(handler)
 	slog.SetDefault(log)
 	ctrl.SetLogger(logr.FromSlogHandler(handler))
@@ -213,6 +218,10 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	observer := &manager.ClusterObserver{Client: direct, Nodes: nodesAccess, SigningKey: signingKey, Version: version}
 	if err := mgr.Add(manager.OnLeader(observer.Run)); err != nil {
 		return fmt.Errorf("add the cluster status: %w", err)
+	}
+	level := &manager.LogLevel{Reader: mgr.GetClient(), Level: logLevel, Log: log}
+	if err := mgr.Add(manager.OnEveryNode(level.Run)); err != nil {
+		return fmt.Errorf("add the log level: %w", err)
 	}
 
 	kubeClient, clusterCA, err := clusterAccess(cfg)
@@ -832,7 +841,7 @@ func newBackupRunner(s services, rel *release.Manifest, dir string) (*backup.Run
 	if err := backup.RemoveStale(dir); err != nil {
 		return nil, fmt.Errorf("remove the partial backups: %w", err)
 	}
-	busybox, err := rel.PinnedImage("busybox")
+	busybox, err := rel.PinnedImage(busyboxImage)
 	if err != nil {
 		return nil, err
 	}

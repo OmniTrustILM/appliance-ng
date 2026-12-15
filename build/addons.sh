@@ -77,9 +77,12 @@ while read -r file url namespace; do
   fi
 done <"$src/downloads.txt"
 
-# local-path-provisioner stores volumes on the Talos user volume and is the default StorageClass.
+# local-path-provisioner stores volumes on the Talos user volume and is the default StorageClass; its helper pod uses
+# the busybox version the release pins.
 awk '
-  { gsub("/opt/local-path-provisioner", "/var/mnt/data/local-path"); print }
+  { gsub("/opt/local-path-provisioner", "/var/mnt/data/local-path") }
+  /^        image: docker.io\/library\/busybox$/ { $0 = $0 ":1.38.0" }
+  { print }
   /^kind: StorageClass$/ { storageClass = 1 }
   storageClass && /^  name: local-path$/ {
     print "  annotations:"

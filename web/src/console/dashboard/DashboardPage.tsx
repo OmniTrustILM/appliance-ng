@@ -6,6 +6,7 @@ import { PageHeading } from '../../components/PageHeading';
 import { PageWidth } from '../../components/PageWidth';
 import { Loading } from '../../components/Spinner';
 import { expiryNotice, warnWithinMs } from '../certificate/expiry';
+import { componentLabels, timeOfDay } from '../logging/debug';
 import { formatBytes } from '../shared/format';
 import { BackupCard, BackupWarnings } from './BackupSummary';
 import { ConditionAreas } from './ConditionAreas';
@@ -57,6 +58,14 @@ function ClusterSummary({ status }: Readonly<{ status: Status }>) {
   );
 }
 
+/** The notice of the components that log at debug level, the one that ends first first; undefined when none does. */
+function debugNotice(status: Status) {
+  const debug = status.debugLogging ?? [];
+  if (debug.length === 0) return undefined;
+  const names = debug.map((d) => `${componentLabels[d.component]} until ${timeOfDay(d.until)}`);
+  return `Debug logging is on for ${names.join(', ')}.`;
+}
+
 /**
  * The warnings that ask the administrator to act: a renewed ILM administrator credential, a certificate near its expiry,
  * the recovery kit, a data volume running low, a cluster of two voting nodes, the backups and a pending restart. Expiry dates are judged against now, the time of the last status read.
@@ -81,6 +90,11 @@ function Warnings({ status, now }: Readonly<{ status: Status; now: number }>) {
       {certificate && (
         <Alert tone="warning">
           {certificate} <Link className={LINK} to="/certificate">Open the certificate page</Link>
+        </Alert>
+      )}
+      {debugNotice(status) && (
+        <Alert tone="warning">
+          {debugNotice(status)} <Link className={LINK} to="/logging">Open the logging page</Link>
         </Alert>
       )}
       {lowSpace && (

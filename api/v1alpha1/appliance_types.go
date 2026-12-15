@@ -110,6 +110,9 @@ type ApplianceSpec struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=16
 	Hsm []HsmProfile `json:"hsm,omitempty"`
+	// Logging holds the components that log at debug level for a while.
+	// +optional
+	Logging *LoggingSpec `json:"logging,omitempty"`
 }
 
 // FirstNode returns the first node of the cluster, the appliance that was set up first, or nil when there is none.

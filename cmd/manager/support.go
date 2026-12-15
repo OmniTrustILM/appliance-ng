@@ -84,7 +84,7 @@ func newSupport(s services, rel *release.Manifest, cfg *rest.Config, kubeClient 
 		Dir:       dir,
 		Log:       s.log,
 		Name:      func(ctx context.Context) (string, error) { return apiserver.ApplianceFileName(ctx, c) },
-		Appliance: func(ctx context.Context) (*v1alpha1.Appliance, error) { return readAppliance(ctx, c) },
+		Appliance: func(ctx context.Context) (*v1alpha1.Appliance, error) { return readAppliance(ctx, reader) },
 		Versions:  supportVersions(s.talos, rel),
 		Known:     func(ctx context.Context) ([][]byte, error) { return knownSecrets(ctx, reader, s.log) },
 		Kube:      supportKube(cfg, kubeClient),
