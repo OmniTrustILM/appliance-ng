@@ -121,16 +121,17 @@ func imagePulledStep(pod *corev1.Pod, events []corev1.Event) Step {
 	if pulled != nil {
 		return Step{Name: StepImagePulled, Result: ResultDone, Time: pulled}
 	}
-	if !slices.ContainsFunc(pod.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.ImageID != "" }) {
+	statuses := slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses)
+	if !slices.ContainsFunc(statuses, func(s corev1.ContainerStatus) bool { return s.ImageID != "" }) {
 		return Step{Name: StepImagePulled, Result: ResultNotReached}
 	}
 	return Step{Name: StepImagePulled, Result: ResultDone, Time: firstStart(pod)}
 }
 
-// firstStart is when a container of pod first started that is still known, or nil.
+// firstStart is when a container of pod, init containers included, first started that is still known, or nil.
 func firstStart(pod *corev1.Pod) *time.Time {
 	var first *time.Time
-	for _, s := range pod.Status.ContainerStatuses {
+	for _, s := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
 		var started metav1.Time
 		switch {
 		case s.State.Running != nil:

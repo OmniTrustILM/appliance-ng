@@ -73,6 +73,29 @@ func TestStepsCrashLoop(t *testing.T) {
 	}
 }
 
+// initCrashLoopPod is a pod whose init container keeps failing, whose image pulls are no longer in the events.
+func initCrashLoopPod(name string) corev1.Pod {
+	p := crashLoopPod(name)
+	p.Status.InitContainerStatuses = []corev1.ContainerStatus{p.Status.ContainerStatuses[0]}
+	p.Status.InitContainerStatuses[0].Name = "init"
+	p.Status.ContainerStatuses[0] = corev1.ContainerStatus{
+		Name:  "app",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}},
+	}
+	return p
+}
+
+func TestStepsInitContainerCrashLoop(t *testing.T) {
+	pods := []corev1.Pod{initCrashLoopPod("p")}
+	want := "scheduled=done imagePulled=done running=failed ready=notReached"
+	if got := results(Steps(pods, nil, nil)); got != want {
+		t.Errorf("steps = %s, want %s", got, want)
+	}
+	if got := PodProblem(pods, "service"); got != "the service keeps restarting; see its log" {
+		t.Errorf("problem = %q", got)
+	}
+}
+
 func TestStepsImagePullFailed(t *testing.T) {
 	p := readyPod("p")
 	p.Status.Conditions = p.Status.Conditions[:1]
