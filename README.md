@@ -9,7 +9,12 @@ Use a trusted network segment for the first boot. Until setup has installed the 
 port 50000 accepts a machine configuration from anyone who can reach it, without credentials. This release has no way
 to lock it. The setup wizard on port 8443 is protected only by the setup code and the certificate check below.
 
-1. Boot the ISO or disk image. The node takes an address from DHCP.
+A virtual machine needs a random number source at every boot. Without one the boot stops after `executing /sbin/init`
+with `crypto/rand: blocked for 60 seconds waiting to read random data from the kernel`. Before the first start, add a
+virtio random number device (QEMU: `-device virtio-rng-pci`; Proxmox: VirtIO RNG; UTM: RNG Device). If the hypervisor
+does not offer one, add a virtual TPM 2.0 instead (VirtualBox: TPM version 2.0 in the system settings).
+
+1. Boot the ISO or disk image. The node takes an address from DHCP; without DHCP, set one as described below.
 2. Switch to the first virtual console (Alt+F1 on a keyboard, or the VM's console) and read three lines:
 
    ```text
@@ -24,6 +29,21 @@ to lock it. The setup wizard on port 8443 is protected only by the setup code an
    for a minute; each further wrong attempt doubles the lock, up to an hour.
 
 The code is 10 characters from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, new on every first boot, and is shown nowhere else.
+
+### Network without DHCP
+
+Without a DHCP server the first console says that the node waits for an address. Set one on the Talos dashboard:
+
+1. Switch to the second virtual console (Alt+F2) and press F3 for the network settings.
+2. Enter the DNS servers, choose the interface, set the mode to Static and enter the address with its prefix length,
+   such as `192.0.2.10/24`, and the gateway. Tab moves to the next field, Enter opens a list and chooses from it.
+3. Move to Save and press Enter. The summary (F1) shows the address, and the first console (Alt+F1) shows the setup
+   lines with it.
+
+In the wizard's node settings choose **Use a static address**: the address and gateway from the dashboard fill in, so
+keep them. The node keeps the dashboard's setting after it installs, next to the wizard's, so do not enter another
+address in the wizard. A gateway changed later on the Node page joins the dashboard's gateway instead of replacing it.
+A fresh node for a cluster needs its address the same way before you add it. VLANs and bonds were not tested.
 
 ### Preset setup code
 
@@ -429,8 +449,10 @@ node; the confirmation says so.
 ## Limitations
 
 - A node's host name and address are read-only once it is set up or has joined. To change the public name, change the
-  ILM host name and the certificate. To rename a node or move it to another address, reinstall a single appliance, or
-  remove the node from its cluster and add it again.
+  ILM host name and the certificate. The address is part of the node's Kubernetes and etcd certificates and
+  configuration, so it cannot change in place. To move a single appliance to another address, take a backup, set up a
+  fresh appliance at the new address and restore the backup onto it (see Restore). On a cluster, set the cluster
+  address first, then remove the node and add it again at its new address.
 - On a cluster, the Node page changes the gateway of the first node only; the other nodes keep the gateway they joined
   with.
 - Updates are installed one at a time, from a signed bundle; there is no downgrade.
