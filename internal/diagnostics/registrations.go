@@ -14,11 +14,13 @@ import (
 // ilmConnected is the status ILM lists a connector under once it reaches and has approved it.
 const ilmConnected = "connected"
 
-// Listing is a connector as ILM last listed it, with the times the manager first saw it listed and connected.
+// Listing is a connector as ILM last listed it, with the times the manager first saw it listed and connected, and
+// first saw it in its status.
 type Listing struct {
 	UUID, URL, Status string
 	FirstListed       *time.Time
 	FirstConnected    *time.Time
+	StatusSince       *time.Time
 }
 
 // Refusal is ILM's last answer to a failed create or reconnect of a connector. Answer is ILM's raw answer, neither
@@ -59,8 +61,8 @@ func (r *Registrations) Started() time.Time {
 	return r.started
 }
 
-// Listed records ILM's list of connectors seen at now. The first times seen are kept, and connectors no longer listed
-// are dropped.
+// Listed records ILM's list of connectors seen at now. The first times seen are kept, a changed status is seen since
+// now, and connectors no longer listed are dropped.
 func (r *Registrations) Listed(list []ilmclient.Connector, now time.Time) {
 	if r == nil {
 		return
@@ -72,6 +74,9 @@ func (r *Registrations) Listed(list []ilmclient.Connector, now time.Time) {
 		l, ok := r.listings[c.UUID]
 		if !ok {
 			l.FirstListed = &now
+		}
+		if !ok || l.Status != c.Status {
+			l.StatusSince = &now
 		}
 		l.UUID, l.URL, l.Status = c.UUID, c.URL, c.Status
 		if c.Status == ilmConnected && l.FirstConnected == nil {

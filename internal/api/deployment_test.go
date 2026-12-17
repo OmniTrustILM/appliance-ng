@@ -618,6 +618,27 @@ func TestComponentDetailsOfACrashLoopingConnector(t *testing.T) {
 	}
 }
 
+// ILM's status shows since it last changed, not since the connector was first listed or connected.
+func TestComponentDetailsShowWhenTheILMStatusChanged(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	h.withDiagnostics(crashLoopingConnector(t, h.now, "unhealthy"))
+	store := diagnostics.NewRegistrations(h.now.Add(-time.Hour))
+	store.Listed([]ilmclient.Connector{{UUID: "uuid-1", Status: "connected"}}, h.now.Add(-50*time.Minute))
+	store.Listed([]ilmclient.Connector{{UUID: "uuid-1", Status: "offline"}}, h.now.Add(-10*time.Minute))
+	store.Listed([]ilmclient.Connector{{UUID: "uuid-1", Status: "offline"}}, h.now.Add(-time.Minute))
+	h.srv.deps.Registrations = store
+	d := getComponent(t, h, s, testConnector)
+	if d.Ilm == nil || d.Ilm.Status != "offline" || d.Ilm.StatusTime == nil || !d.Ilm.StatusTime.Equal(h.now.Add(-10*time.Minute)) {
+		t.Errorf("ilm = %+v, want offline since ten minutes ago", d.Ilm)
+	}
+	store.Listed([]ilmclient.Connector{{UUID: "uuid-1", Status: "connected"}}, h.now)
+	d = getComponent(t, h, s, testConnector)
+	if !d.Ilm.StatusTime.Equal(h.now) {
+		t.Errorf("connected again since %v, want %v", d.Ilm.StatusTime, h.now)
+	}
+}
+
 func podEqual(a, b ComponentPod) bool {
 	ja, _ := json.Marshal(a)
 	jb, _ := json.Marshal(b)

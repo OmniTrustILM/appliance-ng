@@ -366,9 +366,8 @@ func (s *Server) componentILM(id string, conn *otilm.Connector, scrubber *suppor
 	listing, facts := s.ilmListing(id, conn)
 	out := &ComponentILM{Status: ilmNotListed, Conditions: componentConditions(conn, scrubber)}
 	if listing != nil {
-		out.Status, out.StatusTime = listing.Status, listing.FirstListed
+		out.Status, out.StatusTime = listing.Status, listing.StatusSince
 		if listing.FirstConnected != nil && listing.Status == string(otilm.RegistrationStatusConnected) {
-			out.StatusTime = listing.FirstConnected
 			facts.Approved, facts.ApprovedAt = true, listing.FirstConnected
 		}
 	}

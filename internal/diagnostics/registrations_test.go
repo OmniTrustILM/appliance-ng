@@ -39,6 +39,24 @@ func TestRegistrationsKeepFirstTimes(t *testing.T) {
 	}
 }
 
+func TestRegistrationsTrackTheLastStatusChange(t *testing.T) {
+	r := NewRegistrations(regStart)
+	t1, t2, t3, t4 := regStart.Add(time.Minute), regStart.Add(2*time.Minute), regStart.Add(3*time.Minute), regStart.Add(4*time.Minute)
+	for _, step := range []struct {
+		status string
+		at     time.Time
+	}{{"connected", t1}, {"connected", t2}, {"offline", t3}, {"offline", t4}} {
+		r.Listed([]ilmclient.Connector{{UUID: "u1", URL: "http://a", Status: step.status}}, step.at)
+	}
+	l := r.ByUUID("u1")
+	if l == nil || l.StatusSince == nil || !l.StatusSince.Equal(t3) {
+		t.Fatalf("ByUUID = %+v, want offline since %v", l, t3)
+	}
+	if !l.FirstListed.Equal(t1) || !l.FirstConnected.Equal(t1) {
+		t.Errorf("first times = %v, %v; want %v", l.FirstListed, l.FirstConnected, t1)
+	}
+}
+
 func TestRegistrationsNotConnectedHasNoConnectedTime(t *testing.T) {
 	r := NewRegistrations(regStart)
 	r.Listed([]ilmclient.Connector{{UUID: "u1", URL: "http://a", Status: "offline"}}, regStart)
