@@ -45,13 +45,15 @@ func ReadLog(ctx context.Context, kube kubernetes.Interface, req LogRequest, s *
 		return log, nil
 	}
 	raw := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	if cut {
-		// The first line lost its start, and with it what tells the scrubber that a secret follows.
-		raw = raw[1:]
-	}
 	times := make([]*time.Time, len(raw))
 	for i, line := range raw {
 		times[i], raw[i] = splitTimestamp(line)
+	}
+	if cut {
+		// The first line lost its start, and with it what tells the scrubber that a secret follows; the lines after it
+		// may go on with the value of a key that was cut away.
+		kept := strings.Count(string(support.DropPartialFirstLine([]byte(strings.Join(raw, "\n")+"\n"))), "\n")
+		raw, times = raw[len(raw)-kept:], times[len(times)-kept:]
 	}
 	scrubbed, _ := s.Scrub([]byte(strings.Join(raw, "\n")))
 	window := strings.Split(string(scrubbed), "\n")

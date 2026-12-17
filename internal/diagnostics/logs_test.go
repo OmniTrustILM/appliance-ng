@@ -191,3 +191,24 @@ func TestReadLogScrubsAValueWhoseKeyIsBeforeTheLinesShown(t *testing.T) {
 		t.Errorf("the log keeps an item of an array whose key is before the lines shown")
 	}
 }
+
+func TestReadLogDropsTheLinesOfAValueWhoseKeyWasCut(t *testing.T) {
+	var body bytes.Buffer
+	body.WriteString("2026-12-17T14:00:00Z password: |\n")
+	for body.Len() < LogLimitBytes+100 {
+		body.WriteString("2026-12-17T14:00:00Z   BLOCKSECRET\n")
+	}
+	body.WriteString("2026-12-17T14:00:00Z \n2026-12-17T14:00:00Z   # comment\n2026-12-17T14:00:00Z - item\n")
+	body.WriteString("2026-12-17T14:00:01Z user: admin\n2026-12-17T14:00:02Z   indented kept\n")
+	kube := logKube(t, body.Bytes(), nil)
+	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: 10}, support.NewScrubber(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(log.Lines, "|") != "user: admin|  indented kept" || !log.Truncated {
+		t.Errorf("lines = %q, truncated %v", log.Lines, log.Truncated)
+	}
+	if log.Since == nil || !log.Since.Equal(time.Date(2026, 12, 17, 14, 0, 1, 0, time.UTC)) {
+		t.Errorf("since = %v, want the time of the first line kept", log.Since)
+	}
+}

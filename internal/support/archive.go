@@ -188,11 +188,11 @@ func (a *Archive) scrubbed(v string) string {
 func (a *Archive) add(rec FileRecord, data []byte, capped bool) error {
 	rec.Name = a.entryName(rec.Name)
 	if capped && rec.Truncated {
-		data = dropPartialFirstLine(data)
+		data = DropPartialFirstLine(data)
 	}
 	data, rec.Redactions = a.scrub.Scrub(data)
 	if capped && len(data) > MaxFileBytes {
-		data, rec.Truncated = dropPartialFirstLine(data[len(data)-MaxFileBytes:]), true
+		data, rec.Truncated = DropPartialFirstLine(data[len(data)-MaxFileBytes:]), true
 	}
 	if capped && (a.cut || a.total+int64(len(data)) > a.maxTotal) {
 		a.cut = true
@@ -228,11 +228,11 @@ func (a *Archive) write(name string, data []byte) error {
 	return nil
 }
 
-// dropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and the indented
+// DropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and the indented
 // lines, sequence items, blank lines and comments after it: what is left of it could hide the start of a secret from
 // the scrubber, and the lines after it may go on with a value whose key was cut away. A log of only such lines is
 // dropped whole.
-func dropPartialFirstLine(data []byte) []byte {
+func DropPartialFirstLine(data []byte) []byte {
 	for first := true; first || goesOnWithACutValue(data); first = false {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {

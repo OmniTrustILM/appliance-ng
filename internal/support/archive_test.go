@@ -340,8 +340,8 @@ func TestArchiveKeepsLargeNonLogFilesWhole(t *testing.T) {
 
 func TestDropPartialFirstLineDropsTheIndentedLinesAfterIt(t *testing.T) {
 	in := "ST-ONE\n  SECOND\n\tTHIRD\nnext: kept\n  indented kept\n"
-	if got, want := string(dropPartialFirstLine([]byte(in))), "next: kept\n  indented kept\n"; got != want {
-		t.Errorf("dropPartialFirstLine(%q) = %q, want %q", in, got, want)
+	if got, want := string(DropPartialFirstLine([]byte(in))), "next: kept\n  indented kept\n"; got != want {
+		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
 	}
 }
 
