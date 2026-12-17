@@ -18,6 +18,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
+
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 )
@@ -64,6 +66,9 @@ func cluster(t *testing.T, objs ...client.Object) *fake.ClientBuilder {
 		t.Fatal(err)
 	}
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := otilm.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
@@ -343,6 +348,32 @@ func TestHSMStates(t *testing.T) {
 			t.Errorf("hsm-yubi = %+v, want waiting", got)
 		}
 	})
+}
+
+func TestHSMRegistrationStates(t *testing.T) {
+	usb := v1alpha1.HsmProfile{Name: "yubi", Kind: v1alpha1.HsmKindUSB, Vendor: v1alpha1.HsmVendorYubiHSM, Node: "node-2"}
+	cases := []struct {
+		name           string
+		registration   *otilm.RegistrationStatus
+		state, problem string
+	}{
+		{"connected", &otilm.RegistrationStatus{Status: otilm.RegistrationStatusConnected}, StateReady, ""},
+		{"not registering", nil, StateReady, ""},
+		{"refused", &otilm.RegistrationStatus{Status: otilm.RegistrationStatusFailed}, StateFailed, ProblemRegistration},
+		{"offline", &otilm.RegistrationStatus{Status: otilm.RegistrationStatusOffline}, StateFailed, ProblemUnreachable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := appliance(nil, usb)
+			a.Status.Hsm = []v1alpha1.HsmProfileStatus{{Name: "yubi", Available: true}}
+			conn := &otilm.Connector{ObjectMeta: metav1.ObjectMeta{Namespace: hsm.Namespace, Name: "hsm-yubi"},
+				Status: otilm.ConnectorStatus{Phase: otilm.ConnectorPhaseRunning, Registration: tc.registration}}
+			got := statesOf(t, cluster(t, conn).Build(), a, notProbed)["hsm-yubi"]
+			if got.State != tc.state || got.Problem != tc.problem {
+				t.Errorf("hsm-yubi = %+v, want %q, %q", got, tc.state, tc.problem)
+			}
+		})
+	}
 }
 
 func TestExternalUsesProbe(t *testing.T) {

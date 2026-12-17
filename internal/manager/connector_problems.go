@@ -27,8 +27,8 @@ const (
 
 // Problems of a Connector. They are fixed texts: the operator's and the pods' messages stay out of the Appliance.
 const (
-	problemRegistration   = "ILM refused the registration"
-	problemUnreachable    = "ILM cannot reach the connector"
+	problemRegistration   = diagnostics.ProblemRegistration
+	problemUnreachable    = diagnostics.ProblemUnreachable
 	problemOperatorFailed = "the operator reports the connector as failed"
 )
 

@@ -15,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	otilm "github.com/OmniTrustILM/operator/api/v1alpha1"
+
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 )
@@ -149,8 +151,14 @@ func hsmProfile(a *v1alpha1.Appliance, id string) *v1alpha1.HsmProfile {
 	return nil
 }
 
-// fillHSM sets the state of the connector of the HSM profile p from the profile's status: waiting until there is
-// one, and for a connector that is not ready without a known problem in its pods.
+// Problems of a connector's registration in ILM, as the operator records it.
+const (
+	ProblemRegistration = "ILM refused the registration"
+	ProblemUnreachable  = "ILM cannot reach the connector"
+)
+
+// fillHSM sets the state of the connector of the HSM profile p from the profile's status and its registration in
+// ILM: waiting until there is a status, and for a connector that is not ready without a known problem in its pods.
 func fillHSM(ctx context.Context, r client.Reader, a *v1alpha1.Appliance, p *v1alpha1.HsmProfile, s *State) error {
 	s.State = StateWaiting
 	i := slices.IndexFunc(a.Status.Hsm, func(st v1alpha1.HsmProfileStatus) bool { return st.Name == p.Name })
@@ -159,7 +167,7 @@ func fillHSM(ctx context.Context, r client.Reader, a *v1alpha1.Appliance, p *v1a
 	}
 	switch status := a.Status.Hsm[i]; {
 	case status.Available:
-		s.State = StateReady
+		return fillHSMRegistration(ctx, r, s)
 	case status.Reason == hsm.ReasonDeviceAbsent:
 		s.State, s.Problem = StateFailed, "the HSM device is not plugged into "+p.Node
 	case hsmProblems[status.Reason] != "":
@@ -171,6 +179,29 @@ func fillHSM(ctx context.Context, r client.Reader, a *v1alpha1.Appliance, p *v1a
 		}
 		if problem := PodProblem(pods, "connector"); problem != "" {
 			s.State, s.Problem = StateFailed, problem
+		}
+	}
+	return nil
+}
+
+// fillHSMRegistration sets the state of the available HSM connector s from its Connector's registration: failed when
+// ILM refused it or cannot reach the connector, ready otherwise.
+func fillHSMRegistration(ctx context.Context, r client.Reader, s *State) error {
+	s.State = StateReady
+	c := &otilm.Connector{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: hsm.Namespace, Name: s.ID}, c)
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the Connector %s/%s: %w", hsm.Namespace, s.ID, err)
+	}
+	if reg := c.Status.Registration; reg != nil {
+		switch reg.Status {
+		case otilm.RegistrationStatusFailed:
+			s.State, s.Problem = StateFailed, ProblemRegistration
+		case otilm.RegistrationStatusOffline:
+			s.State, s.Problem = StateFailed, ProblemUnreachable
 		}
 	}
 	return nil
