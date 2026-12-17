@@ -60,18 +60,35 @@ function inertAround(el: HTMLElement): Element[] {
   return made;
 }
 
-/** Keeps the page behind the panel inert while the panel covers it, so that Tab stays within the panel. */
+/** The ancestors of el up to and including <body>: those whose children inertAround makes inert. */
+function ancestorsOf(el: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) out.push(node);
+  return out;
+}
+
+/**
+ * Keeps the page behind the panel inert while the panel covers it, so that Tab stays within the panel. What the page
+ * shows beside the panel after it opened is made inert too.
+ */
 function useInertBehind(panel: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const media = window.matchMedia(FULL_WIDTH);
     let made: Element[] = [];
+    const extend = () => {
+      if (panel.current) made.push(...inertAround(panel.current));
+    };
+    const added = new MutationObserver(extend);
     const release = () => {
+      added.disconnect();
       made.forEach((e) => e.removeAttribute('inert'));
       made = [];
     };
     const apply = () => {
       release();
-      if (media.matches && panel.current) made = inertAround(panel.current);
+      if (!media.matches || !panel.current) return;
+      extend();
+      ancestorsOf(panel.current).forEach((a) => added.observe(a, { childList: true }));
     };
     apply();
     media.addEventListener('change', apply);

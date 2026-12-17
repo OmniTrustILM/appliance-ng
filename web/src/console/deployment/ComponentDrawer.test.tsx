@@ -178,6 +178,25 @@ describe('ComponentDrawer', () => {
     expect(media.listeners).toHaveLength(0);
   });
 
+  it('makes inert what the page shows behind it after it opened', async () => {
+    stubApi({ [`GET ${API}/components/keystore`]: [200, keystore], [`GET ${API}/components/keystore/log`]: [200, log] });
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+    function Page({ loaded, open }: Readonly<{ loaded: boolean; open: boolean }>) {
+      return (
+        <MemoryRouter>
+          {loaded && <button type="button">Loaded later</button>}
+          {open && <ComponentDrawer id="keystore" nameOf={nameOf} onClose={vi.fn()} />}
+        </MemoryRouter>
+      );
+    }
+    const { rerender } = render(<Page loaded={false} open />);
+    rerender(<Page loaded open />);
+    const late = screen.getByRole('button', { name: 'Loaded later', hidden: true });
+    await waitFor(() => expect(late).toHaveAttribute('inert'));
+    rerender(<Page loaded open={false} />);
+    expect(late).not.toHaveAttribute('inert');
+  });
+
   it('names a component the map does not know by its id until its details are read', () => {
     stubApi({});
     render(<MemoryRouter><ComponentDrawer id="ilm-auth" nameOf={nameOf} onClose={vi.fn()} /></MemoryRouter>);
