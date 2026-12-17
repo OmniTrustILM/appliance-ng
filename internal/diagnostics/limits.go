@@ -9,6 +9,9 @@ import (
 const (
 	DefaultLogLines = 200
 	MaxLogLines     = 1000
+	// LogTailLines bounds the lines of a log the API server sends, so that a long log is not read from its start;
+	// it is well above MaxLogLines and usually fills LogLimitBytes.
+	LogTailLines    = 10 * MaxLogLines
 	MinLogLines     = 1
 	LogLimitBytes   = 256 << 10
 	MaxLineBytes    = 2 << 10

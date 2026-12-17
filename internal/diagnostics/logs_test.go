@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestReadLogTailsTheLines(t *testing.T) {
 		t.Errorf("log = %+v", log)
 	}
 	q := queries[0]
-	if q.Has("tailLines") || q.Has("limitBytes") || q.Get("timestamps") != "true" ||
+	if q.Get("tailLines") != strconv.Itoa(LogTailLines) || q.Has("limitBytes") || q.Get("timestamps") != "true" ||
 		q.Get("container") != "app" || q.Get("previous") != "true" {
 		t.Errorf("query = %v", q)
 	}
@@ -116,6 +117,23 @@ func TestLogTailCutsLongLines(t *testing.T) {
 				t.Errorf("json: %v", err)
 			}
 		})
+	}
+}
+
+// A log the API server tailed at LogTailLines may start inside a value whose key was not sent: the lines that may go
+// on with that value are dropped, as when the log was cut at LogLimitBytes.
+func TestReadLogDropsTheStartOfATailedLog(t *testing.T) {
+	body := strings.Repeat("2026-12-17T14:00:00Z  pw\n", LogTailLines)
+	if len(body) > LogLimitBytes {
+		t.Fatalf("the log of %d bytes is cut", len(body))
+	}
+	kube := logKube(t, []byte(body), nil)
+	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: MaxLogLines}, support.NewScrubber(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log.Lines) != 0 || !log.Truncated {
+		t.Errorf("%d lines, truncated %v", len(log.Lines), log.Truncated)
 	}
 }
 

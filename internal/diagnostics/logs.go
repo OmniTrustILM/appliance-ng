@@ -35,7 +35,8 @@ type LogRequest struct {
 // value whose key lies before the shown lines is still found. Lines are cut at MaxLineBytes; Truncated tells whether
 // anything was left out.
 func ReadLog(ctx context.Context, kube kubernetes.Interface, req LogRequest, s *support.Scrubber) (Log, error) {
-	opts := &corev1.PodLogOptions{Container: req.Container, Previous: req.Previous, Timestamps: true}
+	tail := int64(LogTailLines)
+	opts := &corev1.PodLogOptions{Container: req.Container, Previous: req.Previous, Timestamps: true, TailLines: &tail}
 	data, cut, err := support.ReadLogTail(ctx, kube, req.Namespace, req.Pod, opts, LogLimitBytes)
 	if err != nil {
 		return Log{}, fmt.Errorf("read the log of %s/%s: %w", req.Pod, req.Container, err)
@@ -49,11 +50,11 @@ func ReadLog(ctx context.Context, kube kubernetes.Interface, req LogRequest, s *
 	for i, line := range raw {
 		times[i], raw[i] = splitTimestamp(line)
 	}
-	if cut {
-		// The first line lost its start, and with it what tells the scrubber that a secret follows; the lines after it
-		// may go on with the value of a key that was cut away.
+	if cut || len(raw) >= LogTailLines {
+		// The first line lost its start, or the lines before it were not sent, and with them what tells the scrubber
+		// that a secret follows; the lines after it may go on with the value of a key that was cut away.
 		kept := strings.Count(string(support.DropPartialFirstLine([]byte(strings.Join(raw, "\n")+"\n"))), "\n")
-		raw, times = raw[len(raw)-kept:], times[len(times)-kept:]
+		raw, times, log.Truncated = raw[len(raw)-kept:], times[len(times)-kept:], true
 	}
 	scrubbed, _ := s.Scrub([]byte(strings.Join(raw, "\n")))
 	window := strings.Split(string(scrubbed), "\n")
