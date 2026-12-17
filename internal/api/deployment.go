@@ -413,18 +413,17 @@ func (s *Server) ilmListing(id string, conn *otilm.Connector) (*diagnostics.List
 	return store.ByUUID(reg.UUID), facts
 }
 
-// componentConditions are the conditions of conn with their types, reasons and messages scrubbed; nil when there are
-// none.
+// componentConditions are the conditions of conn with their types, reasons and messages scrubbed and cut; nil when
+// there are none.
 func componentConditions(conn *otilm.Connector, scrubber *support.Scrubber) *[]ComponentCondition {
 	if conn == nil || len(conn.Status.Conditions) == 0 {
 		return nil
 	}
 	conditions := make([]ComponentCondition, len(conn.Status.Conditions))
 	for i, c := range conn.Status.Conditions {
-		message, _ := scrubber.Scrub([]byte(c.Message))
 		conditions[i] = ComponentCondition{Type: diagnostics.ScrubText(scrubber, c.Type, diagnostics.MaxLabel),
 			Status: ComponentConditionStatus(c.Status), Reason: optional(diagnostics.ScrubText(scrubber, c.Reason, diagnostics.MaxLabel)),
-			Message: optional(string(message))}
+			Message: optional(diagnostics.ScrubText(scrubber, c.Message, diagnostics.MaxEventMessage))}
 	}
 	return &conditions
 }

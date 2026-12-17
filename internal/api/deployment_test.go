@@ -1160,3 +1160,13 @@ func TestDeploymentNeverReturnsASecret(t *testing.T) {
 		}
 	}
 }
+
+func TestComponentConditionsCutTheirMessages(t *testing.T) {
+	conn := &otilm.Connector{Status: otilm.ConnectorStatus{Conditions: []metav1.Condition{
+		{Type: "Healthy", Status: metav1.ConditionFalse, Reason: "Unhealthy", Message: strings.Repeat("m", 2*diagnostics.MaxEventMessage)},
+	}}}
+	got := componentConditions(conn, support.NewScrubber(nil))
+	if got == nil || len(*got) != 1 || (*got)[0].Message == nil || *(*got)[0].Message != diagnostics.Cut(strings.Repeat("m", 2*diagnostics.MaxEventMessage), diagnostics.MaxEventMessage) {
+		t.Fatalf("componentConditions = %+v, want one message cut at %d bytes", got, diagnostics.MaxEventMessage)
+	}
+}
