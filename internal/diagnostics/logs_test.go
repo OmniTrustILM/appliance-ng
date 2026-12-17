@@ -120,6 +120,19 @@ func TestLogTailCutsLongLines(t *testing.T) {
 	}
 }
 
+// A line over MaxLineBytes is cut, and the log tells that something was left out.
+func TestReadLogTellsALineWasCut(t *testing.T) {
+	body := "2026-12-17T14:00:01Z short\n2026-12-17T14:00:02Z " + strings.Repeat("l", MaxLineBytes+1) + "\n"
+	kube := logKube(t, []byte(body), nil)
+	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: 10}, support.NewScrubber(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log.Lines) != 2 || !strings.HasSuffix(log.Lines[1], "…") || !log.Truncated {
+		t.Errorf("%d lines, truncated %v", len(log.Lines), log.Truncated)
+	}
+}
+
 // A log the API server tailed at LogTailLines may start inside a value whose key was not sent: the lines that may go
 // on with that value are dropped, as when the log was cut at LogLimitBytes.
 func TestReadLogDropsTheStartOfATailedLog(t *testing.T) {

@@ -33,7 +33,7 @@ type LogRequest struct {
 
 // ReadLog returns the newest lines of the current or previous log of a container, scrubbed as one text so that a
 // value whose key lies before the shown lines is still found. Lines are cut at MaxLineBytes; Truncated tells whether
-// anything was left out.
+// anything was left out, a line's end included.
 func ReadLog(ctx context.Context, kube kubernetes.Interface, req LogRequest, s *support.Scrubber) (Log, error) {
 	tail := int64(LogTailLines)
 	opts := &corev1.PodLogOptions{Container: req.Container, Previous: req.Previous, Timestamps: true, TailLines: &tail}
@@ -68,7 +68,9 @@ func ReadLog(ctx context.Context, kube kubernetes.Interface, req LogRequest, s *
 		log.Since = times[first]
 	}
 	for _, line := range window[first:] {
-		log.Lines = append(log.Lines, Cut(strings.ToValidUTF8(line, "\uFFFD"), MaxLineBytes))
+		line = strings.ToValidUTF8(line, "\uFFFD")
+		log.Truncated = log.Truncated || len(line) > MaxLineBytes
+		log.Lines = append(log.Lines, Cut(line, MaxLineBytes))
 	}
 	return log, nil
 }
