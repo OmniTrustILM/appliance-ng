@@ -148,6 +148,36 @@ describe('ComponentDrawer', () => {
     expect(screen.getByRole('button', { name: 'Open' })).toHaveFocus();
   });
 
+  it('keeps the page behind it inert while it covers the page', async () => {
+    stubApi({ [`GET ${API}/components/keystore`]: [200, keystore], [`GET ${API}/components/keystore/log`]: [200, log] });
+    const media = { matches: false, media: '(max-width: 560px)', listeners: [] as (() => void)[],
+      addEventListener: (_: string, l: () => void) => media.listeners.push(l),
+      removeEventListener: (_: string, l: () => void) => { media.listeners = media.listeners.filter((m) => m !== l); } };
+    vi.stubGlobal('matchMedia', (query: string) => (query === media.media ? media : { matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
+    function Opener() {
+      const [open, setOpen] = useState(false);
+      return (
+        <MemoryRouter>
+          <button type="button" onClick={() => setOpen(true)}>Open</button>
+          {open && <ComponentDrawer id="keystore" nameOf={nameOf} onClose={() => setOpen(false)} />}
+        </MemoryRouter>
+      );
+    }
+    render(<Opener />);
+    const opener = screen.getByRole('button', { name: 'Open' });
+    await userEvent.click(opener);
+    expect(opener).not.toHaveAttribute('inert');
+    media.matches = true;
+    act(() => media.listeners.forEach((l) => l()));
+    expect(opener).toHaveAttribute('inert');
+    expect(screen.getByRole('dialog')).not.toHaveAttribute('inert');
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(opener).not.toHaveAttribute('inert');
+    expect(opener).toHaveFocus();
+    expect(media.listeners).toHaveLength(0);
+  });
+
   it('names a component the map does not know by its id until its details are read', () => {
     stubApi({});
     render(<MemoryRouter><ComponentDrawer id="ilm-auth" nameOf={nameOf} onClose={vi.fn()} /></MemoryRouter>);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import { Link } from 'react-router';
 import { api, slowRequestTimeoutMs, timeoutSignal } from '../../api/client';
 import type { components } from '../../api/schema';
@@ -43,6 +43,45 @@ function InClusterPanel({ id, details }: Readonly<{ id: string; details: Details
   );
 }
 
+/** The widths at which the panel, at most 560 px wide, covers the whole page. */
+const FULL_WIDTH = '(max-width: 560px)';
+
+/** Makes inert every element beside el and beside each of its ancestors, and returns those it made inert. */
+function inertAround(el: HTMLElement): Element[] {
+  const made: Element[] = [];
+  for (let node: HTMLElement | null = el; node && node !== document.body; node = node.parentElement) {
+    for (const sibling of node.parentElement?.children ?? []) {
+      if (sibling !== node && !sibling.hasAttribute('inert')) {
+        sibling.setAttribute('inert', '');
+        made.push(sibling);
+      }
+    }
+  }
+  return made;
+}
+
+/** Keeps the page behind the panel inert while the panel covers it, so that Tab stays within the panel. */
+function useInertBehind(panel: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const media = window.matchMedia(FULL_WIDTH);
+    let made: Element[] = [];
+    const release = () => {
+      made.forEach((e) => e.removeAttribute('inert'));
+      made = [];
+    };
+    const apply = () => {
+      release();
+      if (media.matches && panel.current) made = inertAround(panel.current);
+    };
+    apply();
+    media.addEventListener('change', apply);
+    return () => {
+      media.removeEventListener('change', apply);
+      release();
+    };
+  }, [panel]);
+}
+
 type DrawerProps = Readonly<{
   id: string;
   /** The node as the map shows it, until the details are read. */
@@ -53,7 +92,7 @@ type DrawerProps = Readonly<{
 
 /**
  * The details of one component in a panel on the right, beside the page, read when it opens and on Refresh.
- * Escape or Close closes it, and the focus goes back to what opened it.
+ * Escape or Close closes it, and the focus goes back to what opened it. Where it covers the page, the page is inert.
  */
 export function ComponentDrawer({ id, node: mapNode, nameOf, onClose }: DrawerProps) {
   // The details of an external service wait for its check, which the appliance gives up within minutes.
@@ -65,6 +104,8 @@ export function ComponentDrawer({ id, node: mapNode, nameOf, onClose }: DrawerPr
   const panel = useRef<HTMLDialogElement>(null);
   const node = details?.node ?? mapNode;
   const titleId = `component-${id}-title`;
+  // Before the focus goes back to what opened the panel, the page around it is no longer inert.
+  useInertBehind(panel);
 
   useEffect(() => {
     const opener = document.activeElement;
