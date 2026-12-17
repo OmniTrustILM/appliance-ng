@@ -133,7 +133,7 @@ func (s *Server) startCheck(e *probeEntry, id string) *probeRun {
 // safeCheck is checkExternal, failed rather than stopping the manager when the check panics.
 func (s *Server) safeCheck(id string) (r probeResult) {
 	defer func() {
-		if p := recover(); p != nil {
+		if recover() != nil {
 			s.deps.Log.Error("check of an external service stopped", "component", id, "stack", string(debug.Stack()))
 			r = probeResult{reason: string(DependencyFailed), time: s.deps.Now()}
 		}
