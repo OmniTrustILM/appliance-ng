@@ -18,6 +18,8 @@ const (
 	MaxEventGroups  = 20
 	EventWindow     = time.Hour
 	MaxEventMessage = 512
+	// MaxLabel bounds a reason, type or status that another resource or ILM sets.
+	MaxLabel        = 256
 	MaxAnswer       = 1 << 10
 	MaxPods         = 10
 	MaxStoredAnswer = 4 << 10

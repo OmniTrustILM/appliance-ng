@@ -3,7 +3,10 @@ package diagnostics
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/OmniTrustILM/appliance-ng/internal/support"
 )
 
 func TestNewScrubberReadsTheSecretsEachTime(t *testing.T) {
@@ -31,5 +34,16 @@ func TestNewScrubberError(t *testing.T) {
 	got, err := NewScrubber(context.Background(), func(context.Context) ([][]byte, error) { return nil, boom })
 	if !errors.Is(err, boom) || got != nil {
 		t.Fatalf("got %v, %v; want nil and the error", got, err)
+	}
+}
+
+func TestScrubTextScrubsBeforeItCuts(t *testing.T) {
+	s := support.NewScrubber([][]byte{[]byte("planted-secret-1")})
+	if got := ScrubText(s, "Failed planted-secret-1", MaxLabel); got != "Failed <redacted>" {
+		t.Errorf("ScrubText = %q", got)
+	}
+	got := ScrubText(s, strings.Repeat("r", MaxLabel)+"planted-secret-1", MaxLabel)
+	if got != strings.Repeat("r", MaxLabel)+"…" {
+		t.Errorf("ScrubText of a long text = %q", got)
 	}
 }

@@ -300,6 +300,16 @@ func TestEventsFitWithoutTruncation(t *testing.T) {
 }
 
 // A recurring event counts and dates by its series: its last observation, past the window of its first one.
+func TestEventsScrubReasonsAndTypes(t *testing.T) {
+	ev := event("pod", "Failed planted-secret-1", "pulled", 0, 1)
+	ev.Type = "Warning planted-secret-1"
+	s := support.NewScrubber([][]byte{[]byte("planted-secret-1")})
+	groups, _ := Events([]corev1.Event{ev}, map[types.UID]bool{"pod": true}, t0, s)
+	if len(groups) != 1 || groups[0].Reason != "Failed <redacted>" || groups[0].Type != "Warning <redacted>" {
+		t.Errorf("groups = %+v, want the reason and type scrubbed", groups)
+	}
+}
+
 func TestEventsOfASeries(t *testing.T) {
 	ev := event("pod", "BackOff", "Back-off restarting", 90, 1)
 	ev.LastTimestamp = metav1.Time{}

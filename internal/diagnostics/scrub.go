@@ -17,3 +17,9 @@ func NewScrubber(ctx context.Context, known func(context.Context) ([][]byte, err
 	}
 	return support.NewScrubber(values), nil
 }
+
+// ScrubText returns text with the secrets s finds replaced, cut at maxBytes.
+func ScrubText(s *support.Scrubber, text string, maxBytes int) string {
+	scrubbed, _ := s.Scrub([]byte(text))
+	return Cut(string(scrubbed), maxBytes)
+}

@@ -258,7 +258,7 @@ type EventGroup struct {
 
 // Events returns the events of the involved objects within EventWindow before now, grouped by reason and message,
 // newest first: at most MaxEventGroups groups, and whether any was left out. Messages are scrubbed and cut at
-// MaxEventMessage.
+// MaxEventMessage, reasons and types at MaxLabel.
 func Events(events []corev1.Event, involved map[types.UID]bool, now time.Time, s *support.Scrubber) ([]EventGroup, bool) {
 	type key struct{ reason, message string }
 	groups := map[key]*EventGroup{}
@@ -288,8 +288,9 @@ func Events(events []corev1.Event, involved map[types.UID]bool, now time.Time, s
 	truncated := len(out) > MaxEventGroups
 	out = out[:min(len(out), MaxEventGroups)]
 	for i := range out {
-		scrubbed, _ := s.Scrub([]byte(out[i].Message))
-		out[i].Message = Cut(string(scrubbed), MaxEventMessage)
+		out[i].Message = ScrubText(s, out[i].Message, MaxEventMessage)
+		out[i].Reason = ScrubText(s, out[i].Reason, MaxLabel)
+		out[i].Type = ScrubText(s, out[i].Type, MaxLabel)
 	}
 	return out, truncated
 }
