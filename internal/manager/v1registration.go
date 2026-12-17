@@ -74,19 +74,26 @@ func (r *ApplianceReconciler) reconcileV1Registrations(ctx context.Context, a *v
 	r.removeV1Registrations(ctx, a, c, registered)
 	out := registrationOutcome{Reachable: r.reachable(offline, registered)}
 	for _, rc := range wanted {
-		result := r.registerV1(ctx, c, rc, registered)
-		if result != v1Refused && slices.ContainsFunc(registered, func(l ilmclient.Connector) bool { return l.URL == platform.ConnectorURL(rc) }) {
-			r.Registrations.Forget(rc.Name)
-		}
-		switch result {
+		switch r.registerV1(ctx, c, rc, registered) {
 		case v1Connected:
+			r.forgetRefusal(rc, registered)
 		case v1Refused:
 			out.Refused = append(out.Refused, rc.Name)
 		default:
+			r.forgetRefusal(rc, registered)
 			out.Awaiting = append(out.Awaiting, rc.Name)
 		}
 	}
 	return out
+}
+
+// forgetRefusal forgets ILM's refusal of the catalogue connector rc once ILM lists it under its URL, whatever its
+// status.
+func (r *ApplianceReconciler) forgetRefusal(rc release.Connector, registered []ilmclient.Connector) {
+	url := platform.ConnectorURL(rc)
+	if slices.ContainsFunc(registered, func(l ilmclient.Connector) bool { return l.URL == url }) {
+		r.Registrations.Forget(rc.Name)
+	}
 }
 
 // reachable returns those of the named catalogue connectors that ILM lists, under their URL, as connected or
