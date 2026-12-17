@@ -275,8 +275,12 @@ func nestedCollectionItem(line, next []byte) bool {
 		len(next) > 0 && (next[0] == ']' || next[0] == '}')
 }
 
-// jsonArrayStart reports whether line opens a JSON array of strings, objects or arrays, unlike a log line such as
-// [INFO] started or [2026-12-17 12:00:00] started.
+// jsonArrayStart reports whether line opens a JSON array of strings, objects or arrays, whitespace after its bracket
+// allowed, unlike a log line such as [INFO] started or [2026-12-17 12:00:00] started.
 func jsonArrayStart(line []byte) bool {
-	return len(line) > 1 && line[0] == '[' && strings.IndexByte(`"{[`, line[1]) >= 0
+	if len(line) == 0 || line[0] != '[' {
+		return false
+	}
+	rest := bytes.TrimLeft(line[1:], " \t")
+	return len(rest) > 0 && strings.IndexByte(`"{[`, rest[0]) >= 0
 }
