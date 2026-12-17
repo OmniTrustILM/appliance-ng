@@ -204,9 +204,10 @@ func (s *Server) savedSecrets(ctx context.Context, kind string, p *v1alpha1.Plat
 	if err != nil {
 		return nil, err
 	}
-	if bundle != nil {
-		data[v1alpha1.CAKey] = bundle.Data[ca.Key]
+	if bundle == nil || len(bundle.Data[ca.Key]) == 0 {
+		return nil, fmt.Errorf("the Secret %s has no CA under %s", ca.Name, ca.Key)
 	}
+	data[v1alpha1.CAKey] = bundle.Data[ca.Key]
 	return data, nil
 }
 

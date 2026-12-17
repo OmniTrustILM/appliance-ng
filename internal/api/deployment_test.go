@@ -579,6 +579,32 @@ func TestDeploymentProbeReadsTheSecretsTheSettingsName(t *testing.T) {
 	}
 }
 
+func TestDeploymentProbeFailsWithoutTheSavedCA(t *testing.T) {
+	h := newHarness(t)
+	_, issuer := h.fakeProbes(t)
+	externalPlatform(t, issuer)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "empty-cas", Namespace: SystemNamespace},
+		StringData: map[string]string{"broker.pem": ""}}
+	if err := testClient.Create(context.Background(), secret); err != nil {
+		t.Fatal(err)
+	}
+	a := getAppliance(t)
+	a.Spec.Platform.Messaging.TLS = true
+	a.Spec.Platform.Messaging.CA = &v1alpha1.SecretKeyRef{Name: "empty-cas", Key: "broker.pem"}
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	dialed := false
+	h.srv.openBroker = func(context.Context, v1alpha1.ExternalMessaging, string, string, []byte) error {
+		dialed = true
+		return nil
+	}
+	r, err := h.srv.probe(context.Background(), diagnostics.NodeRabbitMQ)
+	if err != nil || r.ok || dialed {
+		t.Errorf("probe with an empty CA = %+v, %v, dialed %v; want failed without a dial", r, err, dialed)
+	}
+}
+
 // crashLoopingConnector installs the connector testConnector, crash-looping, and returns the view-only identity that
 // reads it: its pod, events of the pod, its ReplicaSet, its Deployment, its Connector and others, and the Connector
 // with a registration and a condition.
