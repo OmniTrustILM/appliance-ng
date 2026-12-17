@@ -709,6 +709,33 @@ func TestComponentDetailsShowWhenTheILMStatusChanged(t *testing.T) {
 	}
 }
 
+// Approval is a past fact: a connector ILM approved stays approved while it is offline.
+func TestComponentDetailsKeepTheApprovalOfAnOfflineConnector(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	installedAppliance(t, testConnector)
+	ready := connectorPod(testConnector, testPod, "pod-1", h.now)
+	ready.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(h.now.Add(-time.Hour))}}
+	ready.Status.Conditions[1].Status = corev1.ConditionTrue
+	registered := metav1.NewTime(h.now.Add(-time.Hour))
+	conn := connectorResourceOf(t, testConnector, platform.Namespace, otilm.ConnectorStatus{
+		Registration: &otilm.RegistrationStatus{UUID: "uuid-1", Status: otilm.RegistrationStatusConnected, RegisteredAt: &registered}})
+	h.withDiagnostics(supportSource([]runtime.Object{ready}, []runtime.Object{conn}))
+	store := diagnostics.NewRegistrations(h.now.Add(-time.Hour))
+	store.Listed([]ilmclient.Connector{{UUID: "uuid-1", Status: "connected"}}, h.now.Add(-50*time.Minute))
+	store.Listed([]ilmclient.Connector{{UUID: "uuid-1", Status: "offline"}}, h.now.Add(-10*time.Minute))
+	h.srv.deps.Registrations = store
+
+	d := getComponent(t, h, s, testConnector)
+	if d.Ilm == nil || d.Ilm.Status != "offline" {
+		t.Fatalf("ilm = %+v, want offline", d.Ilm)
+	}
+	if last := d.Steps[len(d.Steps)-1]; last.Name != "approved" || last.Result != ComponentStepResultDone || last.Time == nil ||
+		!last.Time.Equal(h.now.Add(-50*time.Minute)) {
+		t.Errorf("approved = %+v, want done fifty minutes ago", last)
+	}
+}
+
 func podEqual(a, b ComponentPod) bool {
 	ja, _ := json.Marshal(a)
 	jb, _ := json.Marshal(b)

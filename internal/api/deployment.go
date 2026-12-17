@@ -367,7 +367,8 @@ func (s *Server) componentILM(id string, conn *otilm.Connector, scrubber *suppor
 	out := &ComponentILM{Status: ilmNotListed, Conditions: componentConditions(conn, scrubber)}
 	if listing != nil {
 		out.Status, out.StatusTime = diagnostics.ScrubText(scrubber, listing.Status, diagnostics.MaxLabel), listing.StatusSince
-		if listing.FirstConnected != nil && listing.Status == string(otilm.RegistrationStatusConnected) {
+		// Approval is a past fact: it stays shown whatever the status is now.
+		if listing.FirstConnected != nil {
 			facts.Approved, facts.ApprovedAt = true, listing.FirstConnected
 		}
 	}
