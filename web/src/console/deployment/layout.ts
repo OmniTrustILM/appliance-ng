@@ -10,9 +10,11 @@ export const ROW = 96;
 export const NODE_WIDTH = 220;
 export const NODE_HEIGHT = 72;
 export const ILM_HEADER = 40;
-export const ILM_ROW = 32;
+/** The height of an ILM row: its name and state, and its problem under them. */
+export const ILM_ROW = 48;
 
-export type MapNodeData = { node: DeploymentNode; problem: string; rows: DeploymentNode[] };
+export type MapRow = { node: DeploymentNode; problem: string };
+export type MapNodeData = { node: DeploymentNode; problem: string; rows: MapRow[] };
 export type MapNode = Node<MapNodeData, 'ilm' | 'component'>;
 
 const columns: Record<DeploymentNode['kind'], number> = { connector: 0, edge: 1, ilm: 2, operator: 2, service: 3 };
@@ -66,7 +68,11 @@ export function layout(nodes: DeploymentNode[], edges: DeploymentEdge[]): { node
       height: isIlm ? ilmHeight : NODE_HEIGHT,
       // A node that can be neither selected nor dragged takes no pointer events; its links need them.
       style: { pointerEvents: 'all' },
-      data: { node, problem: problemText(node, nameOf), rows: isIlm ? rows : [] },
+      data: {
+        node,
+        problem: problemText(node, nameOf),
+        rows: isIlm ? rows.map((row) => ({ node: row, problem: problemText(row, nameOf) })) : [],
+      },
     };
   };
   const placed = [...connectors, ...others].map(place);

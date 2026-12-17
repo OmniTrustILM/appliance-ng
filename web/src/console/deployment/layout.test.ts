@@ -52,7 +52,8 @@ describe('layout', () => {
   it('keeps the ILM rows inside the ILM box rather than as nodes of their own', () => {
     expect(placed.nodes.map((n) => n.id)).not.toContain('ilm-core');
     expect(at('ilm').type).toBe('ilm');
-    expect(at('ilm').data.rows.map((r) => r.id)).toEqual(['ilm-core', 'ilm-auth']);
+    expect(at('ilm').data.rows.map((r) => r.node.id)).toEqual(['ilm-core', 'ilm-auth']);
+    expect(at('ilm').data.rows.map((r) => r.problem)).toEqual(['the service keeps restarting', '']);
   });
 
   it('sets the operator apart, under the ILM box', () => {

@@ -124,6 +124,8 @@ describe('DeploymentPage map', () => {
     const row = await screen.findByRole('link', { name: /^core/ });
     expect(screen.queryByRole('link', { name: /^ILM/ })).not.toBeInTheDocument();
     expect(within(row).getByText('Waiting')).toBeInTheDocument();
+    expect(row).toHaveTextContent('waiting for PostgreSQL');
+    expect(within(row).getByTitle('waiting for PostgreSQL')).toBeInTheDocument();
     await userEvent.click(row);
     expect(screen.getByLabelText('path')).toHaveTextContent(/^\/deployment\/ilm-core$/);
   });

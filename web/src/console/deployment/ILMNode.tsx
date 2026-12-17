@@ -5,7 +5,10 @@ import { Handles, NODE_LINK } from './ComponentNode';
 import { ILM_HEADER, ILM_ROW, type MapNode } from './layout';
 import { StateMark } from './StateMark';
 
-/** The ILM box: an inert header with the worst state of its programs, and one row per program opening its details. */
+/**
+ * The ILM box: an inert header with the worst state of its programs, and one row per program, with its problem, opening
+ * its details.
+ */
 export function ILMNode({ data: { node, rows } }: NodeProps<MapNode>) {
   return (
     <>
@@ -15,16 +18,18 @@ export function ILMNode({ data: { node, rows } }: NodeProps<MapNode>) {
           <span className="font-semibold">{node.displayName}</span>
           <StateMark state={node.state} />
         </div>
-        {rows.map((row) => (
+        {rows.map(({ node: row, problem }) => (
           <Link
             key={row.id}
             to={`/deployment/${row.id}`}
-            title={row.problem}
-            className={cx(NODE_LINK, 'flex items-center justify-between px-3')}
+            className={cx(NODE_LINK, 'flex flex-col justify-center px-3')}
             style={{ height: ILM_ROW }}
           >
-            <span className="truncate">{row.displayName}</span>
-            <StateMark state={row.state} />
+            <span className="flex items-center justify-between gap-2">
+              <span className="truncate">{row.displayName}</span>
+              <StateMark state={row.state} />
+            </span>
+            {problem && <span className="truncate text-xs text-content-muted" title={problem}>{problem}</span>}
           </Link>
         ))}
       </div>
