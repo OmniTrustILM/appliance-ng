@@ -138,9 +138,9 @@ func supportVersions(node func(context.Context) (talos.Node, error), rel *releas
 // maxKnownSecretBytes bounds the size of a value a bundle removes as known, such as an HSM vendor file.
 const maxKnownSecretBytes = 64 << 10
 
-// knownSecrets returns the secret values of the Secrets of supportSecrets that exist, and every value of the PIN and
-// vendor-file Secrets of the Appliance's HSM profiles. Host names, user names and certificates in the Secrets of
-// supportSecrets are left out, so that a bundle keeps them.
+// knownSecrets returns the secret values of the Secrets of supportSecrets that exist and of the credentials Secrets the
+// Appliance's external services name, and every value of the PIN and vendor-file Secrets of its HSM profiles. Host
+// names, user names and certificates are left out, so that a bundle keeps them.
 func knownSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) ([][]byte, error) {
 	var values [][]byte
 	for _, name := range supportSecrets {
@@ -151,20 +151,69 @@ func knownSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) (
 		if secret == nil {
 			continue
 		}
-		for key, v := range secret.Data {
-			if support.IsSecretKey(key) || compositeSecretKeys[key] {
-				values = append(values, v)
-			}
-			if key == corev1.DockerConfigJsonKey {
-				values = append(values, registryCredentials(v)...)
-			}
-		}
+		values = append(values, secretValues(secret)...)
 	}
-	hsmValues, err := hsmSecrets(ctx, reader, log)
+	a := &v1alpha1.Appliance{}
+	err := reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a)
+	if apierrors.IsNotFound(err) {
+		return values, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Appliance: %w", err)
+	}
+	externalValues, err := externalSecrets(ctx, reader, a.Spec.Platform)
 	if err != nil {
 		return nil, err
 	}
-	return append(values, hsmValues...), nil
+	hsmValues, err := hsmSecrets(ctx, reader, log, a)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(values, externalValues...), hsmValues...), nil
+}
+
+// secretValues returns the values of secret whose keys name a secret or embed one.
+func secretValues(secret *corev1.Secret) [][]byte {
+	var values [][]byte
+	for key, v := range secret.Data {
+		if support.IsSecretKey(key) || compositeSecretKeys[key] {
+			values = append(values, v)
+		}
+		if key == corev1.DockerConfigJsonKey {
+			values = append(values, registryCredentials(v)...)
+		}
+	}
+	return values
+}
+
+// externalSecrets returns the secret values of the credentials Secrets, in the system namespace, that the external
+// database, broker and identity provider of p name. The identity provider's client secret has no copy among
+// supportSecrets, and the others' copies lag behind a change of the settings.
+func externalSecrets(ctx context.Context, reader client.Reader, p *v1alpha1.PlatformSpec) ([][]byte, error) {
+	if p == nil {
+		return nil, nil
+	}
+	var names []string
+	if p.Database != nil {
+		names = append(names, p.Database.CredentialsRef)
+	}
+	if p.Messaging != nil {
+		names = append(names, p.Messaging.CredentialsRef)
+	}
+	if p.Identity != nil {
+		names = append(names, p.Identity.CredentialsRef)
+	}
+	var values [][]byte
+	for _, name := range names {
+		secret, err := readSecret(ctx, reader, manager.SystemNamespace, name)
+		if err != nil {
+			return nil, err
+		}
+		if secret != nil {
+			values = append(values, secretValues(secret)...)
+		}
+	}
+	return values, nil
 }
 
 // supportKnown returns the function that gives the bundle and the console's component logs the secret values to remove.
@@ -172,16 +221,8 @@ func supportKnown(reader client.Reader, log *slog.Logger) func(context.Context) 
 	return func(ctx context.Context) ([][]byte, error) { return knownSecrets(ctx, reader, log) }
 }
 
-// hsmSecrets returns the values of the PIN and vendor-file Secrets the Appliance's HSM profiles name.
-func hsmSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) ([][]byte, error) {
-	a := &v1alpha1.Appliance{}
-	err := reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a)
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the Appliance: %w", err)
-	}
+// hsmSecrets returns the values of the PIN and vendor-file Secrets the HSM profiles of a name.
+func hsmSecrets(ctx context.Context, reader client.Reader, log *slog.Logger, a *v1alpha1.Appliance) ([][]byte, error) {
 	var values [][]byte
 	for _, p := range a.Spec.Hsm {
 		for _, name := range []string{p.SecretRef, p.FilesRef} {

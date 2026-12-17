@@ -434,3 +434,40 @@ func TestKnownSecretsReadsTheHSMSecretsOfTheAppliance(t *testing.T) {
 		t.Errorf("the skipped value is not logged by name only: %s", logs.String())
 	}
 }
+
+func TestKnownSecretsReadsTheCredentialsTheExternalServicesName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&v1alpha1.Appliance{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ApplianceName}, Spec: v1alpha1.ApplianceSpec{
+			Platform: &v1alpha1.PlatformSpec{
+				Database:  &v1alpha1.ExternalDatabase{CredentialsRef: "db-elsewhere"},
+				Messaging: &v1alpha1.ExternalMessaging{CredentialsRef: "missing"},
+				Identity:  &v1alpha1.ExternalIdentity{CredentialsRef: "idp-elsewhere"},
+			},
+		}},
+		secret(manager.SystemNamespace, "db-elsewhere", map[string][]byte{
+			v1alpha1.CredentialsUsernameKey: []byte("db-user"), v1alpha1.CredentialsPasswordKey: []byte("db-password-1"),
+		}),
+		secret(manager.SystemNamespace, "idp-elsewhere", map[string][]byte{
+			v1alpha1.CredentialsClientIDKey: []byte("console"), v1alpha1.CredentialsClientSecretKey: []byte("idp-client-secret-1"),
+		}),
+	).Build()
+	got, err := knownSecrets(context.Background(), c, discardLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values []string
+	for _, v := range got {
+		values = append(values, string(v))
+	}
+	slices.Sort(values)
+	if want := []string{"db-password-1", "idp-client-secret-1"}; !slices.Equal(values, want) {
+		t.Errorf("known values %v, want %v", values, want)
+	}
+}
