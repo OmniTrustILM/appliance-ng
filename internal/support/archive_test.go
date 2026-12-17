@@ -345,6 +345,19 @@ func TestDropPartialFirstLineDropsTheIndentedLinesAfterIt(t *testing.T) {
 	}
 }
 
+func TestDropPartialFirstLineDropsOrphanedJSONCollectionContent(t *testing.T) {
+	in := "ST-ONE\n\"ARRAYSECRET\",\n42,\n-1\ntrue,\nnull\n{\n\"password\": \"x\"\n},\n],\n, \"user\": \"admin\"}\n" +
+		"{\"msg\": \"started\"}\nnext: kept\n\"quoted\" kept\n"
+	want := "{\"msg\": \"started\"}\nnext: kept\n\"quoted\" kept\n"
+	if got := string(DropPartialFirstLine([]byte(in))); got != want {
+		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+	}
+	in = "ST-ONE\n\"ARRAYSECRET\"\n2026-12-17 12:00:00 INFO started\n"
+	if got, want := string(DropPartialFirstLine([]byte(in))), "2026-12-17 12:00:00 INFO started\n"; got != want {
+		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+	}
+}
+
 func TestArchiveScrubsTheManifest(t *testing.T) {
 	const known = `Kn0wn"Secret\Value`
 	var buf bytes.Buffer

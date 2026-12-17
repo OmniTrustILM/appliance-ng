@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -229,9 +230,9 @@ func (a *Archive) write(name string, data []byte) error {
 }
 
 // DropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and the indented
-// lines, sequence items, blank lines and comments after it: what is left of it could hide the start of a secret from
-// the scrubber, and the lines after it may go on with a value whose key was cut away. A log of only such lines is
-// dropped whole.
+// lines, sequence items, blank lines, comments and orphaned JSON collection content after it: what is left of it could
+// hide the start of a secret from the scrubber, and the lines after it may go on with a value whose key was cut away. A
+// log of only such lines is dropped whole.
 func DropPartialFirstLine(data []byte) []byte {
 	for first := true; first || goesOnWithACutValue(data); first = false {
 		i := bytes.IndexByte(data, '\n')
@@ -243,8 +244,15 @@ func DropPartialFirstLine(data []byte) []byte {
 	return data
 }
 
+// jsonCollectionContent matches a line that looks like the inside or end of a multi-line JSON array or object: one
+// that starts with a string, a closing bracket or brace, or a comma, an opening brace left open, or a lone scalar. A
+// complete single-line JSON record such as {"msg": "started"} does not match.
+var jsonCollectionContent = regexp.MustCompile(`^[ \t]*(?:["\]},]|\{[ \t]*\r?$|(?:-?\d[\d.eE+-]*|true|false|null),?[ \t]*\r?$)`)
+
 // goesOnWithACutValue reports whether the line that data starts with may go on with a value whose key was cut away: an
-// indented, blank or comment line, or a sequence item.
+// indented, blank or comment line, a sequence item, or JSON collection content.
 func goesOnWithACutValue(data []byte) bool {
-	return len(data) > 0 && strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- "))
+	line, _, _ := bytes.Cut(data, []byte("\n"))
+	return len(data) > 0 && strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- ")) ||
+		jsonCollectionContent.Match(line)
 }

@@ -243,3 +243,24 @@ func TestReadLogDropsTheLinesOfAValueWhoseKeyWasCut(t *testing.T) {
 		t.Errorf("since = %v, want the time of the first line kept", log.Since)
 	}
 }
+
+func TestReadLogDropsTheItemsOfAnArrayWhoseKeyWasCut(t *testing.T) {
+	var body bytes.Buffer
+	body.WriteString("2026-12-17T14:00:00Z {\"credentials\": [\n")
+	for body.Len() < LogLimitBytes+100 {
+		body.WriteString("2026-12-17T14:00:00Z \"ARRAYSECRET\",\n")
+	}
+	body.WriteString("2026-12-17T14:00:00Z \"OTHER\"\n2026-12-17T14:00:00Z ],\n2026-12-17T14:00:00Z \"user\": \"admin\"}\n")
+	body.WriteString("2026-12-17T14:00:01Z {\"msg\": \"started\"}\n2026-12-17T14:00:02Z next kept\n")
+	kube := logKube(t, body.Bytes(), nil)
+	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: 10}, support.NewScrubber(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(log.Lines, "|") != `{"msg": "started"}|next kept` || !log.Truncated {
+		t.Errorf("lines = %q, truncated %v", log.Lines, log.Truncated)
+	}
+	if log.Since == nil || !log.Since.Equal(time.Date(2026, 12, 17, 14, 0, 1, 0, time.UTC)) {
+		t.Errorf("since = %v, want the time of the first line kept", log.Since)
+	}
+}
