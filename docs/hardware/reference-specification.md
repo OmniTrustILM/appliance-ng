@@ -118,9 +118,10 @@ loaded. Evidence: [build/lib.sh](../../build/lib.sh) (the imager gets one `--sys
 
 ## Network
 
-**R15. A node must have at least one Ethernet port with IPv4, and the first boot must find a DHCP server.**
-The node takes its first address from DHCP; setup then keeps that address (reserve it in the DHCP server) or sets a
-static IPv4 address on one link. Evidence:
+**R15. A node must have at least one Ethernet port with IPv4.**
+The node takes its first address from DHCP, or without DHCP from the Talos dashboard
+([README](../../README.md#network-without-dhcp)); setup then keeps that address (reserve it in the DHCP server) or sets
+a static IPv4 address on one link. The validation checklist uses DHCP. Evidence:
 [internal/machineconfig/generate.go](../../internal/machineconfig/generate.go) (`Link`, `Address`),
 [README.md](../../README.md#setup-wizard). The appliance configures one link; bonds and VLANs are not configured.
 
