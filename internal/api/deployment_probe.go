@@ -169,7 +169,8 @@ func (s *Server) checkExternal(ctx context.Context, id string) probeResult {
 	return r
 }
 
-// savedSettings reads the Appliance and the stored credentials of the dependency kind past the cache, between saves.
+// savedSettings reads the Appliance and the stored credentials and CA of the dependency kind past the cache, between
+// saves.
 func (s *Server) savedSettings(ctx context.Context, kind string) (*v1alpha1.Appliance, map[string][]byte, error) {
 	s.credentialsMu.Lock()
 	defer s.credentialsMu.Unlock()
@@ -177,15 +178,48 @@ func (s *Server) savedSettings(ctx context.Context, kind string) (*v1alpha1.Appl
 	if err := s.deps.Reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ApplianceName}, a); err != nil {
 		return nil, nil, fmt.Errorf("read the Appliance: %w", err)
 	}
-	if kind == v1alpha1.DependencyIdentity {
-		return a, nil, nil
+	data, err := s.savedSecrets(ctx, kind, a.Spec.Platform)
+	return a, data, err
+}
+
+// savedSecrets reads the user name and password, and the CA, of the external dependency kind of p from the Secrets
+// its saved settings name. The identity provider's check needs none.
+func (s *Server) savedSecrets(ctx context.Context, kind string, p *v1alpha1.PlatformSpec) (map[string][]byte, error) {
+	credentials, ca := savedSecretRefs(kind, p)
+	if credentials == "" {
+		return nil, nil
 	}
-	name, _ := dependencySecret(kind)
-	stored, err := s.systemSecret(ctx, name)
+	stored, err := s.systemSecret(ctx, credentials)
 	if err != nil || stored == nil {
-		return a, nil, err
+		return nil, err
 	}
-	return a, stored.Data, nil
+	data := map[string][]byte{
+		v1alpha1.CredentialsUsernameKey: stored.Data[v1alpha1.CredentialsUsernameKey],
+		v1alpha1.CredentialsPasswordKey: stored.Data[v1alpha1.CredentialsPasswordKey],
+	}
+	if ca == nil {
+		return data, nil
+	}
+	bundle, err := s.systemSecret(ctx, ca.Name)
+	if err != nil {
+		return nil, err
+	}
+	if bundle != nil {
+		data[v1alpha1.CAKey] = bundle.Data[ca.Key]
+	}
+	return data, nil
+}
+
+// savedSecretRefs names the credentials Secret and the CA of the external database or broker of p.
+func savedSecretRefs(kind string, p *v1alpha1.PlatformSpec) (string, *v1alpha1.SecretKeyRef) {
+	switch {
+	case p == nil:
+	case kind == v1alpha1.DependencyDatabase && p.Database != nil:
+		return p.Database.CredentialsRef, p.Database.CA
+	case kind == v1alpha1.DependencyMessaging && p.Messaging != nil:
+		return p.Messaging.CredentialsRef, p.Messaging.CA
+	}
+	return "", nil
 }
 
 // savedDependencyInput is the saved external dependency kind of a as a test's input. It gives no credentials, so

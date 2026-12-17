@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -532,6 +533,49 @@ func TestDeploymentProbeReadsTheSavedSettings(t *testing.T) {
 	}
 	if db, _ := probes.counts(); db != 1 {
 		t.Errorf("checked the database %d times", db)
+	}
+}
+
+// A check uses the credentials Secret and the CA its saved settings name, not the console's own Secrets.
+func TestDeploymentProbeReadsTheSecretsTheSettingsName(t *testing.T) {
+	h := newHarness(t)
+	_, issuer := h.fakeProbes(t)
+	externalPlatform(t, issuer)
+	for name, data := range map[string]map[string]string{
+		"other-database": {v1alpha1.CredentialsUsernameKey: "db-user", v1alpha1.CredentialsPasswordKey: "db-password"},
+		"other-broker":   {v1alpha1.CredentialsUsernameKey: "mq-user", v1alpha1.CredentialsPasswordKey: "mq-password"},
+		"trusted-cas":    {"database.pem": "database CA", "broker.pem": "broker CA"},
+	} {
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: SystemNamespace}, StringData: data}
+		if err := testClient.Create(context.Background(), secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := getAppliance(t)
+	a.Spec.Platform.Database.CredentialsRef, a.Spec.Platform.Database.TLSMode = "other-database", v1alpha1.DatabaseTLSVerifyFull
+	a.Spec.Platform.Database.CA = &v1alpha1.SecretKeyRef{Name: "trusted-cas", Key: "database.pem"}
+	a.Spec.Platform.Messaging.CredentialsRef, a.Spec.Platform.Messaging.TLS = "other-broker", true
+	a.Spec.Platform.Messaging.CA = &v1alpha1.SecretKeyRef{Name: "trusted-cas", Key: "broker.pem"}
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	h.srv.deps.CheckDatabase = func(_ context.Context, _ backup.ExternalDatabase, user, password string, ca []byte) error {
+		got = append(got, user, password, string(ca))
+		return nil
+	}
+	h.srv.openBroker = func(_ context.Context, _ v1alpha1.ExternalMessaging, user, password string, ca []byte) error {
+		got = append(got, user, password, string(ca))
+		return nil
+	}
+	for _, id := range []string{diagnostics.NodePostgreSQL, diagnostics.NodeRabbitMQ} {
+		if r, err := h.srv.probe(context.Background(), id); err != nil || !r.ok {
+			t.Errorf("probe of %s = %+v, %v; want passed", id, r, err)
+		}
+	}
+	want := []string{"db-user", "db-password", "database CA", "mq-user", "mq-password", "broker CA"}
+	if !slices.Equal(got, want) {
+		t.Errorf("checked with %q, want %q", got, want)
 	}
 }
 
