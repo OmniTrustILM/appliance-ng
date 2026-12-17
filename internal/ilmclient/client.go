@@ -23,7 +23,8 @@ const (
 	maxAnswer = 4 << 20
 )
 
-// maxKeptAnswer caps the answer of ILM that an Error keeps.
+// maxKeptAnswer is the size of the largest answer of ILM that an Error keeps. A longer one is dropped whole rather than
+// cut, since a cut could split a secret that the answer quotes and leave part of it where a scrubber no longer finds it.
 const maxKeptAnswer = 4 << 10
 
 // Fixed reasons of a failed call; an error of this package carries an answer of ILM only from the calls that ask for
@@ -198,8 +199,8 @@ func (c *Client) send(ctx context.Context, method, path string, body any, keepAn
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		failure := &Error{Op: op, Status: resp.StatusCode, Reason: statusReason(resp.StatusCode)}
-		if keepAnswer {
-			failure.Answer = bytes.Clone(answer[:min(len(answer), maxKeptAnswer)])
+		if keepAnswer && len(answer) <= maxKeptAnswer {
+			failure.Answer = bytes.Clone(answer)
 		}
 		return nil, failure
 	}

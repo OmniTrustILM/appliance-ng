@@ -129,11 +129,16 @@ func TestOtherCallsDropAnswer(t *testing.T) {
 	}
 }
 
-func TestAnswerCappedAt4KiB(t *testing.T) {
-	c, _ := connectorClient(t, http.StatusConflict, strings.Repeat("a", 10<<10))
+func TestAnswerOver4KiBDropped(t *testing.T) {
+	c, _ := connectorClient(t, http.StatusConflict, strings.Repeat("a", 4<<10))
 	_, err := c.CreateConnector(context.Background(), "n", "http://n")
 	var e *Error
 	if !errors.As(err, &e) || len(e.Answer) != 4<<10 {
-		t.Fatalf("error %v", err)
+		t.Fatalf("error %v, want the answer of 4 KiB kept", err)
+	}
+	c, _ = connectorClient(t, http.StatusConflict, strings.Repeat("a", 4<<10+1))
+	_, err = c.CreateConnector(context.Background(), "n", "http://n")
+	if !errors.As(err, &e) || e.Answer != nil {
+		t.Fatalf("error %v, want a longer answer dropped", err)
 	}
 }

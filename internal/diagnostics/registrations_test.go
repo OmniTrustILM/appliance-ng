@@ -108,8 +108,8 @@ func TestRegistrationsFailedKeepsOnlyRefusals(t *testing.T) {
 
 	r.Failed("big", fmt.Errorf("wrapped: %w", &ilmclient.Error{Status: 400, Answer: make([]byte, 2*MaxStoredAnswer)}), regStart)
 	r.Failed("big", &ilmclient.Error{Status: 503}, regStart)
-	if got := r.RefusalOf("big"); got == nil || len(got.Answer) != MaxStoredAnswer {
-		t.Errorf("RefusalOf(big) = %+v, want answer capped at %d", got, MaxStoredAnswer)
+	if got := r.RefusalOf("big"); got == nil || got.Answer != nil {
+		t.Errorf("RefusalOf(big) = %+v, want the refusal without its answer longer than %d", got, MaxStoredAnswer)
 	}
 }
 

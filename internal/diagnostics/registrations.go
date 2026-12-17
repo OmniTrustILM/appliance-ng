@@ -88,13 +88,18 @@ func (r *Registrations) Listed(list []ilmclient.Connector, now time.Time) {
 }
 
 // Failed records the failure of creating or reconnecting the connector name at now, when ILM refused it as
-// ilmclient.IsRefusal tells. Other failures, which pass, leave the last refusal in place.
+// ilmclient.IsRefusal tells, with ILM's answer when it is at most MaxStoredAnswer long: a longer one is not kept, since
+// cutting it could leave part of a secret where the scrubber no longer finds it. Other failures, which pass, leave the
+// last refusal in place.
 func (r *Registrations) Failed(name string, err error, now time.Time) {
 	var e *ilmclient.Error
 	if r == nil || !ilmclient.IsRefusal(err) || !errors.As(err, &e) {
 		return
 	}
-	answer := bytes.Clone(e.Answer[:min(len(e.Answer), MaxStoredAnswer)])
+	var answer []byte
+	if len(e.Answer) <= MaxStoredAnswer {
+		answer = bytes.Clone(e.Answer)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refusals[name] = Refusal{Time: now, HTTPStatus: e.Status, Reason: e.Reason, Answer: answer}
