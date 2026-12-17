@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -30,22 +31,25 @@ type probeResult struct {
 	time   time.Time
 }
 
-// probeEntry keeps the last check of one external service.
+// probeEntry keeps the last check of one external service and the check of it that runs.
 type probeEntry struct {
-	// run is held by the check that runs, so that one runs at a time.
-	run sync.Mutex
+	mu      sync.Mutex
+	last    probeResult
+	running *probeRun
+}
 
-	mu         sync.Mutex
-	last       probeResult
-	refreshing bool
+// probeRun is a check that runs; done is closed once result is set.
+type probeRun struct {
+	done   chan struct{}
+	result probeResult
 }
 
 // probeCache keeps the last check of each external service, so that the polls of the map do not dial the services.
 type probeCache struct {
 	mu      sync.Mutex
 	entries map[string]*probeEntry
-	// refreshes are the checks that run in the background.
-	refreshes sync.WaitGroup
+	// checks are the checks that run in the background.
+	checks sync.WaitGroup
 }
 
 func (c *probeCache) entry(id string) *probeEntry {
@@ -78,36 +82,15 @@ func (s *Server) cachedProbe() diagnostics.ExternalProbe {
 }
 
 // lastCheck returns the last check of the service of the node id, and starts a new one in the background when it is
-// missing or older than diagnostics.ProbeCacheFor and none runs yet.
+// missing or older than diagnostics.ProbeCacheFor and none runs.
 func (s *Server) lastCheck(id string) probeResult {
 	e := s.probes.entry(id)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.refreshing && !s.fresh(e.last) {
-		e.refreshing = true
-		s.probes.refreshes.Go(func() { s.refresh(e, id) })
+	if e.running == nil && !s.fresh(e.last) {
+		s.startCheck(e, id)
 	}
 	return e.last
-}
-
-// refresh checks the service of the node id in the background, unless a check younger than
-// diagnostics.ProbeCacheFor finished while it waited for its turn.
-func (s *Server) refresh(e *probeEntry, id string) {
-	e.run.Lock()
-	defer e.run.Unlock()
-	e.mu.Lock()
-	fresh := s.fresh(e.last)
-	e.mu.Unlock()
-	var r probeResult
-	if !fresh {
-		r = s.checkExternal(context.Background(), id)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if !fresh {
-		e.last = r
-	}
-	e.refreshing = false
 }
 
 // fresh tells whether r was made within diagnostics.ProbeCacheFor.
@@ -115,24 +98,54 @@ func (s *Server) fresh(r probeResult) bool {
 	return !r.time.IsZero() && s.deps.Now().Sub(r.time) < diagnostics.ProbeCacheFor
 }
 
-// probe checks the external service of the node id now, after any check of it that runs, and keeps the result for
-// the map.
-func (s *Server) probe(ctx context.Context, id string) probeResult {
+// probe returns a check of the external service of the node id that has not finished before the call: the check that
+// runs, or a new one. It stops waiting when ctx ends; the check runs on and is kept for the map.
+func (s *Server) probe(ctx context.Context, id string) (probeResult, error) {
 	e := s.probes.entry(id)
-	e.run.Lock()
-	defer e.run.Unlock()
-	r := s.checkExternal(ctx, id)
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.last = r
-	return r
+	run := e.running
+	if run == nil {
+		run = s.startCheck(e, id)
+	}
+	e.mu.Unlock()
+	select {
+	case <-run.done:
+		return run.result, nil
+	case <-ctx.Done():
+		return probeResult{}, ctx.Err()
+	}
+}
+
+// startCheck checks the service of the node id in the background and keeps the result in e. The caller holds e.mu.
+func (s *Server) startCheck(e *probeEntry, id string) *probeRun {
+	run := &probeRun{done: make(chan struct{})}
+	e.running = run
+	s.probes.checks.Go(func() {
+		r := s.safeCheck(id)
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		run.result, e.last, e.running = r, r, nil
+		close(run.done)
+	})
+	return run
+}
+
+// safeCheck is checkExternal, failed rather than stopping the manager when the check panics.
+func (s *Server) safeCheck(id string) (r probeResult) {
+	defer func() {
+		if p := recover(); p != nil {
+			s.deps.Log.Error("check of an external service stopped", "component", id, "stack", string(debug.Stack()))
+			r = probeResult{reason: string(DependencyFailed), time: s.deps.Now()}
+		}
+	}()
+	return s.checkExternal(context.Background(), id)
 }
 
 // checkExternal runs the dependency test of the external service of the node id with the saved settings and the
-// stored credentials, both read past the cache between saves so that they are of the same save. The check, the reads
-// included, finishes, and so is kept, when the request that started it goes away.
+// stored credentials, both read past the cache between saves so that they are of the same save. A service that the
+// saved settings no longer make external is not checked: the result has no time, as before a first check.
 func (s *Server) checkExternal(ctx context.Context, id string) probeResult {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dependencyTestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, dependencyTestTimeout)
 	defer cancel()
 	kind := externalKinds[id]
 	a, data, err := s.savedSettings(ctx, kind)
@@ -140,6 +153,9 @@ func (s *Server) checkExternal(ctx context.Context, id string) probeResult {
 	switch {
 	case err != nil:
 		s.deps.Log.Warn("settings of an external service not read", "component", id, "error", err)
+	case !savedDependencyInput(kind, a).external():
+		s.deps.Log.Debug("external service no longer external", "component", id)
+		return probeResult{}
 	default:
 		r.host = probeHost(kind, a)
 		if err := s.testDependency(ctx, a, savedDependencyInput(kind, a), data); err != nil {
@@ -189,6 +205,11 @@ func savedDependencyInput(kind string, a *v1alpha1.Appliance) *dependenciesInput
 		in.spec.Identity = p.Identity
 	}
 	return in
+}
+
+// external tells whether in has the settings of an external service.
+func (in *dependenciesInput) external() bool {
+	return in.spec.Database != nil || in.spec.Messaging != nil || in.spec.Identity != nil
 }
 
 // probeHost is where the external dependency kind of a is reached: host and port, or the identity provider's

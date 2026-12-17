@@ -309,7 +309,7 @@ func (h *harness) fakeProbes(t *testing.T) (*probeCounts, string) {
 	}))
 	t.Cleanup(idp.Close)
 	// The checks the map started in the background finish before the identity provider goes away.
-	t.Cleanup(h.srv.probes.refreshes.Wait)
+	t.Cleanup(h.srv.probes.checks.Wait)
 	h.srv.identityClient = func(context.Context, *v1alpha1.Appliance) (*http.Client, error) { return idp.Client(), nil }
 	return p, idp.URL + "/realms/ilm"
 }
@@ -318,7 +318,7 @@ func (h *harness) fakeProbes(t *testing.T) (*probeCounts, string) {
 func getDeploymentChecked(t *testing.T, h *harness, s *session) Deployment {
 	t.Helper()
 	getDeployment(t, h, s)
-	h.srv.probes.refreshes.Wait()
+	h.srv.probes.checks.Wait()
 	return getDeployment(t, h, s)
 }
 
@@ -336,7 +336,7 @@ func TestDeploymentProbesExternalServicesOncePerMinute(t *testing.T) {
 			t.Errorf("%s before its first check = %+v, want external and waiting", id, n)
 		}
 	}
-	h.srv.probes.refreshes.Wait()
+	h.srv.probes.checks.Wait()
 	d = getDeployment(t, h, s)
 	if n := nodeOf(t, d, diagnostics.NodeKeycloak); n.State != ComponentStateReady {
 		t.Errorf("keycloak = %+v, want ready", n)
@@ -399,7 +399,7 @@ func TestDeploymentProbesExternalServicesOncePerMinute(t *testing.T) {
 	}
 }
 
-// A request that goes away while its service is checked leaves the check, and the cache, sound.
+// A request that goes away while its service is checked stops waiting; the check finishes and is kept for the map.
 func TestDeploymentProbesSurviveACancelledRequest(t *testing.T) {
 	h := newHarness(t)
 	probes, issuer := h.fakeProbes(t)
@@ -407,24 +407,40 @@ func TestDeploymentProbesSurviveACancelledRequest(t *testing.T) {
 	externalPlatform(t, issuer)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	release := make(chan struct{})
 	h.srv.deps.CheckDatabase = func(context.Context, backup.ExternalDatabase, string, string, []byte) error {
 		cancel()
+		<-release
 		return nil
 	}
-	if r := h.srv.probe(ctx, diagnostics.NodePostgreSQL); !r.ok {
-		t.Errorf("the database failed with %q after the request went away", r.reason)
+	if _, err := h.srv.probe(ctx, diagnostics.NodePostgreSQL); !errors.Is(err, context.Canceled) {
+		t.Errorf("probe after the request went away = %v, want it cancelled", err)
 	}
+	close(release)
+	h.srv.probes.checks.Wait()
 	if state, reason := h.srv.cachedProbe()(context.Background(), diagnostics.NodePostgreSQL); state != diagnostics.StateReady {
 		t.Errorf("the cache kept %s, %q", state, reason)
 	}
 }
 
-// The map and the details of other components answer with the last checks while a check is slow; only the panel of
-// the service waits for it.
+// waitingContext tells, on waiting, that its holder looks at its end.
+type waitingContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *waitingContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+// The map and the details of other components answer with the last checks while a check is slow. The panel of the
+// service waits for the check that runs instead of starting another, and stops waiting when its request goes away.
 func TestDeploymentDoesNotWaitForASlowCheck(t *testing.T) {
 	h := newHarness(t)
 	s := h.signIn()
-	probes, issuer := h.fakeProbes(t)
+	_, issuer := h.fakeProbes(t)
 	externalPlatform(t, issuer)
 	h.withDiagnostics(supportSource(nil, nil))
 	release, started := make(chan struct{}), make(chan struct{}, 4)
@@ -440,22 +456,58 @@ func TestDeploymentDoesNotWaitForASlowCheck(t *testing.T) {
 	if n := nodeOf(t, getDeployment(t, h, s), diagnostics.NodePostgreSQL); n.State != ComponentStateWaiting {
 		t.Errorf("postgresql while its first check runs = %+v, want waiting", n)
 	}
-	if d := getComponent(t, h, s, diagnostics.NodeRabbitMQ); d.Probe == nil {
-		t.Errorf("the panel of the broker has no check: %+v", d)
-	}
 	if d := getComponent(t, h, s, diagnostics.RowCore); d.Probe != nil {
 		t.Errorf("details of a row = %+v", d)
 	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := h.srv.probe(gone, diagnostics.NodePostgreSQL); !errors.Is(err, context.Canceled) {
+		t.Errorf("a panel whose request went away = %v, want it cancelled", err)
+	}
+	panel := &waitingContext{Context: context.Background(), waiting: make(chan struct{})}
+	result := make(chan probeResult, 1)
+	go func() {
+		r, _ := h.srv.probe(panel, diagnostics.NodePostgreSQL)
+		result <- r
+	}()
+	<-panel.waiting
 	free()
-	h.srv.probes.refreshes.Wait()
+	if r := <-result; !r.ok {
+		t.Errorf("the panel got %+v, want the check that ran", r)
+	}
+	h.srv.probes.checks.Wait()
 	if n := nodeOf(t, getDeployment(t, h, s), diagnostics.NodePostgreSQL); n.State != ComponentStateReady {
 		t.Errorf("postgresql after its check = %+v, want ready", n)
 	}
-	if _, mq := probes.counts(); mq != 2 {
-		t.Errorf("checked the broker %d times, want once for the map and once for its panel", mq)
-	}
 	if len(started) != 0 {
 		t.Errorf("the database was checked %d more times", len(started))
+	}
+}
+
+// A service whose saved settings stopped being external after the map was built is not checked, and the check of a
+// service that panics fails without stopping the manager.
+func TestDeploymentProbeOfAServiceNoLongerExternal(t *testing.T) {
+	h := newHarness(t)
+	_, issuer := h.fakeProbes(t)
+	externalPlatform(t, issuer)
+	a := getAppliance(t)
+	a.Spec.Platform.Identity = nil
+	if err := testClient.Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := h.srv.probe(context.Background(), diagnostics.NodeKeycloak); err != nil || !r.time.IsZero() {
+		t.Errorf("probe of a managed Keycloak = %+v, %v; want no check", r, err)
+	}
+	if state, _ := h.srv.cachedProbe()(context.Background(), diagnostics.NodeKeycloak); state != diagnostics.StateWaiting {
+		t.Errorf("map state of a managed Keycloak = %s, want waiting", state)
+	}
+	h.srv.deps.CheckDatabase = func(context.Context, backup.ExternalDatabase, string, string, []byte) error {
+		var db *backup.ExternalDatabase
+		return errors.New(db.Name)
+	}
+	if r, err := h.srv.probe(context.Background(), diagnostics.NodePostgreSQL); err != nil || r.ok || r.time.IsZero() ||
+		r.reason != string(DependencyFailed) {
+		t.Errorf("probe that panicked = %+v, %v; want failed", r, err)
 	}
 }
 

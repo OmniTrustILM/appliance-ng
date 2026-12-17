@@ -85,7 +85,9 @@ func (s *Server) GetComponent(ctx context.Context, req GetComponentRequestObject
 	var probe probeResult
 	if node.External {
 		// Opening the panel checks the service again; the map then shows that check too.
-		probe = s.probe(ctx, node.ID)
+		if probe, err = s.probe(ctx, node.ID); err != nil {
+			return nil, err
+		}
 	}
 	states, err := diagnostics.States(ctx, s.deps.Reader, a, g, s.cachedProbe(), s.deps.Now())
 	if err != nil {
@@ -96,7 +98,9 @@ func (s *Server) GetComponent(ctx context.Context, req GetComponentRequestObject
 		Steps: []ComponentStep{}, Pods: []ComponentPod{}, Events: []ComponentEvent{},
 	}
 	if node.External {
-		out.Probe = componentProbe(probe)
+		if !probe.time.IsZero() {
+			out.Probe = componentProbe(probe)
+		}
 		return GetComponent200JSONResponse(out), nil
 	}
 	if err := s.fillDetails(ctx, node, &out); err != nil {
