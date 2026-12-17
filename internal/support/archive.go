@@ -259,12 +259,24 @@ func goesOnWithACutValue(data []byte) bool {
 }
 
 // nestedCollectionItem reports whether a line that starts with an object or array is an item of a collection around
-// it: one that ends with a comma, or is followed by the line that closes the collection. A complete JSON log record
-// or a [INFO] log line ends without a comma.
+// it: one that ends with a comma, is followed by the line that closes the collection, or is left open to go on on the
+// next line. A complete JSON log record ends with its closing brace, and a [INFO] log line starts with a word.
 func nestedCollectionItem(line, next []byte) bool {
-	if len(line) == 0 || line[0] != '{' && line[0] != '[' {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 || line[0] != '{' && !jsonArrayStart(line) {
 		return false
 	}
 	next = bytes.TrimSpace(next)
-	return bytes.HasSuffix(bytes.TrimSpace(line), []byte(",")) || len(next) > 0 && (next[0] == ']' || next[0] == '}')
+	closer := byte('}')
+	if line[0] == '[' {
+		closer = ']'
+	}
+	return line[len(line)-1] != closer || bytes.HasSuffix(line, []byte(",")) ||
+		len(next) > 0 && (next[0] == ']' || next[0] == '}')
+}
+
+// jsonArrayStart reports whether line opens a JSON array of strings, objects or arrays, unlike a log line such as
+// [INFO] started or [2026-12-17 12:00:00] started.
+func jsonArrayStart(line []byte) bool {
+	return len(line) > 1 && line[0] == '[' && strings.IndexByte(`"{[`, line[1]) >= 0
 }
