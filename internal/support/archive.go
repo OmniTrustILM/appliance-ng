@@ -245,9 +245,9 @@ func DropPartialFirstLine(data []byte) []byte {
 }
 
 // jsonCollectionContent matches a line that looks like the inside or end of a multi-line JSON array or object: one
-// that starts with a string, a closing bracket or brace, or a comma, an opening brace left open, or a lone scalar. A
-// complete single-line JSON record such as {"msg": "started"} does not match.
-var jsonCollectionContent = regexp.MustCompile(`^[ \t]*(?:["\]},]|\{[ \t]*\r?$|(?:-?\d[\d.eE+-]*|true|false|null),?[ \t]*\r?$)`)
+// that starts with a string, a closing bracket or brace, or a comma, an opening bracket or brace left open, or a lone
+// scalar. A complete single-line JSON record such as {"msg": "started"} does not match.
+var jsonCollectionContent = regexp.MustCompile(`^[ \t]*(?:["\]},]|[\[{][ \t]*\r?$|(?:-?\d[\d.eE+-]*|true|false|null),?[ \t]*\r?$)`)
 
 // goesOnWithACutValue reports whether the line that data starts with may go on with a value whose key was cut away: an
 // indented, blank or comment line, a sequence item, or JSON collection content.
