@@ -84,10 +84,11 @@ func readyWorkload(w Workload, ready, desired int32) client.Object {
 	meta := metav1.ObjectMeta{Namespace: w.Namespace, Name: w.Name}
 	switch w.Resource {
 	case ResourceDaemonSets:
-		return &appsv1.DaemonSet{ObjectMeta: meta, Status: appsv1.DaemonSetStatus{NumberReady: ready, DesiredNumberScheduled: desired}}
+		return &appsv1.DaemonSet{ObjectMeta: meta, Status: appsv1.DaemonSetStatus{NumberReady: ready, DesiredNumberScheduled: desired,
+			UpdatedNumberScheduled: desired}}
 	case ResourceStatefulSets:
 		return &appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(desired)},
-			Status: appsv1.StatefulSetStatus{ReadyReplicas: ready}}
+			Status: appsv1.StatefulSetStatus{ReadyReplicas: ready, UpdatedReplicas: desired}}
 	case ResourceCNPGClusters:
 		u := &unstructured.Unstructured{Object: map[string]any{
 			"spec": map[string]any{"instances": int64(desired)}, "status": map[string]any{"readyInstances": int64(ready)}}}
@@ -97,7 +98,7 @@ func readyWorkload(w Workload, ready, desired int32) client.Object {
 		return u
 	}
 	return &appsv1.Deployment{ObjectMeta: meta, Spec: appsv1.DeploymentSpec{Replicas: ptr.To(desired)},
-		Status: appsv1.DeploymentStatus{ReadyReplicas: ready}}
+		Status: appsv1.DeploymentStatus{ReadyReplicas: ready, UpdatedReplicas: desired, Replicas: desired}}
 }
 
 // podOf is a pod of the workload of id, created age ago, with the containers waiting for reason when it is set.
@@ -158,6 +159,36 @@ func TestStatesReadEveryResource(t *testing.T) {
 				t.Errorf("%s = %+v, want %s", tc.id, got[tc.id], tc.want)
 			}
 		})
+	}
+}
+
+// A workload whose rollout has not finished is not ready, even when as many pods of its older spec are ready as it
+// wants: the problem of a pod of the newer spec shows.
+func TestStatesOfAnUnfinishedRollout(t *testing.T) {
+	deployment := readyWorkload(WorkloadsOf(NodeOperator)[0], 1, 1).(*appsv1.Deployment)
+	deployment.Status.Replicas = 2
+	unseen := readyWorkload(WorkloadsOf(RowCore)[0], 1, 1).(*appsv1.Deployment)
+	unseen.Generation, unseen.Status.ObservedGeneration = 2, 1
+	statefulSet := readyWorkload(WorkloadsOf(NodeKeycloak)[0], 1, 1).(*appsv1.StatefulSet)
+	statefulSet.Status.UpdatedReplicas = 0
+	daemonSet := readyWorkload(WorkloadsOf(NodeTraefik)[0], 1, 1).(*appsv1.DaemonSet)
+	daemonSet.Status.UpdatedNumberScheduled = 0
+	r := cluster(t, deployment, unseen, statefulSet, daemonSet,
+		podOf(NodeOperator, "operator-old", time.Hour, ""),
+		podOf(NodeOperator, "operator-new", time.Minute, "CrashLoopBackOff"),
+		podOf(NodeKeycloak, "ilm-keycloak-0", time.Minute, "ImagePullBackOff"),
+	).Build()
+	got := statesOf(t, r, appliance(nil), notProbed)
+	want := map[string]State{
+		NodeOperator: {State: StateFailed, Problem: "the service keeps restarting; see its log"},
+		RowCore:      {State: StateWaiting},
+		NodeKeycloak: {State: StateFailed, Problem: "the image cannot be pulled; check the registry credentials and the proxy"},
+		NodeTraefik:  {State: StateWaiting},
+	}
+	for id, w := range want {
+		if got[id].State != w.State || got[id].Problem != w.Problem {
+			t.Errorf("%s = %+v, want %s %q", id, got[id], w.State, w.Problem)
+		}
 	}
 }
 

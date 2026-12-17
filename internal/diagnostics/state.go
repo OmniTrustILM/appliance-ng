@@ -214,18 +214,23 @@ func workloadState(ready, desired int32, pods []corev1.Pod, now time.Time) (stat
 	return StateWaiting, ""
 }
 
-// replicas returns the ready and desired replicas of w; none of either when it or its kind does not exist.
+// replicas returns the ready and desired replicas of w, none ready while it rolls out; none of either when it or its
+// kind does not exist.
 func replicas(ctx context.Context, r client.Reader, w Workload) (ready, desired int32, err error) {
 	key := client.ObjectKey{Namespace: w.Namespace, Name: w.Name}
 	switch w.Resource {
 	case ResourceDaemonSets:
 		ds := &appsv1.DaemonSet{}
 		err = r.Get(ctx, key, ds)
-		ready, desired = ds.Status.NumberReady, ds.Status.DesiredNumberScheduled
+		desired = ds.Status.DesiredNumberScheduled
+		ready = readyIfRolledOut(ds.Status.NumberReady, ds.Status.ObservedGeneration, ds.Generation,
+			ds.Status.UpdatedNumberScheduled == desired)
 	case ResourceStatefulSets:
 		sts := &appsv1.StatefulSet{}
 		err = r.Get(ctx, key, sts)
-		ready, desired = sts.Status.ReadyReplicas, replicasOrOne(sts.Spec.Replicas)
+		desired = replicasOrOne(sts.Spec.Replicas)
+		ready = readyIfRolledOut(sts.Status.ReadyReplicas, sts.Status.ObservedGeneration, sts.Generation,
+			sts.Status.UpdatedReplicas == desired)
 	case ResourceCNPGClusters:
 		u := &unstructured.Unstructured{}
 		u.SetGroupVersionKind(cnpgCluster)
@@ -236,7 +241,9 @@ func replicas(ctx context.Context, r client.Reader, w Workload) (ready, desired 
 	default:
 		d := &appsv1.Deployment{}
 		err = r.Get(ctx, key, d)
-		ready, desired = d.Status.ReadyReplicas, replicasOrOne(d.Spec.Replicas)
+		desired = replicasOrOne(d.Spec.Replicas)
+		ready = readyIfRolledOut(d.Status.ReadyReplicas, d.Status.ObservedGeneration, d.Generation,
+			d.Status.UpdatedReplicas == desired && d.Status.Replicas == desired)
 	}
 	// A kind whose CRD is not installed yet is as absent as a missing object.
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
@@ -246,6 +253,15 @@ func replicas(ctx context.Context, r client.Reader, w Workload) (ready, desired 
 		return 0, 0, fmt.Errorf("read %s %s/%s: %w", w.Resource, w.Namespace, w.Name, err)
 	}
 	return ready, desired, nil
+}
+
+// readyIfRolledOut is ready once the controller of a workload has seen its newest spec, observed of generation, and
+// updated its pods, and none before: the ready pods of the older spec must not hide a new one that fails.
+func readyIfRolledOut(ready int32, observed, generation int64, updated bool) int32 {
+	if observed < generation || !updated {
+		return 0
+	}
+	return ready
 }
 
 // replicasOrOne is the desired replicas of a Deployment or StatefulSet, which default to one.
