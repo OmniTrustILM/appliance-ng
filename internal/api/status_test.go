@@ -457,3 +457,33 @@ func TestGetReadinessStages(t *testing.T) {
 		})
 	}
 }
+
+// The status lists the chosen catalogue connectors with their display names; an HSM connector stays on the HSM page.
+func TestStatusConnectors(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	installedAppliance(t, testConnector, testMailComponent)
+	var got Status
+	rec := h.request(http.MethodGet, "/appliance/api/v1/status", nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	decode(t, rec, &got)
+	if got.Connectors == nil || len(got.Connectors) != 0 {
+		t.Errorf("connectors = %+v before the manager reports them, want none", got.Connectors)
+	}
+
+	setConnectorStates(t,
+		v1alpha1.ConnectorState{Name: testConnector, State: "failed", Problem: "the connector keeps stopping"},
+		v1alpha1.ConnectorState{Name: testMailComponent, State: "waiting"},
+		v1alpha1.ConnectorState{Name: "hsm-soft", State: "ready"},
+	)
+	rec = h.request(http.MethodGet, "/appliance/api/v1/status", nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	decode(t, rec, &got)
+	want := []StatusConnector{
+		{Name: testConnector, DisplayName: "EJBCA NG Connector", State: ComponentStateFailed, Problem: ptr("the connector keeps stopping")},
+		{Name: testMailComponent, DisplayName: "Email Notification Provider", State: ComponentStateWaiting},
+	}
+	if !reflect.DeepEqual(got.Connectors, want) {
+		t.Errorf("connectors = %+v, want %+v", got.Connectors, want)
+	}
+}

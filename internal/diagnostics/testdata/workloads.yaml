@@ -1,0 +1,134 @@
+# The workloads of the appliance's default platform (managed database, broker and Keycloak; utils off), derived from
+# the ILM operator's rendering at commit ac30830c176b, the add-ons of the appliance and the operators the operator
+# delegates to. Each entry is a workload's resource, namespace, name and pod-template labels; a custom resource has
+# no labels. Connectors x509-compliance-provider and common-credential-provider and HSM profile yubi-1 stand for any
+# catalogue and HSM connector.
+
+# ILM's programs, as the operator renders them for Platform ilm.
+- resource: deployments
+  namespace: ilm
+  name: core
+  labels:
+    app.kubernetes.io/name: core
+    app.kubernetes.io/instance: ilm
+    app.kubernetes.io/component: core
+    app.kubernetes.io/part-of: ilm
+    app.kubernetes.io/managed-by: ilm-operator
+- resource: deployments
+  namespace: ilm
+  name: scheduler
+  labels:
+    app.kubernetes.io/name: scheduler
+    app.kubernetes.io/instance: ilm
+    app.kubernetes.io/component: scheduler
+    app.kubernetes.io/part-of: ilm
+    app.kubernetes.io/managed-by: ilm-operator
+- resource: deployments
+  namespace: ilm
+  name: auth-opa-policies
+  labels:
+    app.kubernetes.io/name: auth-opa-policies
+    app.kubernetes.io/instance: ilm
+    app.kubernetes.io/component: auth-opa-policies
+    app.kubernetes.io/part-of: ilm
+    app.kubernetes.io/managed-by: ilm-operator
+- resource: deployments
+  namespace: ilm
+  name: auth
+  labels:
+    app.kubernetes.io/name: auth
+    app.kubernetes.io/instance: ilm
+    app.kubernetes.io/component: auth
+    app.kubernetes.io/part-of: ilm
+    app.kubernetes.io/managed-by: ilm-operator
+- resource: deployments
+  namespace: ilm
+  name: fe-administrator
+  labels:
+    app.kubernetes.io/name: fe-administrator
+    app.kubernetes.io/instance: ilm
+    app.kubernetes.io/component: fe-administrator
+    app.kubernetes.io/part-of: ilm
+    app.kubernetes.io/managed-by: ilm-operator
+- resource: deployments
+  namespace: ilm
+  name: api-gateway
+  labels:
+    app.kubernetes.io/name: api-gateway
+    app.kubernetes.io/instance: ilm
+    app.kubernetes.io/component: api-gateway
+    app.kubernetes.io/part-of: ilm
+    app.kubernetes.io/managed-by: ilm-operator
+
+# The managed database: CloudNativePG runs the Cluster's instances as pods and the Pooler as a Deployment of its name.
+- resource: clusters.postgresql.cnpg.io
+  namespace: ilm
+  name: ilm-db
+- resource: poolers.postgresql.cnpg.io
+  namespace: ilm
+  name: ilm-db-pooler
+- resource: deployments
+  namespace: ilm
+  name: ilm-db-pooler
+  labels:
+    cnpg.io/poolerName: ilm-db-pooler
+
+# The managed broker: the RabbitMQ cluster operator runs the RabbitmqCluster as StatefulSet <name>-server.
+- resource: rabbitmqclusters.rabbitmq.com
+  namespace: ilm
+  name: ilm-messaging
+- resource: statefulsets
+  namespace: ilm
+  name: ilm-messaging-server
+  labels:
+    app.kubernetes.io/name: ilm-messaging
+
+# The managed Keycloak: the Keycloak operator runs Keycloak ilm-keycloak as a StatefulSet of its name.
+- resource: statefulsets
+  namespace: ilm
+  name: ilm-keycloak
+  labels:
+    app: keycloak
+    app.kubernetes.io/instance: ilm-keycloak
+
+# Connectors, as the operator renders a Connector.
+- resource: deployments
+  namespace: ilm
+  name: x509-compliance-provider
+  labels:
+    app.kubernetes.io/name: x509-compliance-provider
+    app.kubernetes.io/managed-by: ilm-operator
+    app.kubernetes.io/component: connector
+    otilm.com/connector: x509-compliance-provider
+- resource: deployments
+  namespace: ilm
+  name: common-credential-provider
+  labels:
+    app.kubernetes.io/name: common-credential-provider
+    app.kubernetes.io/managed-by: ilm-operator
+    app.kubernetes.io/component: connector
+    otilm.com/connector: common-credential-provider
+- resource: deployments
+  namespace: ilm-hsm
+  name: hsm-yubi-1
+  labels:
+    app.kubernetes.io/name: hsm-yubi-1
+    app.kubernetes.io/managed-by: ilm-operator
+    app.kubernetes.io/component: connector
+    otilm.com/connector: hsm-yubi-1
+
+# The operator itself.
+- resource: deployments
+  namespace: ilm-operator-system
+  name: ilm-operator-controller-manager
+  labels:
+    app.kubernetes.io/name: ilm-operator
+    control-plane: controller-manager
+
+# Traefik runs as a DaemonSet; namespace traefik has no Deployment or StatefulSet.
+- resource: daemonsets
+  namespace: traefik
+  name: traefik
+  labels:
+    app.kubernetes.io/name: traefik
+    app.kubernetes.io/instance: traefik-traefik

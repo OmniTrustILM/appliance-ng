@@ -31,7 +31,7 @@ func (c *Client) ListConnectors(ctx context.Context) ([]Connector, error) {
 
 // CreateConnector registers the connector at connectorURL without authentication and returns its UUID.
 func (c *Client) CreateConnector(ctx context.Context, name, connectorURL string) (string, error) {
-	answer, err := c.call(ctx, http.MethodPost, connectorsPath, map[string]string{
+	answer, err := c.callKeepingAnswer(ctx, http.MethodPost, connectorsPath, map[string]string{
 		"name": name, "url": connectorURL, "authType": "none",
 	})
 	if err != nil {
@@ -48,7 +48,7 @@ func (c *Client) CreateConnector(ctx context.Context, name, connectorURL string)
 
 // ReconnectConnector asks ILM to connect to the connector again.
 func (c *Client) ReconnectConnector(ctx context.Context, uuid string) error {
-	_, err := c.call(ctx, http.MethodPut, connectorsPath+"/"+url.PathEscape(uuid)+"/reconnect", nil)
+	_, err := c.callKeepingAnswer(ctx, http.MethodPut, connectorsPath+"/"+url.PathEscape(uuid)+"/reconnect", nil)
 	return err
 }
 

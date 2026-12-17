@@ -1054,7 +1054,10 @@ func connectorWithPod(t *testing.T, name, reason string) {
 }
 
 func TestReconcileReportsWhyAConnectorsPodFails(t *testing.T) {
-	const name = "software-cryptography-provider"
+	const (
+		name             = "software-cryptography-provider"
+		problemImagePull = "the image cannot be pulled; check the registry credentials and the proxy"
+	)
 	createAppliance(t, v1alpha1.ApplianceSpec{Platform: platformSpec(name)})
 	connectorWithPod(t, name, "ImagePullBackOff")
 	r, _ := newReconciler(testClient, &fakeCluster{})

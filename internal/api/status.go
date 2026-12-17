@@ -15,6 +15,7 @@ import (
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
+	"github.com/OmniTrustILM/appliance-ng/internal/release"
 )
 
 const caFileName = `attachment; filename="ilm-appliance-ca.pem"`
@@ -33,6 +34,7 @@ func (s *Server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 		Conditions:     make([]Condition, len(st.Conditions)),
 		RebootRequired: st.RebootRequired,
 		AddonSteps:     slices.Clone(s.deps.AddonSteps),
+		Connectors:     statusConnectors(st.Connectors, s.deps.Release),
 		NodeAddress:    optional(st.NodeAddress),
 		Versions: Versions{
 			Appliance:  optional(st.Versions.Appliance),
@@ -164,6 +166,18 @@ func (s *Server) GetReadiness(ctx context.Context, _ GetReadinessRequestObject) 
 		out.StartedAt = &t.Time
 	}
 	return out, nil
+}
+
+// statusConnectors returns the states of the chosen catalogue connectors with their display names; the HSM page shows
+// the HSM connectors.
+func statusConnectors(states []v1alpha1.ConnectorState, rel *release.Manifest) []StatusConnector {
+	out := []StatusConnector{}
+	for _, c := range states {
+		if entry, ok := catalogueEntry(rel, c.Name); ok {
+			out = append(out, StatusConnector{Name: c.Name, DisplayName: entry.DisplayName, State: ComponentState(c.State), Problem: optional(c.Problem)})
+		}
+	}
+	return out
 }
 
 // appliance reads the Appliance.

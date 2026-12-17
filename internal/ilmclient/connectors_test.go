@@ -2,6 +2,7 @@ package ilmclient
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -96,5 +97,43 @@ func TestConnectorBadAnswerIsNotQuoted(t *testing.T) {
 	_, err := c.ListConnectors(context.Background())
 	if Reason(err) != ReasonFailed || strings.Contains(err.Error(), "not-json-secret") {
 		t.Fatalf("reason %q, error %v", Reason(err), err)
+	}
+}
+
+func TestCreateConnectorKeepsAnswer(t *testing.T) {
+	const body = `{"message":"connector refused"}`
+	c, _ := connectorClient(t, http.StatusUnprocessableEntity, body)
+	_, err := c.CreateConnector(context.Background(), "n", "http://n")
+	var e *Error
+	if !errors.As(err, &e) || string(e.Answer) != body {
+		t.Fatalf("error %v", err)
+	}
+	if strings.Contains(err.Error(), "refused") || e.Reason != ReasonInvalid {
+		t.Fatalf("reason %q, error %v", e.Reason, err)
+	}
+	err = c.ReconnectConnector(context.Background(), "u")
+	if !errors.As(err, &e) || string(e.Answer) != body {
+		t.Fatalf("reconnect error %v", err)
+	}
+}
+
+func TestOtherCallsDropAnswer(t *testing.T) {
+	c, _ := connectorClient(t, http.StatusBadRequest, `{"message":"quoted"}`)
+	ctx := context.Background()
+	_, listErr := c.ListConnectors(ctx)
+	for _, err := range []error{listErr, c.DeleteConnector(ctx, "u")} {
+		var e *Error
+		if !errors.As(err, &e) || e.Answer != nil {
+			t.Errorf("error %v", err)
+		}
+	}
+}
+
+func TestAnswerCappedAt4KiB(t *testing.T) {
+	c, _ := connectorClient(t, http.StatusConflict, strings.Repeat("a", 10<<10))
+	_, err := c.CreateConnector(context.Background(), "n", "http://n")
+	var e *Error
+	if !errors.As(err, &e) || len(e.Answer) != 4<<10 {
+		t.Fatalf("error %v", err)
 	}
 }

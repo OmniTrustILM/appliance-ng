@@ -2074,6 +2074,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/deployment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The map of the platform's components and their states
+         * @description The components the platform is installed with, each with its state, and the dependencies between them. The ILM programs are rows of the `ilm` node; edges name `ilm`, never a row.
+         */
+        get: operations["getDeployment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/deployment/components/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a node on the map or of an ILM row; the `ilm` node itself has no details. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * The details of a component
+         * @description The steps, pods, events and, for a connector, ILM's view of it. An external service has only its probe, which runs again on each read. Every free text is scrubbed of the appliance's secrets. Audited.
+         */
+        get: operations["getComponent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/deployment/components/{id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a node on the map or of an ILM row. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * The newest lines of the log of one of a component's containers
+         * @description Read once, not streamed; scrubbed of the appliance's secrets. The pod and the container must be the component's. Audited.
+         */
+        get: operations["getComponentLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2488,6 +2554,16 @@ export interface components {
             cluster?: components["schemas"]["StatusCluster"];
             /** @description The components that log at debug level now, the one that ends first first. */
             debugLogging?: components["schemas"]["DebugLogging"][];
+            /** @description The chosen catalogue connectors, each with its state; empty before the platform is chosen. */
+            connectors: components["schemas"]["StatusConnector"][];
+        };
+        StatusConnector: {
+            /** @description The catalogue name of the connector, also its id on the deployment map. */
+            name: string;
+            displayName: string;
+            state: components["schemas"]["ComponentState"];
+            /** @description A fixed text, set only for a failed connector. */
+            problem?: string;
         };
         /** @enum {string} */
         DebugComponentName: "manager" | "ilm" | "keycloak";
@@ -2829,7 +2905,7 @@ export interface components {
             /** @description The signed-in user, or the existing account a sign-in attempt named; `system:manager` for what the manager did on its own, an expired kubeconfig revoked or a backup it started; empty otherwise. */
             user: string;
             /** @enum {string} */
-            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-test" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight" | "audit-export" | "support-bundle-create" | "support-bundle-download" | "support-bundle-delete" | "logging-debug-on" | "logging-debug-off" | "logging-debug-expire" | "logging-destination-set" | "logging-destination-delete" | "logging-destination-test";
+            action: "sign-in" | "sign-out" | "wizard-platform" | "admin-credential" | "admin-password-shown" | "admin-password-reset" | "node-settings" | "reboot" | "shutdown" | "certificate-upload" | "certificate-csr" | "certificate-signed" | "certificate-builtin" | "certificate-acme" | "trust-add" | "trust-remove" | "registry-set" | "registry-remove" | "platform-settings" | "dependency-test" | "mail-settings" | "mail-remove" | "mail-test" | "kubeconfig-issue" | "kubeconfig-revoke" | "talosconfig-issue" | "recovery-kit-issue" | "recovery-kit-reissue" | "recovery-kit-replace" | "recovery-kit-confirm" | "backup" | "backup-download" | "backup-target-set" | "backup-target-remove" | "backup-target-test" | "backup-host-key-scan" | "restore-test" | "restore-upload" | "restore-fetch" | "restore-inspect" | "restore-start" | "restore-resume" | "restore-abandon" | "restore" | "update-check" | "update-upload" | "update-fetch" | "bundle-loaded" | "platform-update-start" | "platform-update" | "platform-rollback-start" | "system-update-start" | "system-update" | "cluster-address" | "cluster-node-fingerprint" | "cluster-node-probe" | "cluster-node-add" | "node-join" | "cluster-node-action" | "cluster-node-tags" | "cluster-shutdown" | "node-action" | "hsm-set" | "hsm-test" | "hsm-preflight" | "audit-export" | "support-bundle-create" | "support-bundle-download" | "support-bundle-delete" | "logging-debug-on" | "logging-debug-off" | "logging-debug-expire" | "logging-destination-set" | "logging-destination-delete" | "logging-destination-test" | "component-details-view" | "component-log-view";
             /**
              * @description `denied` when the request had a missing or wrong CSRF token or its session expired mid-request, `failure` when it was refused for another reason.
              * @enum {string}
@@ -2837,7 +2913,7 @@ export interface components {
             result: "success" | "failure" | "denied";
             /** @description The Appliance fields the request changed, as JSON paths; never their values. */
             paths: string[];
-            /** @description What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and `solver`, and the HSM `profiles` a change added, changed or removed; never a token, certificate, key, passphrase or PIN. */
+            /** @description What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and `solver`, and the HSM `profiles` a change added, changed or removed, and the `component` whose details or log were viewed with the log's `pod`, `container`, `previous` and `lines`; never a token, certificate, key, passphrase or PIN, nor what a viewed component holds. */
             details?: {
                 [key: string]: string;
             };
@@ -3722,6 +3798,167 @@ export interface components {
             dependencies?: components["schemas"]["DependenciesUpdate"];
             /** @description Must be true; what the appliance holds now is replaced by the backup. */
             confirm: boolean;
+        };
+        /** @enum {string} */
+        ComponentState: "ready" | "waiting" | "failed";
+        Deployment: {
+            nodes: components["schemas"]["DeploymentNode"][];
+            edges: components["schemas"]["DeploymentEdge"][];
+        };
+        DeploymentNode: {
+            id: string;
+            displayName: string;
+            /** @enum {string} */
+            kind: "edge" | "ilm" | "service" | "operator" | "connector";
+            state: components["schemas"]["ComponentState"];
+            /** @description A fixed text, set only for a failed node. */
+            problem?: string;
+            /** @description The id of the first failed node a waiting node depends on. */
+            blockedBy?: string;
+            /**
+             * Format: date-time
+             * @description The time of the last change of state, when known.
+             */
+            since?: string;
+            /** @description A service the platform uses but does not run; it has no pods. */
+            external: boolean;
+            /**
+             * @description Set on the rows of the `ilm` node, whose state is the worst of its rows.
+             * @enum {string}
+             */
+            group?: "ilm";
+        };
+        /** @description A component, `from`, that needs another, `to`. */
+        DeploymentEdge: {
+            from: string;
+            to: string;
+        };
+        ComponentDetails: {
+            node: components["schemas"]["DeploymentNode"];
+            probe?: components["schemas"]["ComponentProbe"];
+            /** @description The steps of the worst of the component's pods, in order; empty for an external service. */
+            steps: components["schemas"]["ComponentStep"][];
+            pods: components["schemas"]["ComponentPod"][];
+            /** @description More pods exist than are listed. */
+            podsTruncated: boolean;
+            /** @description The events of the last hour, newest first, grouped by reason and message. */
+            events: components["schemas"]["ComponentEvent"][];
+            /** @description More groups of events exist than are listed. */
+            eventsTruncated: boolean;
+            ilm?: components["schemas"]["ComponentILM"];
+        };
+        /** @description The check of an external service with its saved settings. */
+        ComponentProbe: {
+            host: string;
+            /** @enum {string} */
+            result: "ready" | "failed";
+            /**
+             * @description A fixed reason, set only when the check failed; the error text of the service is never passed on.
+             * @enum {string}
+             */
+            reason?: "unreachable" | "timeout" | "authFailed" | "notFound" | "untrusted" | "invalid" | "failed";
+            /** Format: date-time */
+            time: string;
+        };
+        ComponentStep: {
+            /**
+             * @description Connectors go on after `ready` to `registered` and `approved`.
+             * @enum {string}
+             */
+            name: "scheduled" | "imagePulled" | "running" | "ready" | "registered" | "approved";
+            /** @enum {string} */
+            result: "done" | "failed" | "notReached";
+            /**
+             * Format: date-time
+             * @description When the step was done or failed, when known.
+             */
+            time?: string;
+        };
+        ComponentPod: {
+            name: string;
+            node: string;
+            phase: string;
+            /** Format: int32 */
+            restarts: number;
+            containers: components["schemas"]["ComponentContainer"][];
+        };
+        ComponentContainer: {
+            name: string;
+            ready: boolean;
+            /** Format: int32 */
+            restarts: number;
+            lastTermination?: components["schemas"]["ComponentTermination"];
+        };
+        ComponentTermination: {
+            reason: string;
+            /** Format: int32 */
+            exitCode: number;
+            /** Format: date-time */
+            time: string;
+        };
+        ComponentEvent: {
+            /**
+             * Format: date-time
+             * @description The time of the newest event of the group.
+             */
+            time: string;
+            type: string;
+            reason: string;
+            /** @description Scrubbed and cut at 512 characters. */
+            message: string;
+            /** Format: int32 */
+            count: number;
+        };
+        /** @description ILM's view of a connector. */
+        ComponentILM: {
+            /** @description The status ILM lists the connector under, such as `connected`, `waitingForApproval` or `offline`, or `notListed`. */
+            status: string;
+            /**
+             * Format: date-time
+             * @description When the manager first saw ILM list the connector under its status.
+             */
+            statusTime?: string;
+            refusal?: components["schemas"]["ComponentRefusal"];
+            /** @description The conditions of the operator's Connector resource, for a connector the operator registers. */
+            conditions?: components["schemas"]["ComponentCondition"][];
+            /**
+             * Format: date-time
+             * @description The start of the manager, set when it has recorded neither a refusal nor a listing of the connector since.
+             */
+            noAnswerSince?: string;
+        };
+        /** @description ILM's last refusal to register or reconnect the connector. */
+        ComponentRefusal: {
+            /** Format: date-time */
+            time: string;
+            httpStatus: number;
+            /** @description A fixed reason. */
+            reason: string;
+            /** @description ILM's answer, its `message` when it is ILM's JSON error, scrubbed and cut at 1 KiB. */
+            answer?: string;
+            answerTruncated: boolean;
+        };
+        ComponentCondition: {
+            type: string;
+            /** @enum {string} */
+            status: "True" | "False" | "Unknown";
+            reason?: string;
+            /** @description Scrubbed. */
+            message?: string;
+        };
+        ComponentLog: {
+            pod: string;
+            container: string;
+            previous: boolean;
+            /** @description The newest lines, oldest first, scrubbed; a line longer than 2 KiB is cut with `…`. */
+            lines: string[];
+            /** @description Older lines were dropped. */
+            truncated: boolean;
+            /**
+             * Format: date-time
+             * @description The time of the oldest line shown, when known.
+             */
+            since?: string;
         };
     };
     responses: {
@@ -6637,6 +6874,90 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             503: components["responses"]["UpdatesUnavailable"];
+        };
+    };
+    getDeployment: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 1 marks a read the console makes on its own, which does not keep the session from going idle. */
+                "X-Background-Refresh"?: "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The map. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Deployment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    getComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a node on the map or of an ILM row; the `ilm` node itself has no details. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The details. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentDetails"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getComponentLog: {
+        parameters: {
+            query: {
+                /** @description A pod of the component, as its details list it. */
+                pod: string;
+                /** @description A container of that pod. */
+                container: string;
+                /** @description The log of the container's previous run, which holds the cause of a crash. */
+                previous?: boolean;
+                /** @description The maximum number of newest lines. */
+                lines?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The id of a node on the map or of an ILM row. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The log. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLog"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
         };
     };
 }

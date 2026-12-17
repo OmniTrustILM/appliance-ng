@@ -12,6 +12,7 @@ describe('ConsoleNav', () => {
     renderAt('/');
     const links = screen.getAllByRole('link');
     expect(links.map((link) => link.textContent)).toEqual(consoleLinks.map((entry) => entry.label));
+    expect(screen.getByRole('link', { name: 'Deployment' })).toHaveAttribute('href', '/deployment');
     expect(screen.getByRole('link', { name: 'Node' })).toHaveAttribute('href', '/node');
     expect(screen.getByRole('link', { name: 'Certificate' })).toHaveAttribute('href', '/certificate');
     expect(screen.getByRole('link', { name: 'Trusted CAs' })).toHaveAttribute('href', '/trust');
@@ -31,5 +32,11 @@ describe('ConsoleNav', () => {
   it('marks the dashboard on the start page', () => {
     renderAt('/');
     expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('marks the deployment page while a component is open', () => {
+    renderAt('/deployment/keystore');
+    expect(screen.getByRole('link', { name: 'Deployment' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: 'Dashboard' })).not.toHaveAttribute('aria-current');
   });
 });

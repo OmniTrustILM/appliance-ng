@@ -144,6 +144,12 @@ export function SupportBundleCard() {
   const [failure, setFailure] = useState<string>();
   // The creation time of the bundle a download found gone, until a new one is created.
   const [gone, setGone] = useState<string>();
+  const box = useRef<HTMLDivElement>(null);
+
+  // A link to the card, such as the one in a component's details, opens the page at the card.
+  useEffect(() => {
+    if (window.location.hash === '#support-bundle') box.current?.scrollIntoView();
+  }, []);
 
   async function call(request: () => Promise<{ response: Response; error?: { message?: string } }>) {
     setBusy(true);
@@ -197,15 +203,17 @@ export function SupportBundleCard() {
   }
 
   return (
-    <Card>
-      <h2 className="mb-2 text-lg font-semibold">Support bundle</h2>
-      <p className="mb-4 text-sm text-content-muted">
-        Collects the appliance's state and logs for OmniTrust support. Secrets are never included; passwords, keys and tokens in logs are replaced with &lt;redacted&gt;. You can open the file and read it before sending it.
-      </p>
-      {error && <Alert tone="error">{error}</Alert>}
-      {failure && <Alert tone="error">{failure}</Alert>}
-      {gone !== undefined && <Alert tone="info">{goneMessage}</Alert>}
-      {content}
-    </Card>
+    <div id="support-bundle" ref={box}>
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Support bundle</h2>
+        <p className="mb-4 text-sm text-content-muted">
+          Collects the appliance's state and logs for OmniTrust support. Secrets are never included; passwords, keys and tokens in logs are replaced with &lt;redacted&gt;. You can open the file and read it before sending it.
+        </p>
+        {error && <Alert tone="error">{error}</Alert>}
+        {failure && <Alert tone="error">{failure}</Alert>}
+        {gone !== undefined && <Alert tone="info">{goneMessage}</Alert>}
+        {content}
+      </Card>
+    </div>
   );
 }

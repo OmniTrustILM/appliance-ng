@@ -86,7 +86,7 @@ func newSupport(s services, rel *release.Manifest, cfg *rest.Config, kubeClient 
 		Name:      func(ctx context.Context) (string, error) { return apiserver.ApplianceFileName(ctx, c) },
 		Appliance: func(ctx context.Context) (*v1alpha1.Appliance, error) { return readAppliance(ctx, reader) },
 		Versions:  supportVersions(s.talos, rel),
-		Known:     func(ctx context.Context) ([][]byte, error) { return knownSecrets(ctx, reader, s.log) },
+		Known:     supportKnown(reader, s.log),
 		Kube:      supportKube(cfg, kubeClient),
 		Talos:     supportTalos(s.nodes, c, s.log),
 		Audit:     s.audit,
@@ -165,6 +165,11 @@ func knownSecrets(ctx context.Context, reader client.Reader, log *slog.Logger) (
 		return nil, err
 	}
 	return append(values, hsmValues...), nil
+}
+
+// supportKnown returns the function that gives the bundle and the console's component logs the secret values to remove.
+func supportKnown(reader client.Reader, log *slog.Logger) func(context.Context) ([][]byte, error) {
+	return func(ctx context.Context) ([][]byte, error) { return knownSecrets(ctx, reader, log) }
 }
 
 // hsmSecrets returns the values of the PIN and vendor-file Secrets the Appliance's HSM profiles name.

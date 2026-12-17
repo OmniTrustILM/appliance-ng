@@ -23,8 +23,8 @@ func TestServersAreSplitByTag(t *testing.T) {
 	if len(setup) != 11 {
 		t.Errorf("setup operations = %v, want 11", setup)
 	}
-	if len(manager) != 96 {
-		t.Errorf("manager operations = %v, want 96", manager)
+	if len(manager) != 99 {
+		t.Errorf("manager operations = %v, want 99", manager)
 	}
 	for _, m := range setup {
 		if !strings.Contains(m, "Setup") {

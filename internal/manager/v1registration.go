@@ -70,11 +70,13 @@ func (r *ApplianceReconciler) reconcileV1Registrations(ctx context.Context, a *v
 		logV1Failure(ctx, err, "could not list the connectors in ILM")
 		return waiting()
 	}
+	r.Registrations.Listed(registered, time.Now())
 	r.removeV1Registrations(ctx, a, c, registered)
 	out := registrationOutcome{Reachable: r.reachable(offline, registered)}
 	for _, rc := range wanted {
 		switch r.registerV1(ctx, c, rc, registered) {
 		case v1Connected:
+			r.Registrations.Connected(rc.Name)
 		case v1Refused:
 			out.Refused = append(out.Refused, rc.Name)
 		default:
@@ -120,6 +122,7 @@ func (r *ApplianceReconciler) registerV1(ctx context.Context, c *ilmclient.Clien
 	case i < 0:
 		if _, err := c.CreateConnector(ctx, rc.DisplayName, url); err != nil {
 			logV1Failure(ctx, err, "could not register a v1 connector in ILM", "connector", rc.Name)
+			r.Registrations.Failed(rc.Name, err, time.Now())
 			if ilmclient.IsRefusal(err) {
 				return v1Refused
 			}
@@ -129,6 +132,7 @@ func (r *ApplianceReconciler) registerV1(ctx context.Context, c *ilmclient.Clien
 	case registered[i].Status != ilmConnected:
 		if err := c.ReconnectConnector(ctx, registered[i].UUID); err != nil {
 			logV1Failure(ctx, err, "could not reconnect a v1 connector in ILM", "connector", rc.Name)
+			r.Registrations.Failed(rc.Name, err, time.Now())
 			if ilmclient.IsRefusal(err) {
 				return v1Refused
 			}

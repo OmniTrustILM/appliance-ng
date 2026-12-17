@@ -79,6 +79,12 @@ describe('App routing', () => {
     expect(within(screen.getByRole('navigation', { name: 'Console' })).getByRole('link', { name: 'Audit log' })).toHaveAttribute('aria-current', 'page');
   });
 
+  it('loads the deployment page when it is opened', async () => {
+    vi.stubGlobal('fetch', respond({ ...signedIn, '/appliance/api/v1/deployment': [200, { nodes: [], edges: [] }] }));
+    renderAt('/deployment');
+    expect(await screen.findByRole('heading', { name: 'Deployment' })).toBeInTheDocument();
+  });
+
   it('shows the sign-in page without a banner and with the theme toggle', async () => {
     renderAt('/signin');
     expect(await screen.findByRole('heading', { name: 'Sign in to the appliance' })).toBeInTheDocument();
