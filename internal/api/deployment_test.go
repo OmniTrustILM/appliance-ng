@@ -1033,8 +1033,8 @@ func jsonStrings(t *testing.T, body []byte) string {
 	return strings.Join(out, "\n")
 }
 
-// Each known secret, in each form the scrubber knows, planted in an event, a Connector condition, ILM's stored answer
-// and a log line, is absent from every answer.
+// Each known secret, in each form the scrubber knows, planted in an event, a Connector condition, a container's last
+// termination, ILM's listing and stored answer and a log line, is absent from every answer.
 func TestDeploymentNeverReturnsASecret(t *testing.T) {
 	installClusterCRD(t)
 	h := newHarness(t)
@@ -1047,22 +1047,27 @@ func TestDeploymentNeverReturnsASecret(t *testing.T) {
 	installedAppliance(t, testConnector)
 	setConnectorStates(t, v1alpha1.ConnectorState{Name: testConnector, State: "failed", Problem: "the connector keeps stopping"})
 	pod := connectorPod(testConnector, testPod, "pod-1", h.now)
+	pod.Status.ContainerStatuses[0].LastTerminationState.Terminated.Reason = "Error " + planted[0]
 	typed := []runtime.Object{pod}
 	conditions := make([]metav1.Condition, len(planted))
 	var logLines strings.Builder
 	for i, form := range planted {
-		typed = append(typed, event("planted-"+strings.Repeat("x", i+1), "pod-1", "Planted", "connecting with "+form+" now", 1, h.now.Add(-time.Minute)))
-		conditions[i] = metav1.Condition{Type: "Planted" + strings.Repeat("x", i+1), Status: metav1.ConditionFalse, Reason: "Planted",
+		e := event("planted-"+strings.Repeat("x", i+1), "pod-1", "Planted "+form, "connecting with "+form+" now", 1, h.now.Add(-time.Minute))
+		e.Type = "Warning " + form
+		typed = append(typed, e)
+		conditions[i] = metav1.Condition{Type: form + " " + strings.Repeat("x", i+1), Status: metav1.ConditionFalse, Reason: "Planted " + form,
 			Message: "connecting with " + form + " now", LastTransitionTime: metav1.NewTime(h.now)}
 		logLines.WriteString(h.now.Format(time.RFC3339Nano) + " connecting with " + form + " now\n")
 	}
-	conn := connectorResourceOf(t, testConnector, platform.Namespace, otilm.ConnectorStatus{Conditions: conditions})
+	conn := connectorResourceOf(t, testConnector, platform.Namespace, otilm.ConnectorStatus{Conditions: conditions,
+		Registration: &otilm.RegistrationStatus{UUID: "uuid-1", Status: otilm.RegistrationStatusFailed}})
 	h.withDiagnostics(supportSource(typed, []runtime.Object{conn}), known...)
 	logKube := logServer(t, logLines.String())
 	h.srv.readLog = func(ctx context.Context, _ kubernetes.Interface, req diagnostics.LogRequest, scrubber *support.Scrubber) (diagnostics.Log, error) {
 		return diagnostics.ReadLog(ctx, logKube, req, scrubber)
 	}
 	store := diagnostics.NewRegistrations(h.now)
+	store.Listed([]ilmclient.Connector{{UUID: "uuid-1", Status: "offline " + planted[1]}}, h.now)
 	store.Failed(testConnector, &ilmclient.Error{Status: http.StatusConflict, Reason: "conflict",
 		Answer: []byte("refused: " + strings.Join(planted[:len(planted)/2], " "))}, h.now)
 	h.srv.deps.Registrations = store
@@ -1084,7 +1089,8 @@ func TestDeploymentNeverReturnsASecret(t *testing.T) {
 	var d ComponentDetails
 	decode(t, bodies["details"], &d)
 	// Forms that are alike group into one event.
-	if len(d.Events) == 0 || d.Ilm.Refusal == nil || d.Ilm.Refusal.Answer == nil || len(*d.Ilm.Conditions) != len(planted) {
+	if len(d.Events) == 0 || d.Ilm.Refusal == nil || d.Ilm.Refusal.Answer == nil || len(*d.Ilm.Conditions) != len(planted) ||
+		d.Ilm.Status != "offline <redacted>" || d.Pods[0].Containers[0].LastTermination.Reason != "Error <redacted>" {
 		t.Errorf("not every planted text was answered: %+v", d)
 	}
 	var log ComponentLog

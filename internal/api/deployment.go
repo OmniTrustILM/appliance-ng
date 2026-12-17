@@ -139,7 +139,7 @@ func (s *Server) fillDetails(ctx context.Context, node diagnostics.Node, out *Co
 	}
 	pods, podsTruncated := diagnostics.Pods(c.pods)
 	for _, p := range pods {
-		out.Pods = append(out.Pods, componentPod(p))
+		out.Pods = append(out.Pods, componentPod(p, scrubber))
 	}
 	events, eventsTruncated := diagnostics.Events(c.events, c.involved, s.deps.Now(), scrubber)
 	for _, e := range events {
@@ -366,7 +366,7 @@ func (s *Server) componentILM(id string, conn *otilm.Connector, scrubber *suppor
 	listing, facts := s.ilmListing(id, conn)
 	out := &ComponentILM{Status: ilmNotListed, Conditions: componentConditions(conn, scrubber)}
 	if listing != nil {
-		out.Status, out.StatusTime = listing.Status, listing.StatusSince
+		out.Status, out.StatusTime = diagnostics.ScrubText(scrubber, listing.Status, diagnostics.MaxLabel), listing.StatusSince
 		if listing.FirstConnected != nil && listing.Status == string(otilm.RegistrationStatusConnected) {
 			facts.Approved, facts.ApprovedAt = true, listing.FirstConnected
 		}
@@ -412,7 +412,8 @@ func (s *Server) ilmListing(id string, conn *otilm.Connector) (*diagnostics.List
 	return store.ByUUID(reg.UUID), facts
 }
 
-// componentConditions are the conditions of conn with their messages scrubbed; nil when there are none.
+// componentConditions are the conditions of conn with their types, reasons and messages scrubbed; nil when there are
+// none.
 func componentConditions(conn *otilm.Connector, scrubber *support.Scrubber) *[]ComponentCondition {
 	if conn == nil || len(conn.Status.Conditions) == 0 {
 		return nil
@@ -420,19 +421,21 @@ func componentConditions(conn *otilm.Connector, scrubber *support.Scrubber) *[]C
 	conditions := make([]ComponentCondition, len(conn.Status.Conditions))
 	for i, c := range conn.Status.Conditions {
 		message, _ := scrubber.Scrub([]byte(c.Message))
-		conditions[i] = ComponentCondition{Type: c.Type, Status: ComponentConditionStatus(c.Status),
-			Reason: optional(c.Reason), Message: optional(string(message))}
+		conditions[i] = ComponentCondition{Type: diagnostics.ScrubText(scrubber, c.Type, diagnostics.MaxLabel),
+			Status: ComponentConditionStatus(c.Status), Reason: optional(diagnostics.ScrubText(scrubber, c.Reason, diagnostics.MaxLabel)),
+			Message: optional(string(message))}
 	}
 	return &conditions
 }
 
-// componentPod is a pod of a component as the API answers it.
-func componentPod(p diagnostics.Pod) ComponentPod {
+// componentPod is a pod of a component as the API answers it, with the reasons of its containers' terminations
+// scrubbed.
+func componentPod(p diagnostics.Pod, scrubber *support.Scrubber) ComponentPod {
 	out := ComponentPod{Name: p.Name, Node: p.Node, Phase: p.Phase, Restarts: p.Restarts, Containers: make([]ComponentContainer, len(p.Containers))}
 	for i, c := range p.Containers {
 		out.Containers[i] = ComponentContainer{Name: c.Name, Ready: c.Ready, Restarts: c.Restarts}
 		if t := c.LastTermination; t != nil {
-			out.Containers[i].LastTermination = &ComponentTermination{Reason: t.Reason, ExitCode: t.ExitCode, Time: t.Time}
+			out.Containers[i].LastTermination = &ComponentTermination{Reason: diagnostics.ScrubText(scrubber, t.Reason, diagnostics.MaxLabel), ExitCode: t.ExitCode, Time: t.Time}
 		}
 	}
 	return out
