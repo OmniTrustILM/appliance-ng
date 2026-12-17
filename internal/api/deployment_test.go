@@ -94,7 +94,7 @@ func (h *harness) withDiagnostics(src support.KubeSource, known ...string) *[]di
 	}
 	knownFn := func(context.Context) ([][]byte, error) { return known64, nil }
 	h.srv.deps.SupportKube = func(context.Context) (support.KubeSource, error) { return src, nil }
-	h.srv.deps.Known, h.srv.scrubbers.Known = knownFn, knownFn
+	h.srv.deps.Known = knownFn
 	calls := &[]diagnostics.LogRequest{}
 	h.srv.readLog = func(_ context.Context, _ kubernetes.Interface, req diagnostics.LogRequest, _ *support.Scrubber) (diagnostics.Log, error) {
 		*calls = append(*calls, req)
@@ -840,13 +840,27 @@ func TestComponentLogOfAContainerWithoutOne(t *testing.T) {
 	}
 }
 
+// Each read of a component's details scrubs the secrets as they are saved at that moment.
+func TestComponentDetailsScrubASecretSavedJustBefore(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	h.withDiagnostics(crashLoopingConnector(t, h.now, "connected with fresh-rotated-value"))
+	getComponent(t, h, s, testConnector)
+	h.srv.deps.Known = func(context.Context) ([][]byte, error) { return [][]byte{[]byte("fresh-rotated-value")}, nil }
+	rec := h.request(http.MethodGet, pathComponents+testConnector, nil, s)
+	wantStatus(t, rec, http.StatusOK)
+	if strings.Contains(rec.Body.String(), "fresh-rotated-value") {
+		t.Error("the details show a secret saved after the previous read")
+	}
+}
+
 // Without the appliance's secrets nothing is read, so that nothing unscrubbed is answered.
 func TestComponentDetailsNeedTheKnownSecrets(t *testing.T) {
 	h := newHarness(t)
 	s := h.signIn()
 	calls := h.withDiagnostics(crashLoopingConnector(t, h.now, "unhealthy"))
 	failing := func(context.Context) ([][]byte, error) { return nil, errors.New("secrets unreadable") }
-	h.srv.scrubbers.Known = failing
+	h.srv.deps.Known = failing
 	wantStatus(t, h.request(http.MethodGet, pathComponents+testConnector, nil, s), http.StatusInternalServerError)
 	wantStatus(t, h.request(http.MethodGet, pathComponents+testConnector+"/log?pod="+testPod+"&container=connector", nil, s), http.StatusInternalServerError)
 	if len(*calls) != 0 {
@@ -855,7 +869,7 @@ func TestComponentDetailsNeedTheKnownSecrets(t *testing.T) {
 	h.srv.deps.SupportKube = nil
 	wantStatus(t, h.request(http.MethodGet, pathComponents+testConnector, nil, s), http.StatusInternalServerError)
 	h.srv.deps.SupportKube = func(context.Context) (support.KubeSource, error) { return support.KubeSource{}, errors.New("no token") }
-	h.srv.scrubbers = &diagnostics.Scrubbers{Known: func(context.Context) ([][]byte, error) { return nil, nil }}
+	h.srv.deps.Known = func(context.Context) ([][]byte, error) { return nil, nil }
 	wantStatus(t, h.request(http.MethodGet, pathComponents+testConnector, nil, s), http.StatusInternalServerError)
 	if e := h.entry(string(AuditEntryActionComponentDetailsView)); e.Result != string(Failure) || e.Details["status"] != "500" {
 		t.Errorf("audit entry = %+v", e)

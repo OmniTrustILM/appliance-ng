@@ -197,8 +197,6 @@ type Server struct {
 	keycloakClient *http.Client
 	// probes keeps the last check of each external service of the deployment map.
 	probes probeCache
-	// scrubbers hands out the scrubber of the appliance's secrets for the details and logs of a component.
-	scrubbers *diagnostics.Scrubbers
 	// readLog is diagnostics.ReadLog; tests replace it.
 	readLog func(ctx context.Context, kube kubernetes.Interface, req diagnostics.LogRequest, s *support.Scrubber) (diagnostics.Log, error)
 }
@@ -218,7 +216,6 @@ func NewServer(deps Deps) *Server {
 		sendMail:       mail.SendTest,
 		checkSpace:     storage.Check,
 		keycloakClient: keycloak.HTTPClient(),
-		scrubbers:      &diagnostics.Scrubbers{Known: deps.Known, Now: deps.Now},
 		readLog:        diagnostics.ReadLog,
 	}
 	s.identityClient, s.openBroker = s.identityHTTPClient, dialBroker

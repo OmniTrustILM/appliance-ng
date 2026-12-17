@@ -4,65 +4,32 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 )
 
-func TestScrubbersRebuildAfterAMinute(t *testing.T) {
-	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
-	calls := 0
-	s := &Scrubbers{
-		Known: func(context.Context) ([][]byte, error) {
-			calls++
-			return [][]byte{[]byte("super-secret-value")}, nil
-		},
-		Now: func() time.Time { return now },
-	}
-
-	first, err := s.Get(context.Background())
+func TestNewScrubberReadsTheSecretsEachTime(t *testing.T) {
+	value := "super-secret-value"
+	known := func(context.Context) ([][]byte, error) { return [][]byte{[]byte(value)}, nil }
+	first, err := NewScrubber(context.Background(), known)
 	if err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(30 * time.Second)
-	again, err := s.Get(context.Background())
+	value = "rotated-secret-value"
+	again, err := NewScrubber(context.Background(), known)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || again != first {
-		t.Fatalf("calls = %d, same scrubber = %v; want one build within the minute", calls, again == first)
+	if out, _ := first.Scrub([]byte("the value is super-secret-value")); string(out) == "the value is super-secret-value" {
+		t.Error("known secret was not scrubbed")
 	}
-
-	now = now.Add(31 * time.Second)
-	if _, err := s.Get(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 2 {
-		t.Fatalf("calls = %d, want 2 after 61 seconds", calls)
-	}
-	out, _ := first.Scrub([]byte("the value is super-secret-value"))
-	if string(out) == "the value is super-secret-value" {
-		t.Fatal("known secret was not scrubbed")
+	if out, _ := again.Scrub([]byte("the value is rotated-secret-value")); string(out) == "the value is rotated-secret-value" {
+		t.Error("a secret rotated after the first scrubber was not scrubbed")
 	}
 }
 
-func TestScrubbersError(t *testing.T) {
+func TestNewScrubberError(t *testing.T) {
 	boom := errors.New("boom")
-	s := &Scrubbers{Known: func(context.Context) ([][]byte, error) { return nil, boom }}
-
-	got, err := s.Get(context.Background())
+	got, err := NewScrubber(context.Background(), func(context.Context) ([][]byte, error) { return nil, boom })
 	if !errors.Is(err, boom) || got != nil {
 		t.Fatalf("got %v, %v; want nil and the error", got, err)
-	}
-}
-
-func TestScrubbersFallBackToTheClock(t *testing.T) {
-	calls := 0
-	s := &Scrubbers{Known: func(context.Context) ([][]byte, error) { calls++; return nil, nil }}
-	for range 2 {
-		if _, err := s.Get(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("calls = %d, want 1", calls)
 	}
 }

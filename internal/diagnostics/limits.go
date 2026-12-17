@@ -7,20 +7,19 @@ import (
 
 // Limits on what the details of a component hold.
 const (
-	DefaultLogLines  = 200
-	MaxLogLines      = 1000
-	MinLogLines      = 1
-	LogLimitBytes    = 256 << 10
-	MaxLineBytes     = 2 << 10
-	MaxEventGroups   = 20
-	EventWindow      = time.Hour
-	MaxEventMessage  = 512
-	MaxAnswer        = 1 << 10
-	MaxPods          = 10
-	MaxStoredAnswer  = 4 << 10
-	ProbeCacheFor    = 60 * time.Second
-	ScrubberCacheFor = 60 * time.Second
-	NotReadyAfter    = 10 * time.Minute
+	DefaultLogLines = 200
+	MaxLogLines     = 1000
+	MinLogLines     = 1
+	LogLimitBytes   = 256 << 10
+	MaxLineBytes    = 2 << 10
+	MaxEventGroups  = 20
+	EventWindow     = time.Hour
+	MaxEventMessage = 512
+	MaxAnswer       = 1 << 10
+	MaxPods         = 10
+	MaxStoredAnswer = 4 << 10
+	ProbeCacheFor   = 60 * time.Second
+	NotReadyAfter   = 10 * time.Minute
 )
 
 // cutMark ends a text that was cut.

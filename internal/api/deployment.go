@@ -215,7 +215,7 @@ func (s *Server) diagnosticsAccess(ctx context.Context) (*support.Scrubber, supp
 	if s.deps.SupportKube == nil || s.deps.Known == nil {
 		return nil, support.KubeSource{}, errNoSupportKube
 	}
-	scrubber, err := s.scrubbers.Get(ctx)
+	scrubber, err := diagnostics.NewScrubber(ctx, s.deps.Known)
 	if err != nil {
 		return nil, support.KubeSource{}, err
 	}
