@@ -352,6 +352,17 @@ func TestDropPartialFirstLineDropsOrphanedJSONCollectionContent(t *testing.T) {
 	if got := string(DropPartialFirstLine([]byte(in))); got != want {
 		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
 	}
+	in = "ST-ONE\n{\"value\":\"ARRAYSECRET\"},\n[\"ARRAYSECRET\"],\n{\"value\":\"LASTSECRET\"}\n],\n" +
+		"[\"ARRAYSECRET\"]\n}\n{\"msg\": \"started\"}\n[INFO] kept\n[2026-12-17 12:00:00] kept\n"
+	want = "{\"msg\": \"started\"}\n[INFO] kept\n[2026-12-17 12:00:00] kept\n"
+	if got := string(DropPartialFirstLine([]byte(in))); got != want {
+		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+	}
+	for _, in := range []string{"ST-ONE\n[INFO] kept\n", "ST-ONE\n[2026-12-17 12:00:00] kept\n", "ST-ONE\n{\"msg\": \"kept\"}\nnext\n"} {
+		if got, want := string(DropPartialFirstLine([]byte(in))), strings.TrimPrefix(in, "ST-ONE\n"); got != want {
+			t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+		}
+	}
 	in = "ST-ONE\n\"ARRAYSECRET\"\n2026-12-17 12:00:00 INFO started\n"
 	if got, want := string(DropPartialFirstLine([]byte(in))), "2026-12-17 12:00:00 INFO started\n"; got != want {
 		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)

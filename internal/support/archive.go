@@ -252,7 +252,19 @@ var jsonCollectionContent = regexp.MustCompile(`^[ \t]*(?:["\]},]|\{[ \t]*\r?$|(
 // goesOnWithACutValue reports whether the line that data starts with may go on with a value whose key was cut away: an
 // indented, blank or comment line, a sequence item, or JSON collection content.
 func goesOnWithACutValue(data []byte) bool {
-	line, _, _ := bytes.Cut(data, []byte("\n"))
+	line, rest, _ := bytes.Cut(data, []byte("\n"))
+	next, _, _ := bytes.Cut(rest, []byte("\n"))
 	return len(data) > 0 && strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- ")) ||
-		jsonCollectionContent.Match(line)
+		jsonCollectionContent.Match(line) || nestedCollectionItem(line, next)
+}
+
+// nestedCollectionItem reports whether a line that starts with an object or array is an item of a collection around
+// it: one that ends with a comma, or is followed by the line that closes the collection. A complete JSON log record
+// or a [INFO] log line ends without a comma.
+func nestedCollectionItem(line, next []byte) bool {
+	if len(line) == 0 || line[0] != '{' && line[0] != '[' {
+		return false
+	}
+	next = bytes.TrimSpace(next)
+	return bytes.HasSuffix(bytes.TrimSpace(line), []byte(",")) || len(next) > 0 && (next[0] == ']' || next[0] == '}')
 }

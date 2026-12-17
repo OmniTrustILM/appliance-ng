@@ -250,7 +250,8 @@ func TestReadLogDropsTheItemsOfAnArrayWhoseKeyWasCut(t *testing.T) {
 	for body.Len() < LogLimitBytes+100 {
 		body.WriteString("2026-12-17T14:00:00Z \"ARRAYSECRET\",\n")
 	}
-	body.WriteString("2026-12-17T14:00:00Z \"OTHER\"\n2026-12-17T14:00:00Z ],\n2026-12-17T14:00:00Z \"user\": \"admin\"}\n")
+	body.WriteString("2026-12-17T14:00:00Z \"OTHER\",\n2026-12-17T14:00:00Z {\"value\": \"NESTEDSECRET\"},\n")
+	body.WriteString("2026-12-17T14:00:00Z [\"NESTEDSECRET\"]\n2026-12-17T14:00:00Z ],\n2026-12-17T14:00:00Z \"user\": \"admin\"}\n")
 	body.WriteString("2026-12-17T14:00:01Z {\"msg\": \"started\"}\n2026-12-17T14:00:02Z next kept\n")
 	kube := logKube(t, body.Bytes(), nil)
 	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: 10}, support.NewScrubber(nil))
