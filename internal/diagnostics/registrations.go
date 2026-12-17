@@ -100,8 +100,8 @@ func (r *Registrations) Failed(name string, err error, now time.Time) {
 	r.refusals[name] = Refusal{Time: now, HTTPStatus: e.Status, Reason: e.Reason, Answer: answer}
 }
 
-// Connected clears the refusal of the connector name, which ILM now lists as connected.
-func (r *Registrations) Connected(name string) {
+// Forget clears the refusal of the connector name, which ILM now lists, whatever its status.
+func (r *Registrations) Forget(name string) {
 	if r == nil {
 		return
 	}

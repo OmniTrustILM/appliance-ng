@@ -74,9 +74,12 @@ func (r *ApplianceReconciler) reconcileV1Registrations(ctx context.Context, a *v
 	r.removeV1Registrations(ctx, a, c, registered)
 	out := registrationOutcome{Reachable: r.reachable(offline, registered)}
 	for _, rc := range wanted {
-		switch r.registerV1(ctx, c, rc, registered) {
+		result := r.registerV1(ctx, c, rc, registered)
+		if result != v1Refused && slices.ContainsFunc(registered, func(l ilmclient.Connector) bool { return l.URL == platform.ConnectorURL(rc) }) {
+			r.Registrations.Forget(rc.Name)
+		}
+		switch result {
 		case v1Connected:
-			r.Registrations.Connected(rc.Name)
 		case v1Refused:
 			out.Refused = append(out.Refused, rc.Name)
 		default:

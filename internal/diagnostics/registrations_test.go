@@ -91,9 +91,9 @@ func TestRegistrationsRefusalClearedOnConnect(t *testing.T) {
 	if got == nil || got.HTTPStatus != 422 || got.Reason != "refused" || string(got.Answer) != `{"message":"no"}` || !got.Time.Equal(regStart) {
 		t.Fatalf("RefusalOf = %+v", got)
 	}
-	r.Connected("c")
+	r.Forget("c")
 	if got := r.RefusalOf("c"); got != nil {
-		t.Errorf("RefusalOf after Connected = %+v", got)
+		t.Errorf("RefusalOf after Forget = %+v", got)
 	}
 }
 
@@ -117,7 +117,7 @@ func TestNilRegistrationsRecordNothing(t *testing.T) {
 	var r *Registrations
 	r.Listed([]ilmclient.Connector{{UUID: "u1"}}, regStart)
 	r.Failed("c", &ilmclient.Error{Status: 422}, regStart)
-	r.Connected("c")
+	r.Forget("c")
 	if r.ByUUID("u1") != nil || r.ByURL("") != nil || r.RefusalOf("c") != nil || !r.Started().IsZero() {
 		t.Error("a nil store returned something")
 	}

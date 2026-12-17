@@ -526,6 +526,33 @@ func TestV1RegistrationConnectedClearsRefusal(t *testing.T) {
 	}
 }
 
+func TestV1RegistrationListedPendingClearsRefusal(t *testing.T) {
+	edge := newFakeConnectorsEdge(t, ilmclient.Connector{UUID: "u1", URL: v1URL(t, emailName), Status: "waitingForApproval"})
+	r, _, a := v1Fixture(t, edge, emailName)
+	r.Registrations = diagnostics.NewRegistrations(time.Now())
+	r.Registrations.Failed(emailName, &ilmclient.Error{Status: http.StatusConflict}, time.Now())
+
+	r.reconcileV1Registrations(context.Background(), a, running(emailName), nil, true)
+
+	if got := r.Registrations.RefusalOf(emailName); got != nil {
+		t.Errorf("RefusalOf = %+v, want cleared once ILM lists it as waiting for approval", got)
+	}
+}
+
+func TestV1RegistrationTransientFailureKeepsRefusal(t *testing.T) {
+	edge := newFakeConnectorsEdge(t)
+	edge.createStatus = http.StatusInternalServerError
+	r, _, a := v1Fixture(t, edge, emailName)
+	r.Registrations = diagnostics.NewRegistrations(time.Now())
+	r.Registrations.Failed(emailName, &ilmclient.Error{Status: http.StatusConflict}, time.Now())
+
+	r.reconcileV1Registrations(context.Background(), a, running(emailName), nil, true)
+
+	if got := r.Registrations.RefusalOf(emailName); got == nil {
+		t.Error("RefusalOf = nil, want the refusal kept while ILM does not list the connector")
+	}
+}
+
 // A refused reconnect is recorded with its status; a transient failure is not a refusal.
 func TestV1RegistrationRecordsRefusedReconnect(t *testing.T) {
 	for status, recorded := range map[int]bool{http.StatusConflict: true, http.StatusInternalServerError: false} {

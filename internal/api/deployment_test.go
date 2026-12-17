@@ -716,7 +716,7 @@ func TestComponentDetailsOfARefusedV1Connector(t *testing.T) {
 		t.Errorf("steps = %+v", d.Steps)
 	}
 
-	store.Connected(testMailComponent)
+	store.Forget(testMailComponent)
 	d = getComponent(t, h, s, testMailComponent)
 	if last := d.Steps[len(d.Steps)-1]; last.Result != ComponentStepResultDone || last.Time == nil || !last.Time.Equal(h.now.Add(-20*time.Minute)) {
 		t.Errorf("approved = %+v", last)
