@@ -143,7 +143,7 @@ func TestRenderSecretTLSNeedsSecret(t *testing.T) {
 
 func TestRenderComponents(t *testing.T) {
 	a := defaultAppliance()
-	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "x509-compliance-provider"}, {Name: "ejbca-ng-connector"}}
+	a.Spec.Platform.Components = []v1alpha1.ComponentSpec{{Name: "x509-compliance-provider"}, {Name: "network-discovery-provider"}}
 
 	_, connectors, err := Render(a, loadManifest(t), SecretNames{}, testNodeIP, single)
 
@@ -153,7 +153,7 @@ func TestRenderComponents(t *testing.T) {
 	if len(connectors) != 2 {
 		t.Fatalf("want 2 connectors, got %d", len(connectors))
 	}
-	x509, ejbca := connectors[0], connectors[1]
+	x509, discovery := connectors[0], connectors[1]
 	if x509.Name != "x509-compliance-provider" || x509.Namespace != "ilm" || x509.Kind != "Connector" {
 		t.Errorf("unexpected identity %v %s/%s", x509.TypeMeta, x509.Namespace, x509.Name)
 	}
@@ -168,31 +168,31 @@ func TestRenderComponents(t *testing.T) {
 		t.Errorf("x509 probes %+v %+v %+v", p.Liveness, p.Readiness, p.Startup)
 	}
 
-	if ejbca.Spec.Image.Tag != "1.13.0" || ejbca.Spec.Service.Port != 8080 {
-		t.Errorf("ejbca image %+v port %d", ejbca.Spec.Image, ejbca.Spec.Service.Port)
+	if discovery.Spec.Image.Tag != "1.7.0" || discovery.Spec.Service.Port != 8080 {
+		t.Errorf("discovery image %+v port %d", discovery.Spec.Image, discovery.Spec.Service.Port)
 	}
-	if p := ejbca.Spec.Probes; p.Liveness.Path != "/health/liveness" || p.Readiness.Path != "/health/readiness" {
-		t.Errorf("ejbca probes %+v %+v", p.Liveness, p.Readiness)
+	if p := discovery.Spec.Probes; p.Liveness.Path != "/health/liveness" || p.Readiness.Path != "/health/readiness" {
+		t.Errorf("discovery probes %+v %+v", p.Liveness, p.Readiness)
 	}
-	env := envMap(ejbca.Spec.Env)
+	env := envMap(discovery.Spec.Env)
 	if env["JDBC_URL"] != "jdbc:postgresql://ilm-db-pooler:5432/ilm?characterEncoding=UTF-8" || env["PORT"] != "8080" {
-		t.Errorf("ejbca env %v", env)
+		t.Errorf("discovery env %v", env)
 	}
 	want := []otilm.SecretRef{{Name: "ilm-db-app", Type: otilm.RefTypeEnv, Keys: []otilm.RefKeyMapping{
 		{SecretKey: "username", EnvVar: ptr("JDBC_USERNAME")},
 		{SecretKey: "password", EnvVar: ptr("JDBC_PASSWORD")},
 	}}}
-	if !reflect.DeepEqual(ejbca.Spec.SecretRefs, want) {
-		t.Errorf("ejbca secretRefs %+v", ejbca.Spec.SecretRefs)
+	if !reflect.DeepEqual(discovery.Spec.SecretRefs, want) {
+		t.Errorf("discovery secretRefs %+v", discovery.Spec.SecretRefs)
 	}
-	wantRegistration := &otilm.RegistrationSpec{PlatformURL: "http://core.ilm.svc.cluster.local:8080/api", Name: "EJBCA NG Connector", AuthType: otilm.AuthTypeNone}
-	if !reflect.DeepEqual(ejbca.Spec.Registration, wantRegistration) {
-		t.Errorf("ejbca registration %+v, want %+v", ejbca.Spec.Registration, wantRegistration)
+	wantRegistration := &otilm.RegistrationSpec{PlatformURL: "http://core.ilm.svc.cluster.local:8080/api", Name: "Network Discovery Provider", AuthType: otilm.AuthTypeNone}
+	if !reflect.DeepEqual(discovery.Spec.Registration, wantRegistration) {
+		t.Errorf("discovery registration %+v, want %+v", discovery.Spec.Registration, wantRegistration)
 	}
 	for _, c := range []struct {
 		connector otilm.Connector
 		name      string
-	}{{x509, "X.509 Compliance Provider"}, {ejbca, "EJBCA NG Connector"}} {
+	}{{x509, "X.509 Compliance Provider"}, {discovery, "Network Discovery Provider"}} {
 		// The operator mounts the root file system read-only, so the connector writes temporary files to a volume.
 		if want := []otilm.VolumeSpec{{Name: "tmp", MountPath: "/tmp"}}; !reflect.DeepEqual(c.connector.Spec.Volumes, want) {
 			t.Errorf("%s volumes %+v, want %+v", c.connector.Name, c.connector.Spec.Volumes, want)
@@ -202,12 +202,17 @@ func TestRenderComponents(t *testing.T) {
 
 func TestRenderV1WithoutRegistration(t *testing.T) {
 	m := loadManifest(t)
-	for _, name := range []string{"x509-compliance-provider", "email-notification-provider"} {
+	// These connector versions answer only interface v1: the operator's v2 registration of them always fails.
+	for _, name := range []string{
+		"ejbca-ng-connector", "pyadcs-connector", "hashicorp-vault-connector", "x509-compliance-provider",
+		"ct-logs-discovery-provider", "keystore-entity-provider", "webhook-notification-provider",
+		"email-notification-provider", "cryptosense-discovery-provider", "external-authority-provider",
+	} {
 		i := slices.IndexFunc(m.Connectors, func(c release.Connector) bool { return c.Name == name })
 		if i < 0 || !m.Connectors[i].V1Only() {
 			t.Fatalf("%s is not marked interface v1 in the catalogue", name)
 		}
-		c, err := renderConnector(m.Connectors[i], managedDatabase, nil, nil, SecretNames{})
+		c, err := renderConnector(m.Connectors[i], managedDatabase, nil, nil, SecretNames{PullSecret: "pull"})
 		if err != nil {
 			t.Fatal(err)
 		}

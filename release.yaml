@@ -129,6 +129,7 @@ connectors:
     database: jdbc
     keys: [ENCRYPTION_KEY]
   - name: ejbca-ng-connector
+    interface: v1
     displayName: EJBCA NG Connector
     image: hub.omnitrustregistry.com/ilm/ejbca-ng-connector:1.13.0
     digest: sha256:e5352c494d82340d4f9c671a858a0da168cfbbf74d95130aea340e9f307e36c3
@@ -138,6 +139,7 @@ connectors:
     settings: [proxy, trust]
     database: jdbc
   - name: pyadcs-connector
+    interface: v1
     displayName: Microsoft ADCS Connector
     image: hub.omnitrustregistry.com/ilm/pyadcs-connector:1.2.1
     digest: sha256:ac80a82ce56b1655903ff899bf84c1e59f01e7eb1252e20455ad688904e1702c
@@ -147,6 +149,7 @@ connectors:
     database: env
     schema: pyadcs
   - name: hashicorp-vault-connector
+    interface: v1
     displayName: HashiCorp Vault Connector
     image: hub.omnitrustregistry.com/ilm/hashicorp-vault-connector:1.2.1
     digest: sha256:56bcb144d04ce2afbde96b1f739f196aa188cc558b6fda2b15e09d2b367e7e45
@@ -165,6 +168,7 @@ connectors:
     healthPath: /v1/health
     env: { SERVER_PORT: "8080" }
   - name: ct-logs-discovery-provider
+    interface: v1
     displayName: CT Logs Discovery Provider
     image: hub.omnitrustregistry.com/ilm/ct-logs-discovery-provider:1.0.3
     digest: sha256:0a925812037ff790d8c3fe49e3f901076f6dc3ab5355b57c5a29a77a2c43ddac
@@ -184,6 +188,7 @@ connectors:
     settings: [proxy]
     database: jdbc
   - name: keystore-entity-provider
+    interface: v1
     displayName: Keystore Entity Provider
     image: hub.omnitrustregistry.com/ilm/keystore-entity-provider:1.4.2
     digest: sha256:71850186ab87e8e5ce24619bececb32cad8a6dddaafb97e945e613955c65b6b6
@@ -203,6 +208,7 @@ connectors:
     database: jdbc
     keys: [ENCRYPTION_KEY]
   - name: webhook-notification-provider
+    interface: v1
     displayName: Webhook Notification Provider
     image: hub.omnitrustregistry.com/ilm/webhook-notification-provider:1.1.0
     digest: sha256:1e5f210375f72992204a80d9b6bd1193324e82f2fdd82da98bddc16f5403b138
@@ -222,6 +228,7 @@ connectors:
     settings: [mail]
     database: jdbc
   - name: cryptosense-discovery-provider
+    interface: v1
     displayName: Cryptosense Discovery Provider
     image: hub.omnitrustregistry.com/ilm-private/cryptosense-discovery-provider:1.4.1
     digest: sha256:493e0310c7f42edae0aa5af042cdbc7fefdaa9f8e65b413b477c03b44040508a
@@ -232,6 +239,7 @@ connectors:
     settings: [proxy]
     database: jdbc
   - name: external-authority-provider
+    interface: v1
     displayName: External Authority Provider
     image: hub.omnitrustregistry.com/ilm-private/external-authority-provider:1.0.0
     digest: sha256:c35d176e1c99384e39ab6b37d260c1cf204b4fb81a3c0daf809cea2dfa19577f

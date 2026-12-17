@@ -434,10 +434,10 @@ node; the confirmation says so.
 - On a cluster, the Node page changes the gateway of the first node only; the other nodes keep the gateway they joined
   with.
 - Updates are installed one at a time, from a signed bundle; there is no downgrade.
-- Connectors that implement only the v1 connector interface, such as email-notification-provider 1.3.0 and
-  x509-compliance-provider 1.3.1, run but do not register with ILM. The Components page marks them as not registered
-  and shows their URL; register them in ILM with that URL. Other connectors register on their own and count as ready
-  once ILM records the registration, also while it waits for approval.
+- Connectors that implement only the v1 connector interface, such as ejbca-ng-connector 1.13.0 and
+  x509-compliance-provider 1.3.1, cannot register themselves. The appliance registers them in ILM at the URL the
+  Components page shows. Other connectors register on their own and count as ready once ILM records the registration,
+  also while it waits for approval.
 - Passkeys are not offered; the administrator uses a password and an authenticator app. There is one role.
 - The CBOM repository is reachable only by ILM, so ILM's platform settings page shows it as not reachable from the
   browser.

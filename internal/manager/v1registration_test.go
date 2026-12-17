@@ -205,7 +205,7 @@ func TestRemovedV1ConnectorIsDeletedFromILMAndNothingElse(t *testing.T) {
 		ilmclient.Connector{UUID: "kept", Name: "email", URL: v1URL(t, emailName), Status: "connected"},
 		ilmclient.Connector{UUID: "gone", Name: "compliance", URL: v1URL(t, complianceName), Status: "connected"},
 		ilmclient.Connector{UUID: "admin", Name: "own", URL: "https://connector.example.com", Status: "connected"},
-		ilmclient.Connector{UUID: "v2", Name: "ejbca", URL: "http://ejbca-ng-connector." + platform.Namespace + ".svc.cluster.local:8080", Status: "connected"},
+		ilmclient.Connector{UUID: "v2", Name: "discovery", URL: "http://network-discovery-provider." + platform.Namespace + ".svc.cluster.local:8080", Status: "connected"},
 	)
 	r, _, a := v1Fixture(t, edge, emailName)
 
@@ -436,9 +436,9 @@ func TestV1RegistrationPassIsBounded(t *testing.T) {
 }
 
 func TestOfflineV2ConnectorILMReachesIsReachable(t *testing.T) {
-	const v2Name = "ejbca-ng-connector"
+	const v2Name = "network-discovery-provider"
 	listed := func(status string) []ilmclient.Connector {
-		return []ilmclient.Connector{{UUID: "v2", Name: "ejbca", URL: v1URL(t, v2Name), Status: status}}
+		return []ilmclient.Connector{{UUID: "v2", Name: "discovery", URL: v1URL(t, v2Name), Status: status}}
 	}
 	cases := map[string]struct {
 		listed []ilmclient.Connector
