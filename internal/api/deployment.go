@@ -43,7 +43,10 @@ var workloadResources = map[string]schema.GroupVersionResource{
 	diagnostics.ResourceCNPGClusters: {Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"},
 }
 
-var connectorResource = otilm.GroupVersion.WithResource("connectors")
+var (
+	connectorResource  = otilm.GroupVersion.WithResource("connectors")
+	replicaSetResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}
+)
 
 // ilmNotListed is the ILM status of a connector ILM does not list.
 const ilmNotListed = "notListed"
@@ -249,7 +252,7 @@ type component struct {
 }
 
 // readComponent reads the pods of the workloads of the node id, the workloads, and the events of their namespaces;
-// the pods, their owners and the workloads are the objects whose events belong to it.
+// the pods, their owners, the workloads and the ReplicaSets of a Deployment are the objects whose events belong to it.
 func readComponent(ctx context.Context, kube support.KubeSource, id string) (component, error) {
 	c := component{involved: map[types.UID]bool{}}
 	for _, w := range diagnostics.WorkloadsOf(id) {
@@ -265,13 +268,8 @@ func readComponent(ctx context.Context, kube support.KubeSource, id string) (com
 			}
 		}
 		c.pods = append(c.pods, pods...)
-		meta, err := kube.Metadata.Resource(workloadResources[w.Resource]).Namespace(w.Namespace).Get(ctx, w.Name, metav1.GetOptions{})
-		switch {
-		case apierrors.IsNotFound(err):
-		case err != nil:
-			return component{}, fmt.Errorf("read %s %s/%s: %w", w.Resource, w.Namespace, w.Name, err)
-		default:
-			c.involved[meta.UID] = true
+		if err := c.involveWorkload(ctx, kube, w); err != nil {
+			return component{}, err
 		}
 		events, err := kube.Kube.CoreV1().Events(w.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
@@ -280,6 +278,32 @@ func readComponent(ctx context.Context, kube support.KubeSource, id string) (com
 		c.events = append(c.events, events.Items...)
 	}
 	return c, nil
+}
+
+// involveWorkload adds the workload w and, of a Deployment, its ReplicaSets to the objects whose events are c's, so
+// that the events of a ReplicaSet that cannot create pods are shown too.
+func (c *component) involveWorkload(ctx context.Context, kube support.KubeSource, w diagnostics.Workload) error {
+	meta, err := kube.Metadata.Resource(workloadResources[w.Resource]).Namespace(w.Namespace).Get(ctx, w.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s %s/%s: %w", w.Resource, w.Namespace, w.Name, err)
+	}
+	c.involved[meta.UID] = true
+	if w.Resource != diagnostics.ResourceDeployments {
+		return nil
+	}
+	sets, err := kube.Metadata.Resource(replicaSetResource).Namespace(w.Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("list the ReplicaSets in %s: %w", w.Namespace, err)
+	}
+	for _, rs := range sets.Items {
+		if slices.ContainsFunc(rs.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == meta.UID }) {
+			c.involved[rs.UID] = true
+		}
+	}
+	return nil
 }
 
 // componentPods returns the pods of the workloads of the node id.

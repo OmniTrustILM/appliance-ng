@@ -840,6 +840,31 @@ func TestComponentLogOfAContainerWithoutOne(t *testing.T) {
 	}
 }
 
+// replicaSetMeta is a ReplicaSet in the platform's namespace owned by the object of the UID owner.
+func replicaSetMeta(name string, uid, owner types.UID) *metav1.PartialObjectMetadata {
+	return &metav1.PartialObjectMetadata{
+		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "ReplicaSet"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: platform.Namespace, Name: name, UID: uid,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "owner", UID: owner}}},
+	}
+}
+
+// The events of a ReplicaSet of the component's Deployment are shown when it could create no pod.
+func TestComponentDetailsShowTheEventsOfAReplicaSetWithoutPods(t *testing.T) {
+	h := newHarness(t)
+	s := h.signIn()
+	installedAppliance(t, testConnector)
+	h.withDiagnostics(supportSource([]runtime.Object{
+		event("quota", "rs-1", "FailedCreate", "exceeded quota", 3, h.now.Add(-time.Minute)),
+		event("other", "rs-2", "FailedCreate", "not this one", 1, h.now.Add(-time.Minute)),
+	}, nil, deploymentMeta(platform.Namespace, testConnector, "deployment-1"),
+		replicaSetMeta(testConnector+"-rs", "rs-1", "deployment-1"), replicaSetMeta("other-rs", "rs-2", "deployment-2")))
+	d := getComponent(t, h, s, testConnector)
+	if len(d.Pods) != 0 || len(d.Events) != 1 || d.Events[0].Reason != "FailedCreate" || d.Events[0].Message != "exceeded quota" {
+		t.Errorf("pods = %+v, events = %+v; want the FailedCreate of the ReplicaSet only", d.Pods, d.Events)
+	}
+}
+
 // Each read of a component's details scrubs the secrets as they are saved at that moment.
 func TestComponentDetailsScrubASecretSavedJustBefore(t *testing.T) {
 	h := newHarness(t)
