@@ -253,7 +253,7 @@ var jsonCollectionContent = regexp.MustCompile(`^[ \t]*(?:["\]},]|[\[{][ \t]*\r?
 // indented, blank or comment line, a sequence item, or JSON collection content.
 func goesOnWithACutValue(data []byte) bool {
 	line, rest, _ := bytes.Cut(data, []byte("\n"))
-	next, _, _ := bytes.Cut(rest, []byte("\n"))
+	next, _, _ := bytes.Cut(bytes.TrimLeft(rest, " \t\r\n"), []byte("\n"))
 	return len(data) > 0 && strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- ")) ||
 		jsonCollectionContent.Match(line) || nestedCollectionItem(line, next)
 }
