@@ -96,7 +96,7 @@ func TestLogTailCutsLongLines(t *testing.T) {
 		"one line of 1 MB": {append([]byte("2026-12-17T14:00:01Z "), binary...), 0},
 		// A line that fits in what is read is shown up to MaxLineBytes.
 		"a long line after it": {append(append(append([]byte("2026-12-17T14:00:01Z "), binary...),
-			"\n2026-12-17T14:00:02Z "...), binary[:LogLimitBytes/2]...), 1},
+			"\n2026-12-17T14:00:02Z INFO "...), binary[:LogLimitBytes/2]...), 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			kube := logKube(t, tt.body, nil)
@@ -153,15 +153,15 @@ func TestReadLogDropsTheStartOfATailedLog(t *testing.T) {
 func TestReadLogKeepsTheNewestBytes(t *testing.T) {
 	body := []byte("2026-12-17T14:00:00Z first\n")
 	for range LogLimitBytes / 1024 * 2 {
-		body = append(body, "2026-12-17T14:00:01Z "+strings.Repeat("f", 1000)+"\n"...)
+		body = append(body, "2026-12-17T14:00:01Z INFO "+strings.Repeat("f", 1000)+"\n"...)
 	}
-	body = append(body, "2026-12-17T14:00:02Z last\n"...)
+	body = append(body, "2026-12-17T14:00:02Z INFO last\n"...)
 	kube := logKube(t, body, nil)
 	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: MaxLogLines}, support.NewScrubber(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !log.Truncated || len(log.Lines) == 0 || log.Lines[len(log.Lines)-1] != "last" {
+	if !log.Truncated || len(log.Lines) == 0 || log.Lines[len(log.Lines)-1] != "INFO last" {
 		t.Fatalf("%d lines, truncated %v", len(log.Lines), log.Truncated)
 	}
 	if slices.Contains(log.Lines, "first") || log.Since == nil || !log.Since.Equal(time.Date(2026, 12, 17, 14, 0, 1, 0, time.UTC)) {
@@ -191,13 +191,13 @@ func TestReadLogFails(t *testing.T) {
 }
 
 func TestReadLogDropsTheLineWhoseStartWasCut(t *testing.T) {
-	body := append(bytes.Repeat([]byte("x"), LogLimitBytes), "password=hunter2\nlast\n"...)
+	body := append(bytes.Repeat([]byte("x"), LogLimitBytes), "password=hunter2\nINFO last\n"...)
 	kube := logKube(t, body, nil)
 	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: 10}, support.NewScrubber(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(log.Lines, "|") != "last" || !log.Truncated || log.Since != nil {
+	if strings.Join(log.Lines, "|") != "INFO last" || !log.Truncated || log.Since != nil {
 		t.Errorf("log = %+v", log)
 	}
 }
@@ -230,13 +230,13 @@ func TestReadLogDropsTheLinesOfAValueWhoseKeyWasCut(t *testing.T) {
 		body.WriteString("2026-12-17T14:00:00Z   BLOCKSECRET\n")
 	}
 	body.WriteString("2026-12-17T14:00:00Z \n2026-12-17T14:00:00Z   # comment\n2026-12-17T14:00:00Z - item\n")
-	body.WriteString("2026-12-17T14:00:01Z user: admin\n2026-12-17T14:00:02Z   indented kept\n")
+	body.WriteString("2026-12-17T14:00:01Z INFO user: admin\n2026-12-17T14:00:02Z   indented kept\n")
 	kube := logKube(t, body.Bytes(), nil)
 	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: 10}, support.NewScrubber(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(log.Lines, "|") != "user: admin|  indented kept" || !log.Truncated {
+	if strings.Join(log.Lines, "|") != "INFO user: admin|  indented kept" || !log.Truncated {
 		t.Errorf("lines = %q, truncated %v", log.Lines, log.Truncated)
 	}
 	if log.Since == nil || !log.Since.Equal(time.Date(2026, 12, 17, 14, 0, 1, 0, time.UTC)) {
@@ -252,13 +252,13 @@ func TestReadLogDropsTheItemsOfAnArrayWhoseKeyWasCut(t *testing.T) {
 	}
 	body.WriteString("2026-12-17T14:00:00Z \"OTHER\",\n2026-12-17T14:00:00Z {\"value\": \"NESTEDSECRET\"},\n")
 	body.WriteString("2026-12-17T14:00:00Z [\"NESTEDSECRET\"]\n2026-12-17T14:00:00Z ],\n2026-12-17T14:00:00Z \"user\": \"admin\"}\n")
-	body.WriteString("2026-12-17T14:00:01Z {\"msg\": \"started\"}\n2026-12-17T14:00:02Z next kept\n")
+	body.WriteString("2026-12-17T14:00:01Z {\"level\": \"info\", \"msg\": \"started\"}\n2026-12-17T14:00:02Z next kept\n")
 	kube := logKube(t, body.Bytes(), nil)
 	log, err := ReadLog(context.Background(), kube, LogRequest{Namespace: "ns", Pod: "p", Container: "app", Lines: 10}, support.NewScrubber(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(log.Lines, "|") != `{"msg": "started"}|next kept` || !log.Truncated {
+	if strings.Join(log.Lines, "|") != `{"level": "info", "msg": "started"}|next kept` || !log.Truncated {
 		t.Errorf("lines = %q, truncated %v", log.Lines, log.Truncated)
 	}
 	if log.Since == nil || !log.Since.Equal(time.Date(2026, 12, 17, 14, 0, 1, 0, time.UTC)) {

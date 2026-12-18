@@ -229,12 +229,12 @@ func (a *Archive) write(name string, data []byte) error {
 	return nil
 }
 
-// DropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and the indented
-// lines, sequence items, blank lines, comments and orphaned JSON collection content after it: what is left of it could
-// hide the start of a secret from the scrubber, and the lines after it may go on with a value whose key was cut away. A
-// log of only such lines is dropped whole.
+// DropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and every line
+// after it up to the first that starts a log record: what is left of the first line could hide the start of a secret
+// from the scrubber, and the lines after it may go on with a value whose key was cut away. A log with no record start
+// after its first line is dropped whole.
 func DropPartialFirstLine(data []byte) []byte {
-	for first := true; first || goesOnWithACutValue(data); first = false {
+	for first := true; first || len(data) > 0 && !recordStart(data); first = false {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
 			return nil
@@ -244,49 +244,29 @@ func DropPartialFirstLine(data []byte) []byte {
 	return data
 }
 
-// jsonCollectionContent matches a line that looks like the inside or end of a multi-line JSON array or object: one
-// that starts with a string, a closing bracket or brace, or a comma, an opening bracket or brace left open, or a lone
-// scalar. A complete single-line JSON record such as {"msg": "started"} does not match.
-var jsonCollectionContent = regexp.MustCompile(`^[ \t]*(?:["\]},]|[\[{][ \t]*\r?$|(?:-?\d[\d.eE+-]*|true|false|null),?[ \t]*\r?$)`)
+// textRecordStart matches the start of a text log record: a date and time, a klog header, a log level or a logfmt time
+// or level, optionally in brackets.
+var textRecordStart = regexp.MustCompile(`^\[?[ \t]*(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|[IWEF]\d{4} \d{2}:\d{2}:\d{2}|` +
+	`(?i:trace|debug|info|notice|warn|warning|error|fatal|critical|panic)\b|(?:time|ts|level)=)`)
 
-// goesOnWithACutValue reports whether the line that data starts with may go on with a value whose key was cut away: an
-// indented, blank or comment line, a sequence item, or JSON collection content.
-func goesOnWithACutValue(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
-	line, rest, _ := bytes.Cut(data, []byte("\n"))
-	return strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- ")) ||
-		jsonCollectionContent.Match(line) || nestedCollectionItem(line, rest)
-}
+// jsonRecordKeys are the keys that make a JSON object on a line of its own a log record.
+var jsonRecordKeys = []string{"level", "lvl", "severity", "ts", "time", "timestamp", "@timestamp"}
 
-// nestedCollectionItem reports whether a line that starts with an object or array is an item of a collection around
-// it: one that is not a JSON value on its own, as an item with a comma, an item left open to go on on the next line or
-// one that closes the collection around it is not, or whose collection goes on in the lines after it, past blank ones,
-// with a comma or its closing bracket or brace. A complete JSON log record is a JSON value on its own, and a [INFO]
-// log line starts with a word.
-func nestedCollectionItem(line, rest []byte) bool {
-	line = bytes.TrimSpace(line)
-	if len(line) == 0 || line[0] != '{' && !jsonArrayStart(line) {
-		return false
-	}
-	if !json.Valid(line) {
+// recordStart reports whether the line that data starts with starts a log record: a text record, or a JSON object on a
+// line of its own with a time or level, which the scrubber sees whole.
+func recordStart(data []byte) bool {
+	line, _, _ := bytes.Cut(data, []byte("\n"))
+	if textRecordStart.Match(line) {
 		return true
 	}
-	next := bytes.TrimLeft(rest, " \t\r\n")
-	return len(next) > 0 && strings.IndexByte(",]}", next[0]) >= 0
-}
-
-// jsonScalarItem matches the start of a JSON array's first item that is a number, true, false or null: a complete
-// value followed by a comma or the closing bracket, which a timestamp such as 2026-12-17 is not.
-var jsonScalarItem = regexp.MustCompile(`^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)[ \t]*[,\]]`)
-
-// jsonArrayStart reports whether line opens a JSON array, whitespace after its bracket allowed, unlike a log line
-// such as [INFO] started or [2026-12-17 12:00:00] started.
-func jsonArrayStart(line []byte) bool {
-	if len(line) == 0 || line[0] != '[' {
+	var record map[string]json.RawMessage
+	if json.Unmarshal(line, &record) != nil {
 		return false
 	}
-	rest := bytes.TrimLeft(line[1:], " \t")
-	return len(rest) > 0 && (strings.IndexByte(`"{[]`, rest[0]) >= 0 || jsonScalarItem.Match(rest))
+	for _, key := range jsonRecordKeys {
+		if _, ok := record[key]; ok {
+			return true
+		}
+	}
+	return false
 }
