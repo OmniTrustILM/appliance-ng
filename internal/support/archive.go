@@ -259,20 +259,16 @@ func goesOnWithACutValue(data []byte) bool {
 }
 
 // nestedCollectionItem reports whether a line that starts with an object or array is an item of a collection around
-// it: one that ends with a comma, is followed by the line that closes the collection, or is left open to go on on the
-// next line. A complete JSON log record ends with its closing brace, and a [INFO] log line starts with a word.
+// it: one that is not a JSON value on its own, as an item with a comma, an item left open to go on on the next line or
+// one that closes the collection around it is not, or that is followed by the line that closes the collection. A
+// complete JSON log record is a JSON value on its own, and a [INFO] log line starts with a word.
 func nestedCollectionItem(line, next []byte) bool {
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 || line[0] != '{' && !jsonArrayStart(line) {
 		return false
 	}
 	next = bytes.TrimSpace(next)
-	closer := byte('}')
-	if line[0] == '[' {
-		closer = ']'
-	}
-	return line[len(line)-1] != closer || bytes.HasSuffix(line, []byte(",")) ||
-		len(next) > 0 && (next[0] == ']' || next[0] == '}')
+	return !json.Valid(line) || len(next) > 0 && (next[0] == ']' || next[0] == '}')
 }
 
 // jsonScalarItem matches the start of a JSON array's first item that is a number, true, false or null: a complete
