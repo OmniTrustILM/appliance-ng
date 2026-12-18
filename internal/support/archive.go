@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -188,11 +189,11 @@ func (a *Archive) scrubbed(v string) string {
 func (a *Archive) add(rec FileRecord, data []byte, capped bool) error {
 	rec.Name = a.entryName(rec.Name)
 	if capped && rec.Truncated {
-		data = dropPartialFirstLine(data)
+		data = DropPartialFirstLine(data)
 	}
 	data, rec.Redactions = a.scrub.Scrub(data)
 	if capped && len(data) > MaxFileBytes {
-		data, rec.Truncated = dropPartialFirstLine(data[len(data)-MaxFileBytes:]), true
+		data, rec.Truncated = DropPartialFirstLine(data[len(data)-MaxFileBytes:]), true
 	}
 	if capped && (a.cut || a.total+int64(len(data)) > a.maxTotal) {
 		a.cut = true
@@ -228,12 +229,12 @@ func (a *Archive) write(name string, data []byte) error {
 	return nil
 }
 
-// dropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and the indented
-// lines, sequence items, blank lines and comments after it: what is left of it could hide the start of a secret from
-// the scrubber, and the lines after it may go on with a value whose key was cut away. A log of only such lines is
-// dropped whole.
-func dropPartialFirstLine(data []byte) []byte {
-	for first := true; first || goesOnWithACutValue(data); first = false {
+// DropPartialFirstLine drops the first line of a log whose start was cut away, its newline included, and every line
+// after it up to the first that starts a log record: what is left of the first line could hide the start of a secret
+// from the scrubber, and the lines after it may go on with a value whose key was cut away. A log with no record start
+// after its first line is dropped whole.
+func DropPartialFirstLine(data []byte) []byte {
+	for first := true; first || len(data) > 0 && !recordStart(data); first = false {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
 			return nil
@@ -243,8 +244,37 @@ func dropPartialFirstLine(data []byte) []byte {
 	return data
 }
 
-// goesOnWithACutValue reports whether the line that data starts with may go on with a value whose key was cut away: an
-// indented, blank or comment line, or a sequence item.
-func goesOnWithACutValue(data []byte) bool {
-	return len(data) > 0 && strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- "))
+// textRecordStart matches the start of a text log record: a date and time, a klog header, a log level or a logfmt time
+// or level, at the start of the line or in brackets there.
+var textRecordStart = regexp.MustCompile(`^(?:\[[ \t]*)?(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|[IWEF]\d{4} \d{2}:\d{2}:\d{2}|` +
+	`(?i:trace|debug|info|notice|warn|warning|error|fatal|critical|panic)\b|(?:time|ts|level)=)`)
+
+// jsonRecordKeys are the keys that make a JSON object on a line of its own a log record.
+var jsonRecordKeys = []string{"level", "lvl", "severity", "ts", "time", "timestamp", "@timestamp"}
+
+// recordStart reports whether the line that data starts with starts a log record: a text record, or a JSON object on a
+// line of its own with a time or level that no comma or closing bracket or brace after it, past blank lines, makes an
+// item of a collection; the scrubber sees such a record whole. An indented line goes on with what is above it.
+func recordStart(data []byte) bool {
+	line, rest, _ := bytes.Cut(data, []byte("\n"))
+	if len(line) == 0 || line[0] == ' ' || line[0] == '\t' {
+		return false
+	}
+	if textRecordStart.Match(line) {
+		return true
+	}
+	var record map[string]json.RawMessage
+	if json.Unmarshal(line, &record) != nil {
+		return false
+	}
+	next := bytes.TrimLeft(rest, " \t\r\n")
+	if len(next) > 0 && strings.IndexByte(",]}", next[0]) >= 0 {
+		return false
+	}
+	for _, key := range jsonRecordKeys {
+		if _, ok := record[key]; ok {
+			return true
+		}
+	}
+	return false
 }

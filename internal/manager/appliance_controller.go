@@ -51,6 +51,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/audit"
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
+	"github.com/OmniTrustILM/appliance-ng/internal/diagnostics"
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
 	"github.com/OmniTrustILM/appliance-ng/internal/logship"
@@ -138,6 +139,8 @@ type ApplianceReconciler struct {
 	ILM ILMIdentity
 	// BundlesDir keeps the files of the loaded bundles, where the installed platform bundle's ILM operator is read.
 	BundlesDir string
+	// Registrations, when set, keeps ILM's list of connectors and its refusals of the v1 connectors for the console.
+	Registrations *diagnostics.Registrations
 
 	// The operator's kinds are watched only once its CRDs are served: the reconciler installs them itself.
 	controller  controller.Controller

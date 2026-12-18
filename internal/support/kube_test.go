@@ -354,11 +354,13 @@ func TestKubeEventsFollowWindow(t *testing.T) {
 	k, _ := newSource([]runtime.Object{
 		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "ilm", Name: "old", CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Hour))}},
 		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "ilm", Name: "new", CreationTimestamp: metav1.NewTime(now)}},
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "ilm", Name: "recurring", CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Hour))},
+			Series: &corev1.EventSeries{Count: 9, LastObservedTime: metav1.NewMicroTime(now)}},
 	}, nil)
 	w, _ := ParseWindow("1h", now)
 	files, _ := runKube(t, k, w, true, 0)
 	ev := files["bundle/kubernetes/ilm/events.json"]
-	if !strings.Contains(ev, `"new"`) || strings.Contains(ev, `"old"`) {
+	if !strings.Contains(ev, `"new"`) || !strings.Contains(ev, `"recurring"`) || strings.Contains(ev, `"old"`) {
 		t.Errorf("events = %s", ev)
 	}
 }
@@ -584,5 +586,27 @@ func TestKubeLogCutInsideAnArrayKeepsNoneOfIt(t *testing.T) {
 	files, _ := collectServedLogs(t, kube)
 	if got := files["bundle/logs/a/p/c.log"]; strings.Contains(got, "ARRAYSECRET") || len(got) > MaxFileBytes {
 		t.Errorf("the log keeps an item of an array whose key was cut away (%d bytes)", len(got))
+	}
+}
+
+func TestReadLogTailPassesOptions(t *testing.T) {
+	var query string
+	kube := logServer(t, func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("one\ntwo\nthree\n"))
+	})
+	tail, truncated, err := ReadLogTail(context.Background(), kube, "a", "p", &corev1.PodLogOptions{Container: "c", Previous: true}, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(tail) != "three\n" || !truncated {
+		t.Errorf("tail = %q, truncated %v", tail, truncated)
+	}
+	if !strings.Contains(query, "container=c") || !strings.Contains(query, "previous=true") {
+		t.Errorf("query = %q", query)
+	}
+	if _, _, err := ReadLogTail(context.Background(), kube, "a", "missing", &corev1.PodLogOptions{}, 6); err == nil {
+		t.Error("the log of a missing pod was read")
 	}
 }

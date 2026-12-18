@@ -31,9 +31,10 @@ const loadPlatform = () => api.GET('/platform');
 const asSentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1) + (text.endsWith('.') ? '' : '.');
 
 /** What a component still needs, or undefined when it needs nothing. */
-function hintOf({ chosen, needsCredentials, needsMail, url, state, problem }: Component): ReactNode {
+function hintOf({ name, chosen, needsCredentials, needsMail, url, state, problem }: Component): ReactNode {
   const failed = state === 'failed' && problem;
-  if (!needsCredentials && !needsMail && !url && !failed) return undefined;
+  const details = chosen && state;
+  if (!needsCredentials && !needsMail && !url && !failed && !details) return undefined;
   return (
     <>
       {failed && <>{asSentence(problem)} </>}
@@ -43,7 +44,8 @@ function hintOf({ chosen, needsCredentials, needsMail, url, state, problem }: Co
       {needsMail && (
         <><Link className={link} to="/mail">Set up the mail server</Link>{chosen ? '; it sends mail.' : ' before you choose it; it sends mail.'} </>
       )}
-      {url && <>The appliance registers it in ILM at <code>{url}</code>.</>}
+      {url && <>The appliance registers it in ILM at <code>{url}</code>. </>}
+      {details && <Link className={link} to={`/deployment/${name}`}>Details</Link>}
     </>
   );
 }

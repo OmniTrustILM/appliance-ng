@@ -23,8 +23,12 @@ const (
 	maxAnswer = 4 << 20
 )
 
-// Fixed reasons of a failed call; an error of this package never carries an answer of ILM, which may quote what was
-// sent.
+// maxKeptAnswer is the size of the largest answer of ILM that an Error keeps. A longer one is dropped whole rather than
+// cut, since a cut could split a secret that the answer quotes and leave part of it where a scrubber no longer finds it.
+const maxKeptAnswer = 4 << 10
+
+// Fixed reasons of a failed call; an error of this package carries an answer of ILM only from the calls that ask for
+// it, because elsewhere ILM may quote what was sent.
 const (
 	ReasonUnreachable   = "unreachable"
 	ReasonUntrusted     = "untrusted"
@@ -38,11 +42,13 @@ const (
 	ReasonUnsupportedAttribute = "unsupportedAttribute"
 )
 
-// Error is a failed call: what was called, the HTTP status when there was an answer, and the fixed reason.
+// Error is a failed call: what was called, the HTTP status when there was an answer, and the fixed reason. Answer
+// holds the start of ILM's answer for the calls that keep it; Error never prints it.
 type Error struct {
 	Op     string
 	Status int
 	Reason string
+	Answer []byte
 	cause  error
 }
 
@@ -152,6 +158,16 @@ func (c *Client) Profile(ctx context.Context) error {
 
 // call sends body as JSON to path and returns the answer of a successful call, possibly empty.
 func (c *Client) call(ctx context.Context, method, path string, body any) ([]byte, error) {
+	return c.send(ctx, method, path, body, false)
+}
+
+// callKeepingAnswer is call that keeps the start of a refusing answer in the Error, for calls that send nothing
+// ILM could quote back.
+func (c *Client) callKeepingAnswer(ctx context.Context, method, path string, body any) ([]byte, error) {
+	return c.send(ctx, method, path, body, true)
+}
+
+func (c *Client) send(ctx context.Context, method, path string, body any, keepAnswer bool) ([]byte, error) {
 	op := method + " " + path
 	var payload io.Reader
 	if body != nil {
@@ -182,7 +198,11 @@ func (c *Client) call(ctx context.Context, method, path string, body any) ([]byt
 		return nil, &Error{Op: op, Reason: networkReason(err), cause: err}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, &Error{Op: op, Status: resp.StatusCode, Reason: statusReason(resp.StatusCode)}
+		failure := &Error{Op: op, Status: resp.StatusCode, Reason: statusReason(resp.StatusCode)}
+		if keepAnswer && len(answer) <= maxKeptAnswer {
+			failure.Answer = bytes.Clone(answer)
+		}
+		return nil, failure
 	}
 	return answer, nil
 }

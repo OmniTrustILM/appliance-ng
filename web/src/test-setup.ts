@@ -16,6 +16,15 @@ Object.defineProperty(window, 'matchMedia', {
   }),
 });
 
+// jsdom has no ResizeObserver; the deployment map's library creates one to measure its pane and nodes.
+// The stub never reports a size, so its methods have nothing to do.
+const ignore = () => undefined;
+globalThis.ResizeObserver = class {
+  observe = ignore;
+  unobserve = ignore;
+  disconnect = ignore;
+};
+
 // jsdom's FormData and File are not the ones fetch's Request understands, so a multipart body would not
 // survive. The tests use Node's: its FormData class is the one an empty form read from a response has.
 // The module name is a variable because the project has no Node type declarations.

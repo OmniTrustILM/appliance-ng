@@ -19,6 +19,7 @@ const status = {
   ],
   versions: { appliance: '1.2.0', talos: 'v1.12.0', kubernetes: 'v1.37.0', ilm: '3.0.0' },
   rebootRequired: true,
+  connectors: [],
 };
 
 function renderPage() {
@@ -61,6 +62,42 @@ describe('DashboardPage', () => {
     renderPage();
     expect(await screen.findByText(/19\.0 GB free of 100\.0 GB/)).toBeInTheDocument();
     expect(screen.getByText(/running low/i)).toBeInTheDocument();
+  });
+
+  it('lists the failed and waiting connectors with their problem and a link to the deployment map', async () => {
+    const platformConditions = [{ type: 'ConnectorsReady', status: 'False', reason: 'Starting', message: 'Connectors are starting.' }];
+    const connectors = [
+      { name: 'scanner', displayName: 'Scanner', state: 'failed', problem: 'the image cannot be pulled' },
+      { name: 'discovery', displayName: 'Discovery', state: 'waiting' },
+      { name: 'signer', displayName: 'Signer', state: 'ready' },
+    ];
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, conditions: platformConditions, connectors }] });
+    renderPage();
+    const rows = within(await screen.findByRole('list', { name: 'Connectors that need attention' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('Scanner');
+    expect(rows[0]).toHaveTextContent('Failed');
+    expect(rows[0]).toHaveTextContent('the image cannot be pulled');
+    expect(within(rows[0]).getByRole('link', { name: 'Details' })).toHaveAttribute('href', '/deployment/scanner');
+    expect(rows[1]).toHaveTextContent('Waiting');
+    expect(within(rows[1]).getByRole('link', { name: 'Details' })).toHaveAttribute('href', '/deployment/discovery');
+    expect(screen.queryByText('Signer')).not.toBeInTheDocument();
+  });
+
+  it('shows no connector rows when every connector is ready', async () => {
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, connectors: [{ name: 'signer', displayName: 'Signer', state: 'ready' }] }] });
+    renderPage();
+    await screen.findByText('Setup is complete.');
+    expect(screen.queryByRole('link', { name: 'Details' })).not.toBeInTheDocument();
+  });
+
+  it('shows the status of an older leader, which lists no connectors', async () => {
+    // JSON leaves out a field that is undefined.
+    const conditions = [{ type: 'ConnectorsReady', status: 'False', reason: 'Starting', message: 'Connectors are starting.' }];
+    stubApi({ 'GET /appliance/api/v1/status': [200, { ...status, connectors: undefined, conditions }] });
+    renderPage();
+    expect(await screen.findByText('Connectors are starting.')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Connectors that need attention' })).not.toBeInTheDocument();
   });
 
   it('warns while components log at debug level', async () => {

@@ -135,6 +135,8 @@ const (
 	AuditEntryActionClusterNodeProbe         AuditEntryAction = "cluster-node-probe"
 	AuditEntryActionClusterNodeTags          AuditEntryAction = "cluster-node-tags"
 	AuditEntryActionClusterShutdown          AuditEntryAction = "cluster-shutdown"
+	AuditEntryActionComponentDetailsView     AuditEntryAction = "component-details-view"
+	AuditEntryActionComponentLogView         AuditEntryAction = "component-log-view"
 	AuditEntryActionDependencyTest           AuditEntryAction = "dependency-test"
 	AuditEntryActionHsmPreflight             AuditEntryAction = "hsm-preflight"
 	AuditEntryActionHsmSet                   AuditEntryAction = "hsm-set"
@@ -237,6 +239,10 @@ func (e AuditEntryAction) Valid() bool {
 	case AuditEntryActionClusterNodeTags:
 		return true
 	case AuditEntryActionClusterShutdown:
+		return true
+	case AuditEntryActionComponentDetailsView:
+		return true
+	case AuditEntryActionComponentLogView:
 		return true
 	case AuditEntryActionDependencyTest:
 		return true
@@ -629,6 +635,150 @@ func (e ClusterNodeStateRole) Valid() bool {
 	}
 }
 
+// Defines values for ComponentConditionStatus.
+const (
+	ComponentConditionFalse   ComponentConditionStatus = "False"
+	ComponentConditionTrue    ComponentConditionStatus = "True"
+	ComponentConditionUnknown ComponentConditionStatus = "Unknown"
+)
+
+// Valid indicates whether the value is a known member of the ComponentConditionStatus enum.
+func (e ComponentConditionStatus) Valid() bool {
+	switch e {
+	case ComponentConditionFalse:
+		return true
+	case ComponentConditionTrue:
+		return true
+	case ComponentConditionUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComponentProbeReason.
+const (
+	ComponentProbeReasonAuthFailed  ComponentProbeReason = "authFailed"
+	ComponentProbeReasonFailed      ComponentProbeReason = "failed"
+	ComponentProbeReasonInvalid     ComponentProbeReason = "invalid"
+	ComponentProbeReasonNotFound    ComponentProbeReason = "notFound"
+	ComponentProbeReasonTimeout     ComponentProbeReason = "timeout"
+	ComponentProbeReasonUnreachable ComponentProbeReason = "unreachable"
+	ComponentProbeReasonUntrusted   ComponentProbeReason = "untrusted"
+)
+
+// Valid indicates whether the value is a known member of the ComponentProbeReason enum.
+func (e ComponentProbeReason) Valid() bool {
+	switch e {
+	case ComponentProbeReasonAuthFailed:
+		return true
+	case ComponentProbeReasonFailed:
+		return true
+	case ComponentProbeReasonInvalid:
+		return true
+	case ComponentProbeReasonNotFound:
+		return true
+	case ComponentProbeReasonTimeout:
+		return true
+	case ComponentProbeReasonUnreachable:
+		return true
+	case ComponentProbeReasonUntrusted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComponentProbeResult.
+const (
+	ComponentProbeResultFailed ComponentProbeResult = "failed"
+	ComponentProbeResultReady  ComponentProbeResult = "ready"
+)
+
+// Valid indicates whether the value is a known member of the ComponentProbeResult enum.
+func (e ComponentProbeResult) Valid() bool {
+	switch e {
+	case ComponentProbeResultFailed:
+		return true
+	case ComponentProbeResultReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComponentState.
+const (
+	ComponentStateFailed  ComponentState = "failed"
+	ComponentStateReady   ComponentState = "ready"
+	ComponentStateWaiting ComponentState = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the ComponentState enum.
+func (e ComponentState) Valid() bool {
+	switch e {
+	case ComponentStateFailed:
+		return true
+	case ComponentStateReady:
+		return true
+	case ComponentStateWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComponentStepName.
+const (
+	ComponentStepNameApproved    ComponentStepName = "approved"
+	ComponentStepNameImagePulled ComponentStepName = "imagePulled"
+	ComponentStepNameReady       ComponentStepName = "ready"
+	ComponentStepNameRegistered  ComponentStepName = "registered"
+	ComponentStepNameRunning     ComponentStepName = "running"
+	ComponentStepNameScheduled   ComponentStepName = "scheduled"
+)
+
+// Valid indicates whether the value is a known member of the ComponentStepName enum.
+func (e ComponentStepName) Valid() bool {
+	switch e {
+	case ComponentStepNameApproved:
+		return true
+	case ComponentStepNameImagePulled:
+		return true
+	case ComponentStepNameReady:
+		return true
+	case ComponentStepNameRegistered:
+		return true
+	case ComponentStepNameRunning:
+		return true
+	case ComponentStepNameScheduled:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComponentStepResult.
+const (
+	ComponentStepResultDone       ComponentStepResult = "done"
+	ComponentStepResultFailed     ComponentStepResult = "failed"
+	ComponentStepResultNotReached ComponentStepResult = "notReached"
+)
+
+// Valid indicates whether the value is a known member of the ComponentStepResult enum.
+func (e ComponentStepResult) Valid() bool {
+	switch e {
+	case ComponentStepResultDone:
+		return true
+	case ComponentStepResultFailed:
+		return true
+	case ComponentStepResultNotReached:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ConditionStatus.
 const (
 	False   ConditionStatus = "False"
@@ -782,6 +932,48 @@ func (e DependencyTestResultReason) Valid() bool {
 	case DependencyUnreachable:
 		return true
 	case DependencyUntrusted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeploymentNodeGroup.
+const (
+	GroupIlm DeploymentNodeGroup = "ilm"
+)
+
+// Valid indicates whether the value is a known member of the DeploymentNodeGroup enum.
+func (e DeploymentNodeGroup) Valid() bool {
+	switch e {
+	case GroupIlm:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeploymentNodeKind.
+const (
+	NodeConnector DeploymentNodeKind = "connector"
+	NodeEdge      DeploymentNodeKind = "edge"
+	NodeIlm       DeploymentNodeKind = "ilm"
+	NodeOperator  DeploymentNodeKind = "operator"
+	NodeService   DeploymentNodeKind = "service"
+)
+
+// Valid indicates whether the value is a known member of the DeploymentNodeKind enum.
+func (e DeploymentNodeKind) Valid() bool {
+	switch e {
+	case NodeConnector:
+		return true
+	case NodeEdge:
+		return true
+	case NodeIlm:
+		return true
+	case NodeOperator:
+		return true
+	case NodeService:
 		return true
 	default:
 		return false
@@ -1868,6 +2060,21 @@ func (e PostClusterNodeActionParamsAction) Valid() bool {
 	}
 }
 
+// Defines values for GetDeploymentParamsXBackgroundRefresh.
+const (
+	GetDeploymentParamsXBackgroundRefreshN1 GetDeploymentParamsXBackgroundRefresh = "1"
+)
+
+// Valid indicates whether the value is a known member of the GetDeploymentParamsXBackgroundRefresh enum.
+func (e GetDeploymentParamsXBackgroundRefresh) Valid() bool {
+	switch e {
+	case GetDeploymentParamsXBackgroundRefreshN1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetHsmParamsXBackgroundRefresh.
 const (
 	GetHsmParamsXBackgroundRefreshN1 GetHsmParamsXBackgroundRefresh = "1"
@@ -2129,7 +2336,7 @@ type ApplianceSettingsTlsSource string
 type AuditEntry struct {
 	Action AuditEntryAction `json:"action"`
 
-	// Details What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and `solver`, and the HSM `profiles` a change added, changed or removed; never a token, certificate, key, passphrase or PIN.
+	// Details What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and `solver`, and the HSM `profiles` a change added, changed or removed, and the `component` whose details or log were viewed with the log's `pod`, `container`, `previous` and `lines`; never a token, certificate, key, passphrase or PIN, nor what a viewed component holds.
 	Details *map[string]string `json:"details,omitempty"`
 
 	// Paths The Appliance fields the request changed, as JSON paths; never their values.
@@ -2554,6 +2761,152 @@ type ClusterState struct {
 	Replacing *string `json:"replacing,omitempty"`
 }
 
+// ComponentCondition defines model for ComponentCondition.
+type ComponentCondition struct {
+	// Message Scrubbed.
+	Message *string                  `json:"message,omitempty"`
+	Reason  *string                  `json:"reason,omitempty"`
+	Status  ComponentConditionStatus `json:"status"`
+	Type    string                   `json:"type"`
+}
+
+// ComponentConditionStatus defines model for ComponentCondition.Status.
+type ComponentConditionStatus string
+
+// ComponentContainer defines model for ComponentContainer.
+type ComponentContainer struct {
+	LastTermination *ComponentTermination `json:"lastTermination,omitempty"`
+	Name            string                `json:"name"`
+	Ready           bool                  `json:"ready"`
+	Restarts        int32                 `json:"restarts"`
+}
+
+// ComponentDetails defines model for ComponentDetails.
+type ComponentDetails struct {
+	// Events The events of the last hour, newest first, grouped by reason and message.
+	Events []ComponentEvent `json:"events"`
+
+	// EventsTruncated More groups of events exist than are listed.
+	EventsTruncated bool `json:"eventsTruncated"`
+
+	// Ilm ILM's view of a connector.
+	Ilm  *ComponentILM  `json:"ilm,omitempty"`
+	Node DeploymentNode `json:"node"`
+	Pods []ComponentPod `json:"pods"`
+
+	// PodsTruncated More pods exist than are listed.
+	PodsTruncated bool `json:"podsTruncated"`
+
+	// Probe The check of an external service with its saved settings.
+	Probe *ComponentProbe `json:"probe,omitempty"`
+
+	// Steps The steps of the worst of the component's pods, in order; empty for an external service.
+	Steps []ComponentStep `json:"steps"`
+}
+
+// ComponentEvent defines model for ComponentEvent.
+type ComponentEvent struct {
+	Count int32 `json:"count"`
+
+	// Message Scrubbed and cut at 512 characters.
+	Message string `json:"message"`
+	Reason  string `json:"reason"`
+
+	// Time The time of the newest event of the group.
+	Time time.Time `json:"time"`
+	Type string    `json:"type"`
+}
+
+// ComponentILM ILM's view of a connector.
+type ComponentILM struct {
+	// Conditions The conditions of the operator's Connector resource, for a connector the operator registers.
+	Conditions *[]ComponentCondition `json:"conditions,omitempty"`
+
+	// NoAnswerSince The start of the manager, set when it has recorded neither a refusal nor a listing of the connector since.
+	NoAnswerSince *time.Time `json:"noAnswerSince,omitempty"`
+
+	// Refusal ILM's last refusal to register or reconnect the connector.
+	Refusal *ComponentRefusal `json:"refusal,omitempty"`
+
+	// Status The status ILM lists the connector under, such as `connected`, `waitingForApproval` or `offline`, or `notListed`.
+	Status string `json:"status"`
+
+	// StatusTime When the manager first saw ILM list the connector under its status.
+	StatusTime *time.Time `json:"statusTime,omitempty"`
+}
+
+// ComponentLog defines model for ComponentLog.
+type ComponentLog struct {
+	Container string `json:"container"`
+
+	// Lines The newest lines, oldest first, scrubbed; a line longer than 2 KiB is cut with `…`.
+	Lines    []string `json:"lines"`
+	Pod      string   `json:"pod"`
+	Previous bool     `json:"previous"`
+
+	// Since The time of the oldest line shown, when known.
+	Since *time.Time `json:"since,omitempty"`
+
+	// Truncated Older lines were dropped.
+	Truncated bool `json:"truncated"`
+}
+
+// ComponentPod defines model for ComponentPod.
+type ComponentPod struct {
+	Containers []ComponentContainer `json:"containers"`
+	Name       string               `json:"name"`
+	Node       string               `json:"node"`
+	Phase      string               `json:"phase"`
+	Restarts   int32                `json:"restarts"`
+}
+
+// ComponentProbe The check of an external service with its saved settings.
+type ComponentProbe struct {
+	Host string `json:"host"`
+
+	// Reason A fixed reason, set only when the check failed; the error text of the service is never passed on.
+	Reason *ComponentProbeReason `json:"reason,omitempty"`
+	Result ComponentProbeResult  `json:"result"`
+	Time   time.Time             `json:"time"`
+}
+
+// ComponentProbeReason A fixed reason, set only when the check failed; the error text of the service is never passed on.
+type ComponentProbeReason string
+
+// ComponentProbeResult defines model for ComponentProbe.Result.
+type ComponentProbeResult string
+
+// ComponentRefusal ILM's last refusal to register or reconnect the connector.
+type ComponentRefusal struct {
+	// Answer ILM's answer, its `message` when it is ILM's JSON error, scrubbed and cut at 1 KiB.
+	Answer          *string `json:"answer,omitempty"`
+	AnswerTruncated bool    `json:"answerTruncated"`
+	HttpStatus      int     `json:"httpStatus"`
+
+	// Reason A fixed reason.
+	Reason string    `json:"reason"`
+	Time   time.Time `json:"time"`
+}
+
+// ComponentState defines model for ComponentState.
+type ComponentState string
+
+// ComponentStep defines model for ComponentStep.
+type ComponentStep struct {
+	// Name Connectors go on after `ready` to `registered` and `approved`.
+	Name   ComponentStepName   `json:"name"`
+	Result ComponentStepResult `json:"result"`
+
+	// Time When the step was done or failed, when known.
+	Time *time.Time `json:"time,omitempty"`
+}
+
+// ComponentStepName Connectors go on after `ready` to `registered` and `approved`.
+type ComponentStepName string
+
+// ComponentStepResult defines model for ComponentStep.Result.
+type ComponentStepResult string
+
 // ComponentTagWarning defines model for ComponentTagWarning.
 type ComponentTagWarning struct {
 	Component string `json:"component"`
@@ -2561,6 +2914,13 @@ type ComponentTagWarning struct {
 
 	// Warning `tagMatchesNoNode` when no node has the connector's node tag, so that the connector cannot start; `tagMatchesOneNode` when only one node of a cluster of several has it, so that the connector stops with that node.
 	Warning TagWarning `json:"warning"`
+}
+
+// ComponentTermination defines model for ComponentTermination.
+type ComponentTermination struct {
+	ExitCode int32     `json:"exitCode"`
+	Reason   string    `json:"reason"`
+	Time     time.Time `json:"time"`
 }
 
 // Condition defines model for Condition.
@@ -2704,6 +3064,46 @@ type DependencyTestResult struct {
 
 // DependencyTestResultReason A fixed reason; the error text of the dependency is never passed on. `notFound` is an issuer without a discovery document or a virtual host the broker refuses. For a database under verify-full, `authFailed` may also be a certificate that does not verify, which PostgreSQL's client reports alike: the test opens one session in the chosen mode and never sends the credentials with less verification. `untrusted` is a server certificate the CA does not sign or that does not name the host; `invalid` is an answer that is not the dependency's protocol or a discovery document that does not match the issuer.
 type DependencyTestResultReason string
+
+// Deployment defines model for Deployment.
+type Deployment struct {
+	Edges []DeploymentEdge `json:"edges"`
+	Nodes []DeploymentNode `json:"nodes"`
+}
+
+// DeploymentEdge A component, `from`, that needs another, `to`.
+type DeploymentEdge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// DeploymentNode defines model for DeploymentNode.
+type DeploymentNode struct {
+	// BlockedBy The id of the first failed node a waiting node depends on.
+	BlockedBy   *string `json:"blockedBy,omitempty"`
+	DisplayName string  `json:"displayName"`
+
+	// External A service the platform uses but does not run; it has no pods.
+	External bool `json:"external"`
+
+	// Group Set on the rows of the `ilm` node, whose state is the worst of its rows.
+	Group *DeploymentNodeGroup `json:"group,omitempty"`
+	Id    string               `json:"id"`
+	Kind  DeploymentNodeKind   `json:"kind"`
+
+	// Problem A fixed text, set only for a failed node.
+	Problem *string `json:"problem,omitempty"`
+
+	// Since The time of the last change of state, when known.
+	Since *time.Time     `json:"since,omitempty"`
+	State ComponentState `json:"state"`
+}
+
+// DeploymentNodeGroup Set on the rows of the `ilm` node, whose state is the worst of its rows.
+type DeploymentNodeGroup string
+
+// DeploymentNodeKind defines model for DeploymentNode.Kind.
+type DeploymentNodeKind string
 
 // DhcpSettings defines model for DhcpSettings.
 type DhcpSettings struct {
@@ -3818,6 +4218,9 @@ type Status struct {
 	Cluster    *StatusCluster `json:"cluster,omitempty"`
 	Conditions []Condition    `json:"conditions"`
 
+	// Connectors The chosen catalogue connectors, each with its state; empty before the platform is chosen.
+	Connectors []StatusConnector `json:"connectors"`
+
 	// DataVolume The size and free space of the data volume; absent while the manager cannot read it.
 	DataVolume *DataVolume `json:"dataVolume,omitempty"`
 
@@ -3862,6 +4265,18 @@ type StatusCluster struct {
 
 	// Voting With two voting nodes, losing either stops the cluster.
 	Voting int `json:"voting"`
+}
+
+// StatusConnector defines model for StatusConnector.
+type StatusConnector struct {
+	DisplayName string `json:"displayName"`
+
+	// Name The catalogue name of the connector, also its id on the deployment map.
+	Name string `json:"name"`
+
+	// Problem A fixed text, set only for a failed connector.
+	Problem *string        `json:"problem,omitempty"`
+	State   ComponentState `json:"state"`
 }
 
 // SupportBundleRequest defines model for SupportBundleRequest.
@@ -4169,6 +4584,30 @@ type GetClusterParamsXBackgroundRefresh string
 
 // PostClusterNodeActionParamsAction defines parameters for PostClusterNodeAction.
 type PostClusterNodeActionParamsAction string
+
+// GetDeploymentParams defines parameters for GetDeployment.
+type GetDeploymentParams struct {
+	// XBackgroundRefresh 1 marks a read the console makes on its own, which does not keep the session from going idle.
+	XBackgroundRefresh *GetDeploymentParamsXBackgroundRefresh `json:"X-Background-Refresh,omitempty"`
+}
+
+// GetDeploymentParamsXBackgroundRefresh defines parameters for GetDeployment.
+type GetDeploymentParamsXBackgroundRefresh string
+
+// GetComponentLogParams defines parameters for GetComponentLog.
+type GetComponentLogParams struct {
+	// Pod A pod of the component, as its details list it.
+	Pod string `form:"pod" json:"pod"`
+
+	// Container A container of that pod.
+	Container string `form:"container" json:"container"`
+
+	// Previous The log of the container's previous run, which holds the cause of a crash.
+	Previous *bool `form:"previous,omitempty" json:"previous,omitempty"`
+
+	// Lines The maximum number of newest lines.
+	Lines *int `form:"lines,omitempty" json:"lines,omitempty"`
+}
 
 // GetHsmParams defines parameters for GetHsm.
 type GetHsmParams struct {
@@ -4573,6 +5012,15 @@ type ServerInterface interface {
 	// PostClusterShutdown Shut the whole cluster down
 	// (POST /cluster/shutdown)
 	PostClusterShutdown(w http.ResponseWriter, r *http.Request)
+	// GetDeployment The map of the platform's components and their states
+	// (GET /deployment)
+	GetDeployment(w http.ResponseWriter, r *http.Request, params GetDeploymentParams)
+	// GetComponent The details of a component
+	// (GET /deployment/components/{id})
+	GetComponent(w http.ResponseWriter, r *http.Request, id string)
+	// GetComponentLog The newest lines of the log of one of a component's containers
+	// (GET /deployment/components/{id}/log)
+	GetComponentLog(w http.ResponseWriter, r *http.Request, id string, params GetComponentLogParams)
 	// GetHsm The HSM profiles
 	// (GET /hsm)
 	GetHsm(w http.ResponseWriter, r *http.Request, params GetHsmParams)
@@ -5473,6 +5921,154 @@ func (siw *ServerInterfaceWrapper) PostClusterShutdown(w http.ResponseWriter, r 
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PostClusterShutdown(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDeployment operation middleware
+func (siw *ServerInterfaceWrapper) GetDeployment(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetDeploymentParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "X-Background-Refresh" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Background-Refresh")]; found {
+		var XBackgroundRefresh GetDeploymentParamsXBackgroundRefresh
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-Background-Refresh", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Background-Refresh", valueList[0], &XBackgroundRefresh, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-Background-Refresh", Err: err})
+			return
+		}
+
+		params.XBackgroundRefresh = &XBackgroundRefresh
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDeployment(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetComponent operation middleware
+func (siw *ServerInterfaceWrapper) GetComponent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetComponent(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetComponentLog operation middleware
+func (siw *ServerInterfaceWrapper) GetComponentLog(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetComponentLogParams
+
+	// ------------- Required query parameter "pod" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "pod", r.URL.Query(), &params.Pod, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pod"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pod", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "container" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "container", r.URL.Query(), &params.Container, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "container"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "container", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "previous" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "previous", r.URL.Query(), &params.Previous, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "previous"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "previous", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "lines" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "lines", r.URL.Query(), &params.Lines, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "lines"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "lines", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetComponentLog(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6907,6 +7503,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/updates/system", wrapper.PostUpdatesSystem)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/updates/rollback", wrapper.PostUpdatesRollback)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/updates/notes/{kind}/{version}", wrapper.GetUpdateNotes)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/deployment", wrapper.GetDeployment)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/deployment/components/{id}", wrapper.GetComponent)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/deployment/components/{id}/log", wrapper.GetComponentLog)
 
 	return m
 }
@@ -9343,6 +9942,157 @@ func (response PostClusterShutdown503JSONResponse) VisitPostClusterShutdownRespo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDeploymentRequestObject struct {
+	Params GetDeploymentParams
+}
+
+type GetDeploymentResponseObject interface {
+	VisitGetDeploymentResponse(w http.ResponseWriter) error
+}
+
+type GetDeployment200JSONResponse Deployment
+
+func (response GetDeployment200JSONResponse) VisitGetDeploymentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDeployment401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetDeployment401JSONResponse) VisitGetDeploymentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetComponentRequestObject struct {
+	Id string `json:"id"`
+}
+
+type GetComponentResponseObject interface {
+	VisitGetComponentResponse(w http.ResponseWriter) error
+}
+
+type GetComponent200JSONResponse ComponentDetails
+
+func (response GetComponent200JSONResponse) VisitGetComponentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetComponent401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetComponent401JSONResponse) VisitGetComponentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetComponent404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetComponent404JSONResponse) VisitGetComponentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetComponentLogRequestObject struct {
+	Id     string `json:"id"`
+	Params GetComponentLogParams
+}
+
+type GetComponentLogResponseObject interface {
+	VisitGetComponentLogResponse(w http.ResponseWriter) error
+}
+
+type GetComponentLog200JSONResponse ComponentLog
+
+func (response GetComponentLog200JSONResponse) VisitGetComponentLogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetComponentLog400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetComponentLog400JSONResponse) VisitGetComponentLogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetComponentLog401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetComponentLog401JSONResponse) VisitGetComponentLogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetComponentLog404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetComponentLog404JSONResponse) VisitGetComponentLogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -13977,6 +14727,15 @@ type StrictServerInterface interface {
 	// PostClusterShutdown Shut the whole cluster down
 	// (POST /cluster/shutdown)
 	PostClusterShutdown(ctx context.Context, request PostClusterShutdownRequestObject) (PostClusterShutdownResponseObject, error)
+	// GetDeployment The map of the platform's components and their states
+	// (GET /deployment)
+	GetDeployment(ctx context.Context, request GetDeploymentRequestObject) (GetDeploymentResponseObject, error)
+	// GetComponent The details of a component
+	// (GET /deployment/components/{id})
+	GetComponent(ctx context.Context, request GetComponentRequestObject) (GetComponentResponseObject, error)
+	// GetComponentLog The newest lines of the log of one of a component's containers
+	// (GET /deployment/components/{id}/log)
+	GetComponentLog(ctx context.Context, request GetComponentLogRequestObject) (GetComponentLogResponseObject, error)
 	// GetHsm The HSM profiles
 	// (GET /hsm)
 	GetHsm(ctx context.Context, request GetHsmRequestObject) (GetHsmResponseObject, error)
@@ -15143,6 +15902,85 @@ func (sh *strictHandler) PostClusterShutdown(w http.ResponseWriter, r *http.Requ
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PostClusterShutdownResponseObject); ok {
 		if err := validResponse.VisitPostClusterShutdownResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDeployment operation middleware
+func (sh *strictHandler) GetDeployment(w http.ResponseWriter, r *http.Request, params GetDeploymentParams) {
+	var request GetDeploymentRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetDeployment(ctx, request.(GetDeploymentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDeployment")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDeploymentResponseObject); ok {
+		if err := validResponse.VisitGetDeploymentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetComponent operation middleware
+func (sh *strictHandler) GetComponent(w http.ResponseWriter, r *http.Request, id string) {
+	var request GetComponentRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetComponent(ctx, request.(GetComponentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetComponent")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetComponentResponseObject); ok {
+		if err := validResponse.VisitGetComponentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetComponentLog operation middleware
+func (sh *strictHandler) GetComponentLog(w http.ResponseWriter, r *http.Request, id string, params GetComponentLogParams) {
+	var request GetComponentLogRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetComponentLog(ctx, request.(GetComponentLogRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetComponentLog")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetComponentLogResponseObject); ok {
+		if err := validResponse.VisitGetComponentLogResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

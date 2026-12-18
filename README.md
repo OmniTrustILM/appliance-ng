@@ -502,6 +502,24 @@ create a new one. A bundle is not copied to the other nodes of a cluster, so it 
 the active manager.
 Send the downloaded file to OmniTrust support, for example with your support request.
 
+### Deployment page
+
+The Deployment page shows the platform as a map of its components, each with its state: Traefik, the ILM box with one
+row per ILM program (core, auth, scheduler, API gateway, frontend, OPA policies and, with the managed database,
+PgBouncer), PostgreSQL, RabbitMQ, Keycloak, the ILM operator and the connectors, including HSM connectors. A list view
+shows the same components. A PostgreSQL, RabbitMQ or Keycloak that is external is marked "external". Its state comes
+from a probe with the saved settings, run at most once a minute.
+
+Select a component, or a row of the ILM box, to open its panel: the steps it went through (for a connector, up to
+registration and approval in ILM), its pods, its recent events, ILM's answer when it refused the registration, and the
+last lines of a container's log. The page is read-only. Free text in events, ILM's answer and logs passes through the
+same scrubber as the support bundle.
+
+The log shows the newest 200 lines and can show up to 1000. For older lines and more detail, create a support bundle.
+
+Opening a panel is recorded in the audit log as `component-details-view` and reading a log as `component-log-view`. The
+audit log never holds the content. Loading the page itself is not recorded.
+
 ### Audit export
 
 The audit page has an "Export" button. The dialog "Export audit log" asks for "From" and "To" and a "Format": "JSON

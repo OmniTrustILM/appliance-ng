@@ -77,7 +77,7 @@ func TestArchiveScrubsAndRecords(t *testing.T) {
 }
 
 func TestArchiveCutsKeepsTail(t *testing.T) {
-	line := strings.Repeat("x", 99) + "\n"
+	line := "INFO " + strings.Repeat("x", 94) + "\n"
 	data := "first line\n" + strings.Repeat(line, 120000) + "last line\n"
 	if len(data) <= 11<<20 {
 		t.Fatalf("input too small: %d", len(data))
@@ -98,7 +98,7 @@ func TestArchiveCutsKeepsTail(t *testing.T) {
 	if !strings.HasSuffix(got, "last line\n") || strings.Contains(got, "first line") {
 		t.Fatal("did not keep the tail")
 	}
-	if got[0] != 'x' || !strings.HasPrefix(got, line[:99]) {
+	if !strings.HasPrefix(got, line) {
 		t.Fatal("cut is not at a line boundary")
 	}
 	if rec := record(t, m, "pod.log"); !rec.Truncated || rec.SizeBytes != int64(len(got)) {
@@ -232,17 +232,17 @@ func TestArchiveScrubsBeforeCut(t *testing.T) {
 func TestArchiveScrubsHeadlessKeyInInput(t *testing.T) {
 	var buf bytes.Buffer
 	a := NewArchive(&buf, "bundle", NewScrubber(nil))
-	if err := a.AddLog("pod.log", []byte(pemBody+"\n-----END PRIVATE KEY-----\nnext\n"), nil, true); err != nil {
+	if err := a.AddLog("pod.log", []byte(pemBody+"\n-----END PRIVATE KEY-----\nINFO next\n"), nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Close(Manifest{}); err != nil {
 		t.Fatal(err)
 	}
 	files, m := readArchive(t, buf.Bytes())
-	if got := files["bundle/pod.log"]; strings.Contains(got, pemBody) || !strings.Contains(got, "next") {
+	if got := files["bundle/pod.log"]; got != "INFO next\n" {
 		t.Fatalf("unexpected content %q", got)
 	}
-	if rec := record(t, m, "pod.log"); rec.Redactions != 1 {
+	if rec := record(t, m, "pod.log"); !rec.Truncated {
 		t.Fatalf("unexpected record %+v", rec)
 	}
 }
@@ -338,10 +338,45 @@ func TestArchiveKeepsLargeNonLogFilesWhole(t *testing.T) {
 	}
 }
 
-func TestDropPartialFirstLineDropsTheIndentedLinesAfterIt(t *testing.T) {
-	in := "ST-ONE\n  SECOND\n\tTHIRD\nnext: kept\n  indented kept\n"
-	if got, want := string(dropPartialFirstLine([]byte(in))), "next: kept\n  indented kept\n"; got != want {
-		t.Errorf("dropPartialFirstLine(%q) = %q, want %q", in, got, want)
+func TestDropPartialFirstLineKeepsFromTheFirstRecordStart(t *testing.T) {
+	kept := []string{
+		"2026-12-17T12:00:00Z kept\n", "2026-12-17 12:00:00,123 INFO kept\n", "[2026-12-17 12:00:00] kept\n",
+		"I1217 12:00:00.000000 1 kept.go:1] kept\n", "INFO kept\n", "[INFO] kept\n", "[ warn ] kept\n", "ERROR: kept\n",
+		"time=\"2026-12-17T12:00:00Z\" level=info msg=kept\n", "level=info msg=kept\n",
+		"{\"level\":\"info\",\"msg\":\"kept\"}\n", "{\"@timestamp\":\"2026-12-17T12:00:00Z\"}\n",
+	}
+	for _, record := range kept {
+		in := "ST-ONE\n" + record + "  indented kept\n\"quoted\" kept\n"
+		if got, want := string(DropPartialFirstLine([]byte(in))), record+"  indented kept\n\"quoted\" kept\n"; got != want {
+			t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+	dropped := []string{
+		"  SECOND\n\tTHIRD\n", "next: x\n", "\"ARRAYSECRET\",\n42,\nnull\n", "{\n\"password\": \"x\"\n},\n],\n",
+		"{\"value\":\"LASTSECRET\"}\n\n]}\n", "{\"value\":\"FIRSTSECRET\"}\n,\n", "[123456, \"NESTEDSECRET\"],\n[],\n",
+		"{\"msg\": \"no time\"}\n", "[\"INFO\"]\n", "information\n", "[42 apples]\n", "2026-12-17\n",
+		"  INFO ORPHANED_VALUE_492\n",
+		"{\"level\":\"info\",\"value\":\"ORPHAN_SECRET_492\"}\n\n \n,\n", "{\"ts\":1,\"value\":\"ORPHAN\"}\n\t]}\n", "\t2026-12-17T12:00:00Z x\n", "  {\"level\":\"info\"}\n",
+	}
+	for _, partial := range dropped {
+		in := "ST-ONE\n" + partial + "[INFO] kept\n"
+		if got, want := string(DropPartialFirstLine([]byte(in))), "[INFO] kept\n"; got != want {
+			t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+		}
+		if got := DropPartialFirstLine([]byte("ST-ONE\n" + partial)); len(got) != 0 {
+			t.Errorf("DropPartialFirstLine of %q with no record start kept %q", partial, got)
+		}
+	}
+}
+
+func TestDropPartialFirstLineIsLinearInBlankLines(t *testing.T) {
+	in := append([]byte("ST-ONE\n"), bytes.Repeat([]byte("\n"), 1<<20)...)
+	start := time.Now()
+	if got := DropPartialFirstLine(in); len(got) != 0 {
+		t.Errorf("DropPartialFirstLine of blank lines kept %d bytes", len(got))
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("DropPartialFirstLine of 1 MiB of blank lines took %v", elapsed)
 	}
 }
 

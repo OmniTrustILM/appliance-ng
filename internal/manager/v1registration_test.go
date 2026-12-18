@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/diagnostics"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 )
@@ -41,6 +42,8 @@ type fakeConnectorsEdge struct {
 	// createStatus and reconnectStatus, when set, are the statuses the edge answers a create and a reconnect with.
 	createStatus    int
 	reconnectStatus int
+	// createAnswer, when set, is the body of a refused create.
+	createAnswer string
 	// delay is how long the edge takes to answer.
 	delay time.Duration
 }
@@ -63,7 +66,11 @@ func newFakeConnectorsEdge(t *testing.T, connectors ...ilmclient.Connector) *fak
 		case http.MethodPost:
 			if e.createStatus != 0 {
 				w.WriteHeader(e.createStatus)
-				_, _ = w.Write([]byte(`["Connector Email Notification Provider already exists"]`))
+				answer := `["Connector Email Notification Provider already exists"]`
+				if e.createAnswer != "" {
+					answer = e.createAnswer
+				}
+				_, _ = w.Write([]byte(answer))
 				return
 			}
 			var body map[string]string
@@ -472,7 +479,7 @@ func TestOfflineV2ConnectorILMReachesIsReachable(t *testing.T) {
 func TestOfflineConnectorsAreTheOnesFailedAsUnreachable(t *testing.T) {
 	states := []v1alpha1.ConnectorState{
 		{Name: "a", State: connectorStateFailed, Problem: problemUnreachable},
-		{Name: "b", State: connectorStateFailed, Problem: problemCrashLoop},
+		{Name: "b", State: connectorStateFailed, Problem: "the connector keeps restarting; see its log"},
 		{Name: "c", State: connectorStateReady},
 	}
 	if got := offlineConnectors(states); !slices.Equal(got, []string{"a"}) {
@@ -481,5 +488,86 @@ func TestOfflineConnectorsAreTheOnesFailedAsUnreachable(t *testing.T) {
 	got := withRegistrations(states, registrationOutcome{Reachable: []string{"a"}})
 	if got[0] != (v1alpha1.ConnectorState{Name: "a", State: connectorStateReady}) {
 		t.Errorf("state = %v, want ready without a problem", got[0])
+	}
+}
+
+func TestV1RegistrationRecordsILMRefusal(t *testing.T) {
+	const answer = `{"message":"Connector with the same URL already exists"}`
+	edge := newFakeConnectorsEdge(t, ilmclient.Connector{UUID: "v2", URL: "http://other", Status: "waitingForApproval"})
+	edge.createStatus = http.StatusUnprocessableEntity
+	edge.createAnswer = answer
+	r, _, a := v1Fixture(t, edge, emailName)
+	r.Registrations = diagnostics.NewRegistrations(time.Now())
+
+	r.reconcileV1Registrations(context.Background(), a, running(emailName), nil, true)
+
+	got := r.Registrations.RefusalOf(emailName)
+	if got == nil || got.HTTPStatus != http.StatusUnprocessableEntity || string(got.Answer) != answer {
+		t.Fatalf("RefusalOf = %+v, want 422 with ILM's answer", got)
+	}
+	if l := r.Registrations.ByUUID("v2"); l == nil || l.Status != "waitingForApproval" {
+		t.Errorf("ByUUID(v2) = %+v, want every listed connector recorded", l)
+	}
+}
+
+func TestV1RegistrationConnectedClearsRefusal(t *testing.T) {
+	edge := newFakeConnectorsEdge(t, ilmclient.Connector{UUID: "u1", URL: v1URL(t, emailName), Status: "connected"})
+	r, _, a := v1Fixture(t, edge, emailName)
+	r.Registrations = diagnostics.NewRegistrations(time.Now())
+	r.Registrations.Failed(emailName, &ilmclient.Error{Status: http.StatusConflict}, time.Now())
+
+	r.reconcileV1Registrations(context.Background(), a, running(emailName), nil, true)
+
+	if got := r.Registrations.RefusalOf(emailName); got != nil {
+		t.Errorf("RefusalOf = %+v, want cleared once connected", got)
+	}
+	if l := r.Registrations.ByURL(v1URL(t, emailName)); l == nil || l.FirstConnected == nil {
+		t.Errorf("ByURL = %+v, want the connected listing", l)
+	}
+}
+
+func TestV1RegistrationListedPendingClearsRefusal(t *testing.T) {
+	edge := newFakeConnectorsEdge(t, ilmclient.Connector{UUID: "u1", URL: v1URL(t, emailName), Status: "waitingForApproval"})
+	r, _, a := v1Fixture(t, edge, emailName)
+	r.Registrations = diagnostics.NewRegistrations(time.Now())
+	r.Registrations.Failed(emailName, &ilmclient.Error{Status: http.StatusConflict}, time.Now())
+
+	r.reconcileV1Registrations(context.Background(), a, running(emailName), nil, true)
+
+	if got := r.Registrations.RefusalOf(emailName); got != nil {
+		t.Errorf("RefusalOf = %+v, want cleared once ILM lists it as waiting for approval", got)
+	}
+}
+
+func TestV1RegistrationTransientFailureKeepsRefusal(t *testing.T) {
+	edge := newFakeConnectorsEdge(t)
+	edge.createStatus = http.StatusInternalServerError
+	r, _, a := v1Fixture(t, edge, emailName)
+	r.Registrations = diagnostics.NewRegistrations(time.Now())
+	r.Registrations.Failed(emailName, &ilmclient.Error{Status: http.StatusConflict}, time.Now())
+
+	r.reconcileV1Registrations(context.Background(), a, running(emailName), nil, true)
+
+	if got := r.Registrations.RefusalOf(emailName); got == nil {
+		t.Error("RefusalOf = nil, want the refusal kept while ILM does not list the connector")
+	}
+}
+
+// A refused reconnect is recorded with its status; a transient failure is not a refusal.
+func TestV1RegistrationRecordsRefusedReconnect(t *testing.T) {
+	for status, recorded := range map[int]bool{http.StatusConflict: true, http.StatusInternalServerError: false} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			edge := newFakeConnectorsEdge(t, ilmclient.Connector{UUID: "u1", URL: v1URL(t, emailName), Status: "offline"})
+			edge.reconnectStatus = status
+			r, _, a := v1Fixture(t, edge, emailName)
+			r.Registrations = diagnostics.NewRegistrations(time.Now())
+
+			r.reconcileV1Registrations(context.Background(), a, running(emailName), nil, true)
+
+			got := r.Registrations.RefusalOf(emailName)
+			if recorded && (got == nil || got.HTTPStatus != status) || !recorded && got != nil {
+				t.Errorf("RefusalOf = %+v, want recorded %v", got, recorded)
+			}
+		})
 	}
 }

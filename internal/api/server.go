@@ -23,6 +23,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/auth"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup"
 	"github.com/OmniTrustILM/appliance-ng/internal/backup/target"
+	"github.com/OmniTrustILM/appliance-ng/internal/diagnostics"
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/keycloak"
@@ -31,6 +32,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/release"
 	"github.com/OmniTrustILM/appliance-ng/internal/restore"
 	"github.com/OmniTrustILM/appliance-ng/internal/storage"
+	"github.com/OmniTrustILM/appliance-ng/internal/support"
 	"github.com/OmniTrustILM/appliance-ng/internal/talos"
 	"github.com/OmniTrustILM/appliance-ng/internal/update"
 )
@@ -142,6 +144,12 @@ type Deps struct {
 	// LogShipping reports how log forwarding goes and sends test records; without it destinations show as pending
 	// and cannot be tested.
 	LogShipping LogShipping
+	// SupportKube returns the view-only identity the details and logs of a component are read with, and Known the
+	// appliance's secret values they are scrubbed of; without both they cannot be read.
+	SupportKube func(context.Context) (support.KubeSource, error)
+	Known       func(context.Context) ([][]byte, error)
+	// Registrations is what the registration passes learned of the connectors in ILM; nil knows nothing.
+	Registrations *diagnostics.Registrations
 }
 
 // Server serves the manager's API under auth.APIBase.
@@ -187,6 +195,10 @@ type Server struct {
 	adminPasswordMu sync.Mutex
 	// keycloakClient calls the managed Keycloak.
 	keycloakClient *http.Client
+	// probes keeps the last check of each external service of the deployment map.
+	probes probeCache
+	// readLog is diagnostics.ReadLog; tests replace it.
+	readLog func(ctx context.Context, kube kubernetes.Interface, req diagnostics.LogRequest, s *support.Scrubber) (diagnostics.Log, error)
 }
 
 // NewServer returns the API server on deps.
@@ -204,6 +216,7 @@ func NewServer(deps Deps) *Server {
 		sendMail:       mail.SendTest,
 		checkSpace:     storage.Check,
 		keycloakClient: keycloak.HTTPClient(),
+		readLog:        diagnostics.ReadLog,
 	}
 	s.identityClient, s.openBroker = s.identityHTTPClient, dialBroker
 	return s
@@ -311,6 +324,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(route(http.MethodPost, updatesPath+"/platform"), change(AuditEntryActionPlatformUpdateStart))
 	mux.Handle(route(http.MethodPost, updatesPath+"/system"), change(AuditEntryActionSystemUpdateStart))
 	mux.Handle(route(http.MethodPost, updatesRollbackPath), withWriteDeadline(restoreWorkTimeout+answerMargin, change(AuditEntryActionPlatformRollbackStart)))
+	// The details of an external service check it, as a dependency test does.
+	mux.Handle(route(http.MethodGet, componentPath), withWriteDeadline(dependencyTestTimeout+answerMargin, change(AuditEntryActionComponentDetailsView)))
+	mux.Handle(route(http.MethodGet, componentPath+"/log"), withWriteDeadline(logReadTimeout+answerMargin, change(AuditEntryActionComponentLogView)))
 	mux.Handle(auth.BasePath+"/api/", protected)
 	return withRequest(mux)
 }

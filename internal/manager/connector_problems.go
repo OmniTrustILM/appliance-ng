@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/OmniTrustILM/appliance-ng/api/v1alpha1"
+	"github.com/OmniTrustILM/appliance-ng/internal/diagnostics"
 	"github.com/OmniTrustILM/appliance-ng/internal/platform"
 )
 
@@ -26,13 +27,8 @@ const (
 
 // Problems of a Connector. They are fixed texts: the operator's and the pods' messages stay out of the Appliance.
 const (
-	problemImagePull      = "the image cannot be pulled; check the registry credentials and the proxy"
-	problemCrashLoop      = "the connector keeps restarting; see its log"
-	problemOutOfMemory    = "the connector ran out of memory"
-	problemNotScheduled   = "the connector cannot be scheduled"
-	problemMissingConfig  = "a Secret or setting the connector needs is missing"
-	problemRegistration   = "ILM refused the registration"
-	problemUnreachable    = "ILM cannot reach the connector"
+	problemRegistration   = diagnostics.ProblemRegistration
+	problemUnreachable    = diagnostics.ProblemUnreachable
 	problemOperatorFailed = "the operator reports the connector as failed"
 )
 
@@ -108,7 +104,7 @@ func connectorProblem(c *otilm.Connector, pods []corev1.Pod) string {
 	if connectorReady(c) {
 		return ""
 	}
-	if problem := podProblem(pods); problem != "" {
+	if problem := diagnostics.PodProblem(pods, "connector"); problem != "" {
 		return problem
 	}
 	if r := c.Status.Registration; r != nil {
@@ -123,60 +119,6 @@ func connectorProblem(c *otilm.Connector, pods []corev1.Pod) string {
 		return problemOperatorFailed
 	}
 	return ""
-}
-
-// podProblem returns the first problem of the list that any container of the pods shows, init containers included.
-func podProblem(pods []corev1.Pod) string {
-	waiting := func(reasons ...string) bool {
-		return anyContainer(pods, func(s *corev1.ContainerStatus) bool {
-			return s.State.Waiting != nil && slices.Contains(reasons, s.State.Waiting.Reason)
-		})
-	}
-	switch {
-	case waiting("ErrImagePull", "ImagePullBackOff"):
-		return problemImagePull
-	case waiting("CrashLoopBackOff"):
-		return problemCrashLoop
-	case anyContainer(pods, func(s *corev1.ContainerStatus) bool {
-		t := s.LastTerminationState.Terminated
-		return t != nil && t.Reason == "OOMKilled"
-	}):
-		return problemOutOfMemory
-	case anyPod(pods, func(p *corev1.Pod) bool {
-		for _, cond := range p.Status.Conditions {
-			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
-				return true
-			}
-		}
-		return false
-	}):
-		return problemNotScheduled
-	case waiting("CreateContainerConfigError"):
-		return problemMissingConfig
-	}
-	return ""
-}
-
-func anyPod(pods []corev1.Pod, match func(*corev1.Pod) bool) bool {
-	for i := range pods {
-		if match(&pods[i]) {
-			return true
-		}
-	}
-	return false
-}
-
-func anyContainer(pods []corev1.Pod, match func(*corev1.ContainerStatus) bool) bool {
-	return anyPod(pods, func(p *corev1.Pod) bool {
-		for _, statuses := range [][]corev1.ContainerStatus{p.Status.InitContainerStatuses, p.Status.ContainerStatuses} {
-			for i := range statuses {
-				if match(&statuses[i]) {
-					return true
-				}
-			}
-		}
-		return false
-	})
 }
 
 // connectorPods returns the pods of the Deployment of every Connector that is not ready, by Connector name. A

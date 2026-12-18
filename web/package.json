@@ -16,6 +16,7 @@
     "licenses:dev": "npx --yes license-checker-rseidelsohn@5.0.1 --development --summary --onlyAllow 'Apache-2.0;MIT;BSD-2-Clause;BSD-3-Clause;ISC;MPL-2.0;0BSD;CC0-1.0;BlueOak-1.0.0;Python-2.0' --excludePackages 'appliance-console;caniuse-lite'"
   },
   "dependencies": {
+    "@xyflow/react": "13.1.0",
     "openapi-fetch": "0.17.0",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",

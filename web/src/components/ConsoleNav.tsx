@@ -4,6 +4,7 @@ import { cx } from './cx';
 /** The console's pages in menu order; adding a page to the menu is one more entry here. */
 export const consoleLinks = [
   { to: '/', label: 'Dashboard' },
+  { to: '/deployment', label: 'Deployment' },
   { to: '/node', label: 'Node' },
   { to: '/cluster', label: 'Cluster' },
   { to: '/certificate', label: 'Certificate' },
@@ -30,7 +31,7 @@ export function ConsoleNav() {
           <li key={to} className="flex-none">
             <NavLink
               to={to}
-              end
+              end={to === '/'}
               className={({ isActive }) =>
                 cx(
                   'block whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium no-underline',

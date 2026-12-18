@@ -60,6 +60,20 @@ describe('PlatformPage', () => {
     expect(screen.getAllByText(/^(Failed|Starting)$/)).toHaveLength(2);
   });
 
+  it('links a chosen component with a state to its details on the deployment map', async () => {
+    stubApi({
+      'GET /appliance/api/v1/platform': platform([
+        component('scanner', { chosen: true, state: 'failed', problem: 'the image cannot be pulled' }),
+        component('vault', { chosen: true, state: 'ready' }),
+        component('signer', { chosen: true }),
+        component('discovery', { state: 'waiting' }),
+      ]),
+    });
+    open();
+    const links = await screen.findAllByRole('link', { name: 'Details' });
+    expect(links.map((l) => l.getAttribute('href'))).toEqual(['/deployment/scanner', '/deployment/vault']);
+  });
+
   it('disables a private component that needs credentials and links to the registries', async () => {
     stubApi({
       'GET /appliance/api/v1/platform': platform([

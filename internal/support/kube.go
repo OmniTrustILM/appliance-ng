@@ -152,7 +152,7 @@ func listed[L any, T any](what string, list func(context.Context, metav1.ListOpt
 func eventsIn(events []corev1.Event, w Window) []corev1.Event {
 	var inWindow []corev1.Event
 	for _, e := range events {
-		if w.Since == nil || !eventTime(e).Before(*w.Since) {
+		if w.Since == nil || !EventTime(e).Before(*w.Since) {
 			inWindow = append(inWindow, e)
 		}
 	}
@@ -269,8 +269,12 @@ func isCookieHeader(name string) bool {
 	return strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "Set-Cookie")
 }
 
-func eventTime(e corev1.Event) time.Time {
+// EventTime is when an event last happened: the last observation of its series, else its last timestamp, else its
+// event time, else its creation.
+func EventTime(e corev1.Event) time.Time {
 	switch {
+	case e.Series != nil && !e.Series.LastObservedTime.IsZero():
+		return e.Series.LastObservedTime.Time
 	case !e.LastTimestamp.IsZero():
 		return e.LastTimestamp.Time
 	case !e.EventTime.IsZero():
@@ -450,22 +454,8 @@ func (k KubeSource) collectLog(ctx context.Context, a *Archive, w Window, pod co
 		since := metav1.NewTime(*w.Since)
 		opts.SinceTime = &since
 	}
-	// The stream is stopped once it sends nothing for callTimeout, so that a slow but live log is read to its end.
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	idle := time.AfterFunc(callTimeout, func() { cancel(errLogIdle) })
-	defer idle.Stop()
-	stream, err := k.Kube.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, opts).Stream(ctx)
+	tail, truncated, err := ReadLogTail(ctx, k.Kube, pod.Namespace, pod.Name, opts, MaxFileBytes+LogContextBytes)
 	if err != nil {
-		a.Error(name, err)
-		return
-	}
-	defer func() { _ = stream.Close() }()
-	tail, truncated, err := readTail(idleReader{r: stream, idle: idle}, MaxFileBytes+LogContextBytes)
-	if err != nil {
-		if cause := context.Cause(ctx); errors.Is(cause, errLogIdle) {
-			err = cause
-		}
 		a.Error(name, err)
 		return
 	}
@@ -474,6 +464,30 @@ func (k KubeSource) collectLog(ctx context.Context, a *Archive, w Window, pod co
 		return
 	}
 	slog.Debug("support log collected", "log", name, "bytes", len(tail), "truncated", truncated)
+}
+
+// ReadLogTail reads the log of a pod with opts and returns its last limit bytes, and whether it dropped any. The
+// stream is stopped once it sends nothing for callTimeout, so that a slow but live log is read to its end.
+func ReadLogTail(ctx context.Context, kube kubernetes.Interface, ns, pod string, opts *corev1.PodLogOptions, limit int) (
+	tail []byte, truncated bool, err error,
+) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := time.AfterFunc(callTimeout, func() { cancel(errLogIdle) })
+	defer idle.Stop()
+	stream, err := kube.CoreV1().Pods(ns).GetLogs(pod, opts).Stream(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = stream.Close() }()
+	tail, truncated, err = readTail(idleReader{r: stream, idle: idle}, limit)
+	if err != nil {
+		if cause := context.Cause(ctx); errors.Is(cause, errLogIdle) {
+			err = cause
+		}
+		return nil, false, err
+	}
+	return tail, truncated, nil
 }
 
 // errLogIdle stops a log stream that sent nothing for callTimeout.

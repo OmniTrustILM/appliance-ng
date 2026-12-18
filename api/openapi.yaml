@@ -68,6 +68,8 @@ tags:
     description: >-
       The signed system and platform bundles: those found online that are newer than what runs, and those loaded into
       the appliance's registry and data volume from an upload or online.
+  - name: deployment
+    description: The components of the platform, their states and the details and logs that explain them.
 paths:
   /setup/code:
     post:
@@ -3188,6 +3190,120 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/UpdatesUnavailable'
+  /deployment:
+    get:
+      tags: [deployment]
+      operationId: getDeployment
+      summary: The map of the platform's components and their states
+      description: >-
+        The components the platform is installed with, each with its state, and the dependencies between them. The
+        ILM programs are rows of the `ilm` node; edges name `ilm`, never a row.
+      security:
+        - session: []
+      parameters:
+        - name: X-Background-Refresh
+          in: header
+          required: false
+          description: 1 marks a read the console makes on its own, which does not keep the session from going idle.
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: The map.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deployment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /deployment/components/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The id of a node on the map or of an ILM row; the `ilm` node itself has no details.
+        schema:
+          type: string
+    get:
+      tags: [deployment]
+      operationId: getComponent
+      summary: The details of a component
+      description: >-
+        The steps, pods, events and, for a connector, ILM's view of it. An external service has only its probe,
+        which runs again on each read. Every free text is scrubbed of the appliance's secrets. Audited.
+      security:
+        - session: []
+      responses:
+        '200':
+          description: The details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComponentDetails'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /deployment/components/{id}/log:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The id of a node on the map or of an ILM row.
+        schema:
+          type: string
+    get:
+      tags: [deployment]
+      operationId: getComponentLog
+      summary: The newest lines of the log of one of a component's containers
+      description: >-
+        Read once, not streamed; scrubbed of the appliance's secrets. The pod and the container must be the
+        component's. Audited.
+      security:
+        - session: []
+      parameters:
+        - name: pod
+          in: query
+          required: true
+          description: A pod of the component, as its details list it.
+          schema:
+            type: string
+        - name: container
+          in: query
+          required: true
+          description: A container of that pod.
+          schema:
+            type: string
+        - name: previous
+          in: query
+          required: false
+          description: The log of the container's previous run, which holds the cause of a crash.
+          schema:
+            type: boolean
+            default: false
+        - name: lines
+          in: query
+          required: false
+          description: The maximum number of newest lines.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+      responses:
+        '200':
+          description: The log.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComponentLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     session:
@@ -3962,7 +4078,7 @@ components:
           type: string
     Status:
       type: object
-      required: [setup, conditions, versions, rebootRequired, addonSteps]
+      required: [setup, conditions, versions, rebootRequired, addonSteps, connectors]
       properties:
         setup:
           type: string
@@ -4007,6 +4123,25 @@ components:
           description: The components that log at debug level now, the one that ends first first.
           items:
             $ref: '#/components/schemas/DebugLogging'
+        connectors:
+          type: array
+          description: The chosen catalogue connectors, each with its state; empty before the platform is chosen.
+          items:
+            $ref: '#/components/schemas/StatusConnector'
+    StatusConnector:
+      type: object
+      required: [name, displayName, state]
+      properties:
+        name:
+          type: string
+          description: The catalogue name of the connector, also its id on the deployment map.
+        displayName:
+          type: string
+        state:
+          $ref: '#/components/schemas/ComponentState'
+        problem:
+          type: string
+          description: A fixed text, set only for a failed connector.
     DebugComponentName:
       type: string
       enum: [manager, ilm, keycloak]
@@ -4613,7 +4748,8 @@ components:
             node-join, cluster-node-action, cluster-node-tags, cluster-shutdown, node-action, hsm-set, hsm-test,
             hsm-preflight, audit-export, support-bundle-create, support-bundle-download,
             support-bundle-delete, logging-debug-on, logging-debug-off, logging-debug-expire,
-            logging-destination-set, logging-destination-delete, logging-destination-test]
+            logging-destination-set, logging-destination-delete, logging-destination-test, component-details-view,
+            component-log-view]
         result:
           type: string
           enum: [success, failure, denied]
@@ -4630,8 +4766,9 @@ components:
           description: >-
             What an issued or revoked credential grants: its `role`, `name` and `expires`, and for a recovery kit the
             `recipient` public key and the talosconfig's `expires`, and for the ACME certificate its `provider` and
-            `solver`, and the HSM `profiles` a change added, changed or removed; never a token, certificate, key,
-            passphrase or PIN.
+            `solver`, and the HSM `profiles` a change added, changed or removed, and the `component` whose details or
+            log were viewed with the log's `pod`, `container`, `previous` and `lines`; never a token, certificate, key,
+            passphrase or PIN, nor what a viewed component holds.
           additionalProperties:
             type: string
     CertificateInfo:
@@ -6177,3 +6314,262 @@ components:
         confirm:
           type: boolean
           description: Must be true; what the appliance holds now is replaced by the backup.
+    ComponentState:
+      type: string
+      enum: [ready, waiting, failed]
+    Deployment:
+      type: object
+      required: [nodes, edges]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeploymentNode'
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeploymentEdge'
+    DeploymentNode:
+      type: object
+      required: [id, displayName, kind, state, external]
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        kind:
+          type: string
+          enum: [edge, ilm, service, operator, connector]
+          x-enum-varnames: [NodeEdge, NodeIlm, NodeService, NodeOperator, NodeConnector]
+        state:
+          $ref: '#/components/schemas/ComponentState'
+        problem:
+          type: string
+          description: A fixed text, set only for a failed node.
+        blockedBy:
+          type: string
+          description: The id of the first failed node a waiting node depends on.
+        since:
+          type: string
+          format: date-time
+          description: The time of the last change of state, when known.
+        external:
+          type: boolean
+          description: A service the platform uses but does not run; it has no pods.
+        group:
+          type: string
+          enum: [ilm]
+          x-enum-varnames: [GroupIlm]
+          description: Set on the rows of the `ilm` node, whose state is the worst of its rows.
+    DeploymentEdge:
+      type: object
+      required: [from, to]
+      description: A component, `from`, that needs another, `to`.
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+    ComponentDetails:
+      type: object
+      required: [node, steps, pods, podsTruncated, events, eventsTruncated]
+      properties:
+        node:
+          $ref: '#/components/schemas/DeploymentNode'
+        probe:
+          $ref: '#/components/schemas/ComponentProbe'
+        steps:
+          type: array
+          description: The steps of the worst of the component's pods, in order; empty for an external service.
+          items:
+            $ref: '#/components/schemas/ComponentStep'
+        pods:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComponentPod'
+        podsTruncated:
+          type: boolean
+          description: More pods exist than are listed.
+        events:
+          type: array
+          description: The events of the last hour, newest first, grouped by reason and message.
+          items:
+            $ref: '#/components/schemas/ComponentEvent'
+        eventsTruncated:
+          type: boolean
+          description: More groups of events exist than are listed.
+        ilm:
+          $ref: '#/components/schemas/ComponentILM'
+    ComponentProbe:
+      type: object
+      required: [host, result, time]
+      description: The check of an external service with its saved settings.
+      properties:
+        host:
+          type: string
+        result:
+          type: string
+          enum: [ready, failed]
+        reason:
+          type: string
+          enum: [unreachable, timeout, authFailed, notFound, untrusted, invalid, failed]
+          description: A fixed reason, set only when the check failed; the error text of the service is never passed on.
+        time:
+          type: string
+          format: date-time
+    ComponentStep:
+      type: object
+      required: [name, result]
+      properties:
+        name:
+          type: string
+          enum: [scheduled, imagePulled, running, ready, registered, approved]
+          description: Connectors go on after `ready` to `registered` and `approved`.
+        result:
+          type: string
+          enum: [done, failed, notReached]
+        time:
+          type: string
+          format: date-time
+          description: When the step was done or failed, when known.
+    ComponentPod:
+      type: object
+      required: [name, node, phase, restarts, containers]
+      properties:
+        name:
+          type: string
+        node:
+          type: string
+        phase:
+          type: string
+        restarts:
+          type: integer
+          format: int32
+        containers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComponentContainer'
+    ComponentContainer:
+      type: object
+      required: [name, ready, restarts]
+      properties:
+        name:
+          type: string
+        ready:
+          type: boolean
+        restarts:
+          type: integer
+          format: int32
+        lastTermination:
+          $ref: '#/components/schemas/ComponentTermination'
+    ComponentTermination:
+      type: object
+      required: [reason, exitCode, time]
+      properties:
+        reason:
+          type: string
+        exitCode:
+          type: integer
+          format: int32
+        time:
+          type: string
+          format: date-time
+    ComponentEvent:
+      type: object
+      required: [time, type, reason, message, count]
+      properties:
+        time:
+          type: string
+          format: date-time
+          description: The time of the newest event of the group.
+        type:
+          type: string
+        reason:
+          type: string
+        message:
+          type: string
+          description: Scrubbed and cut at 512 characters.
+        count:
+          type: integer
+          format: int32
+    ComponentILM:
+      type: object
+      required: [status]
+      description: ILM's view of a connector.
+      properties:
+        status:
+          type: string
+          description: >-
+            The status ILM lists the connector under, such as `connected`, `waitingForApproval` or `offline`, or
+            `notListed`.
+        statusTime:
+          type: string
+          format: date-time
+          description: When the manager first saw ILM list the connector under its status.
+        refusal:
+          $ref: '#/components/schemas/ComponentRefusal'
+        conditions:
+          type: array
+          description: The conditions of the operator's Connector resource, for a connector the operator registers.
+          items:
+            $ref: '#/components/schemas/ComponentCondition'
+        noAnswerSince:
+          type: string
+          format: date-time
+          description: >-
+            The start of the manager, set when it has recorded neither a refusal nor a listing of the connector since.
+    ComponentRefusal:
+      type: object
+      required: [time, httpStatus, reason, answerTruncated]
+      description: ILM's last refusal to register or reconnect the connector.
+      properties:
+        time:
+          type: string
+          format: date-time
+        httpStatus:
+          type: integer
+        reason:
+          type: string
+          description: A fixed reason.
+        answer:
+          type: string
+          description: ILM's answer, its `message` when it is ILM's JSON error, scrubbed and cut at 1 KiB.
+        answerTruncated:
+          type: boolean
+    ComponentCondition:
+      type: object
+      required: [type, status]
+      properties:
+        type:
+          type: string
+        status:
+          type: string
+          enum: ['True', 'False', 'Unknown']
+          x-enum-varnames: [ComponentConditionTrue, ComponentConditionFalse, ComponentConditionUnknown]
+        reason:
+          type: string
+        message:
+          type: string
+          description: Scrubbed.
+    ComponentLog:
+      type: object
+      required: [pod, container, previous, lines, truncated]
+      properties:
+        pod:
+          type: string
+        container:
+          type: string
+        previous:
+          type: boolean
+        lines:
+          type: array
+          description: The newest lines, oldest first, scrubbed; a line longer than 2 KiB is cut with `…`.
+          items:
+            type: string
+        truncated:
+          type: boolean
+          description: Older lines were dropped.
+        since:
+          type: string
+          format: date-time
+          description: The time of the oldest line shown, when known.

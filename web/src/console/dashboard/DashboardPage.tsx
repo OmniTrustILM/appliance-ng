@@ -187,7 +187,7 @@ export function DashboardPage() {
                   <h2 className="text-base font-semibold">Conditions</h2>
                   <small className="text-xs text-content-muted">{ready} of {status.conditions.length} ready</small>
                 </div>
-                <ConditionAreas conditions={status.conditions} />
+                <ConditionAreas conditions={status.conditions} connectors={status.connectors} />
               </Card>
             </div>
           </div>

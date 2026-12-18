@@ -47,6 +47,7 @@ import (
 	"github.com/OmniTrustILM/appliance-ng/internal/certs"
 	"github.com/OmniTrustILM/appliance-ng/internal/cluster"
 	"github.com/OmniTrustILM/appliance-ng/internal/console"
+	"github.com/OmniTrustILM/appliance-ng/internal/diagnostics"
 	"github.com/OmniTrustILM/appliance-ng/internal/hsm"
 	"github.com/OmniTrustILM/appliance-ng/internal/ilmclient"
 	"github.com/OmniTrustILM/appliance-ng/internal/kube"
@@ -185,7 +186,8 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 	}
 	defer func() { _ = opened.Close() }()
 	auditLog := manager.FencedAudit{Log: opened, Lease: lease}
-	reconciler, err := addReconciler(mgr, cfg, rel, steps, data, auditLog)
+	registrations := diagnostics.NewRegistrations(time.Now())
+	reconciler, err := addReconciler(mgr, cfg, rel, steps, data, auditLog, registrations)
 	if err != nil {
 		return err
 	}
@@ -294,18 +296,21 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 			db.Image = postgres
 			return backup.CheckExternal(ctx, direct, cfg, db, username, password, ca)
 		},
-		ILM:         manager.ILMClient(mgr.GetClient(), mgr.GetAPIReader(), identity),
-		Updates:     ops.loader,
-		Finder:      ops.finder,
-		UpdatesDir:  filepath.Join(data, updatesDir),
-		Platform:    ops.jobs,
-		Address:     ops.addresses,
-		Joins:       ops.joins,
-		Actions:     ops.actions,
-		Hsm:         hsm.Tester{Reader: mgr.GetAPIReader(), Forward: hsmForward(cfg)},
-		AddonSteps:  stepNames(reconciler),
-		Support:     collector,
-		LogShipping: shipping,
+		ILM:           manager.ILMClient(mgr.GetClient(), mgr.GetAPIReader(), identity),
+		Updates:       ops.loader,
+		Finder:        ops.finder,
+		UpdatesDir:    filepath.Join(data, updatesDir),
+		Platform:      ops.jobs,
+		Address:       ops.addresses,
+		Joins:         ops.joins,
+		Actions:       ops.actions,
+		Hsm:           hsm.Tester{Reader: mgr.GetAPIReader(), Forward: hsmForward(cfg)},
+		AddonSteps:    stepNames(reconciler),
+		Support:       collector,
+		SupportKube:   supportKube(cfg, kubeClient),
+		Known:         supportKnown(mgr.GetAPIReader(), log),
+		Registrations: registrations,
+		LogShipping:   shipping,
 	})
 	if err := addConsole(mgr, log, addrs, api.Handler(), cert, lease, peers); err != nil {
 		return err
@@ -315,23 +320,24 @@ func run(ctx context.Context, log *slog.Logger, addrs listeners, data, talosEndp
 
 // addReconciler adds to mgr the Appliance reconciler, which applies steps and the add-ons of rel through cfg, keeps its
 // state in data and writes auditLog.
-func addReconciler(mgr crmanager.Manager, cfg *rest.Config, rel *release.Manifest, steps []kube.Step, data string, auditLog manager.FencedAudit) (*manager.ApplianceReconciler, error) {
+func addReconciler(mgr crmanager.Manager, cfg *rest.Config, rel *release.Manifest, steps []kube.Step, data string, auditLog manager.FencedAudit, registrations *diagnostics.Registrations) (*manager.ApplianceReconciler, error) {
 	cluster, err := kube.NewConfigCluster(cfg, kube.ManagerFieldManager)
 	if err != nil {
 		return nil, err
 	}
 	reconciler := &manager.ApplianceReconciler{
-		Client:     mgr.GetClient(),
-		APIReader:  mgr.GetAPIReader(),
-		Cluster:    cluster,
-		Steps:      steps,
-		Addons:     addonpass.Pinned(addons.FS, rel.ArchPins(goruntime.GOARCH)),
-		Release:    rel,
-		Recorder:   mgr.GetEventRecorder(kube.ManagerFieldManager),
-		Version:    version,
-		DataDir:    data,
-		BundlesDir: filepath.Join(data, bundlesDir),
-		Audit:      auditLog,
+		Client:        mgr.GetClient(),
+		APIReader:     mgr.GetAPIReader(),
+		Cluster:       cluster,
+		Steps:         steps,
+		Addons:        addonpass.Pinned(addons.FS, rel.ArchPins(goruntime.GOARCH)),
+		Release:       rel,
+		Recorder:      mgr.GetEventRecorder(kube.ManagerFieldManager),
+		Version:       version,
+		DataDir:       data,
+		BundlesDir:    filepath.Join(data, bundlesDir),
+		Audit:         auditLog,
+		Registrations: registrations,
 		// The add-on pass and the restore engine both write the ILM operator's replicas.
 		OperatorLock: &sync.Mutex{},
 	}

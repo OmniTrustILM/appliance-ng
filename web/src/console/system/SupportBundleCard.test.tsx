@@ -246,4 +246,17 @@ describe('SupportBundleCard', () => {
     expect(await screen.findByText(/cannot be reached/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
   });
+
+  it('scrolls to itself when the address points at it', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    window.history.replaceState(null, '', '#support-bundle');
+    stubApi({ [GET]: none() });
+    const { container } = render(<SupportBundleCard />);
+    await screen.findByRole('button', { name: 'Create bundle' });
+    expect(container.querySelector('#support-bundle')).toBeInTheDocument();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    window.history.replaceState(null, '', '#');
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
 });

@@ -14,6 +14,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,6 +43,7 @@ func TestAPIRunsWithTheManagerRBAC(t *testing.T) {
 		wantStatus(t, h.request(http.MethodGet, path, nil, s), http.StatusOK)
 	}
 	wantStatus(t, h.request(http.MethodGet, "/appliance/api/v1/ca.pem", nil, nil), http.StatusNotFound)
+	deploymentAnswers(t, h, s)
 	createAdminSecret(t, newAdminCredential(t, pkcs1))
 	wantStatus(t, h.request(http.MethodPost, "/appliance/api/v1/platform/admin-credential", map[string]string{"password": credentialPassword}, s), http.StatusOK)
 	createAdminPasswordSecret(t)
@@ -108,6 +110,17 @@ func TestAPIRunsWithTheManagerRBAC(t *testing.T) {
 	wantStatus(t, putHsm(t, h, s, []HsmProfileUpdate{}), http.StatusAccepted)
 
 	accessAnswers(t, h, s)
+}
+
+// deploymentAnswers reads the map of a managed platform as the manager's ServiceAccount, and a component's details and
+// log through the view-only identity.
+func deploymentAnswers(t *testing.T, h *harness, s *session) {
+	t.Helper()
+	installClusterCRD(t)
+	h.withDiagnostics(supportSource([]runtime.Object{connectorPod(testConnector, testPod, "pod-1", h.now)}, nil))
+	wantStatus(t, h.request(http.MethodGet, pathDeployment, nil, s), http.StatusOK)
+	wantStatus(t, h.request(http.MethodGet, pathComponents+testConnector, nil, s), http.StatusOK)
+	wantStatus(t, h.request(http.MethodGet, pathComponents+testConnector+"/log?pod="+testPod+"&container=connector", nil, s), http.StatusOK)
 }
 
 // accessAnswers issues and revokes kubeconfigs, issues a talosconfig and issues, re-issues, replaces and confirms
