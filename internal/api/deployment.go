@@ -239,6 +239,9 @@ func deploymentNode(st diagnostics.State) DeploymentNode {
 		group := DeploymentNodeGroup(st.Group)
 		n.Group = &group
 	}
+	if st.Desired > 0 {
+		n.Ready, n.Desired = &st.Ready, &st.Desired
+	}
 	return n
 }
 

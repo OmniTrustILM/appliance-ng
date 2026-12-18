@@ -22,11 +22,12 @@ import (
 )
 
 // State is the state of a node of the map, with the fixed problem of a failed one, the failed node a waiting one
-// needs, and the time of its last change when known.
+// needs, the time of its last change when known, and the ready and desired replicas of a node that runs in the cluster.
 type State struct {
 	Node
 	State, Problem, BlockedBy string
 	Since                     *time.Time
+	Ready, Desired            int32
 }
 
 // ExternalProbe tells the state of the external service of the node id as checked with the saved settings: ready,
@@ -56,7 +57,7 @@ var hsmProblems = map[string]string{
 }
 
 // severity ranks the states from best to worst.
-var severity = map[string]int{StateReady: 0, StateWaiting: 1, StateFailed: 2}
+var severity = map[string]int{StateReady: 0, StateDegraded: 1, StateWaiting: 2, StateFailed: 3}
 
 // States returns the state of every node of g, in its order: the ilm box takes the worst state of its rows, and a
 // waiting node names the first node it needs that failed.
@@ -211,7 +212,7 @@ func fillHSMRegistration(ctx context.Context, r client.Reader, s *State) error {
 // change of its pods' readiness.
 func fillWorkload(ctx context.Context, r client.Reader, now time.Time, s *State) error {
 	w := WorkloadsOf(s.ID)[0]
-	ready, desired, err := replicas(ctx, r, w)
+	ready, desired, rolledOut, err := replicas(ctx, r, w)
 	if err != nil {
 		return err
 	}
@@ -219,16 +220,22 @@ func fillWorkload(ctx context.Context, r client.Reader, now time.Time, s *State)
 	if err != nil {
 		return err
 	}
-	s.State, s.Problem = workloadState(ready, desired, pods, now)
+	s.Ready, s.Desired = ready, desired
+	s.State, s.Problem = workloadState(ready, desired, rolledOut, pods, now)
 	s.Since = lastReadyChange(pods)
 	return nil
 }
 
-// workloadState is ready when every desired replica is ready, failed with the problem its pods show, or when its
-// newest pod is older than NotReadyAfter, and waiting otherwise.
-func workloadState(ready, desired int32, pods []corev1.Pod, now time.Time) (state, problem string) {
-	if desired > 0 && ready == desired {
+// workloadState is, once the workload has rolled out its newest spec, ready when every desired replica is ready and
+// degraded, with the problem its pods show if any, while some are; the ready pods of an older spec must not hide a new
+// one that fails. Otherwise it is failed with the problem its pods show, or when its newest pod is older than
+// NotReadyAfter, and waiting until then.
+func workloadState(ready, desired int32, rolledOut bool, pods []corev1.Pod, now time.Time) (state, problem string) {
+	if rolledOut && desired > 0 && ready >= desired {
 		return StateReady, ""
+	}
+	if rolledOut && ready > 0 {
+		return StateDegraded, PodProblem(pods, "service")
 	}
 	if problem := PodProblem(pods, "service"); problem != "" {
 		return StateFailed, problem
@@ -245,54 +252,46 @@ func workloadState(ready, desired int32, pods []corev1.Pod, now time.Time) (stat
 	return StateWaiting, ""
 }
 
-// replicas returns the ready and desired replicas of w, none ready while it rolls out; none of either when it or its
-// kind does not exist.
-func replicas(ctx context.Context, r client.Reader, w Workload) (ready, desired int32, err error) {
+// replicas returns the ready and desired replicas of w and whether its controller has seen its newest spec and every
+// pod it has is of that spec, however many are missing; none of either when it or its kind does not exist.
+func replicas(ctx context.Context, r client.Reader, w Workload) (ready, desired int32, rolledOut bool, err error) {
 	key := client.ObjectKey{Namespace: w.Namespace, Name: w.Name}
 	switch w.Resource {
 	case ResourceDaemonSets:
 		ds := &appsv1.DaemonSet{}
 		err = r.Get(ctx, key, ds)
-		desired = ds.Status.DesiredNumberScheduled
-		ready = readyIfRolledOut(ds.Status.NumberReady, ds.Status.ObservedGeneration, ds.Generation,
-			ds.Status.UpdatedNumberScheduled == desired)
+		ready, desired = ds.Status.NumberReady, ds.Status.DesiredNumberScheduled
+		rolledOut = ds.Status.ObservedGeneration >= ds.Generation &&
+			ds.Status.UpdatedNumberScheduled == ds.Status.CurrentNumberScheduled
 	case ResourceStatefulSets:
 		sts := &appsv1.StatefulSet{}
 		err = r.Get(ctx, key, sts)
-		desired = replicasOrOne(sts.Spec.Replicas)
-		ready = readyIfRolledOut(sts.Status.ReadyReplicas, sts.Status.ObservedGeneration, sts.Generation,
-			sts.Status.UpdatedReplicas == desired)
+		ready, desired = sts.Status.ReadyReplicas, replicasOrOne(sts.Spec.Replicas)
+		rolledOut = sts.Status.ObservedGeneration >= sts.Generation && sts.Status.UpdatedReplicas == sts.Status.Replicas
 	case ResourceCNPGClusters:
 		u := &unstructured.Unstructured{}
 		u.SetGroupVersionKind(cnpgCluster)
 		err = r.Get(ctx, key, u)
 		instances, _, _ := unstructured.NestedInt64(u.Object, "spec", "instances")
 		readyInstances, _, _ := unstructured.NestedInt64(u.Object, "status", "readyInstances")
-		ready, desired = int32(readyInstances), int32(instances)
+		phase, _, _ := unstructured.NestedString(u.Object, "status", "phase")
+		// CloudNativePG names its phase while it replaces instances with a newer image or spec "Upgrading …".
+		ready, desired, rolledOut = int32(readyInstances), int32(instances), !strings.HasPrefix(phase, "Upgrading")
 	default:
 		d := &appsv1.Deployment{}
 		err = r.Get(ctx, key, d)
-		desired = replicasOrOne(d.Spec.Replicas)
-		ready = readyIfRolledOut(d.Status.ReadyReplicas, d.Status.ObservedGeneration, d.Generation,
-			d.Status.UpdatedReplicas == desired && d.Status.Replicas == desired)
+		ready, desired = d.Status.ReadyReplicas, replicasOrOne(d.Spec.Replicas)
+		rolledOut = d.Status.ObservedGeneration >= d.Generation && d.Status.UpdatedReplicas == d.Status.Replicas &&
+			d.Status.Replicas <= desired
 	}
 	// A kind whose CRD is not installed yet is as absent as a missing object.
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-		return 0, 0, nil
+		return 0, 0, false, nil
 	}
 	if err != nil {
-		return 0, 0, fmt.Errorf("read %s %s/%s: %w", w.Resource, w.Namespace, w.Name, err)
+		return 0, 0, false, fmt.Errorf("read %s %s/%s: %w", w.Resource, w.Namespace, w.Name, err)
 	}
-	return ready, desired, nil
-}
-
-// readyIfRolledOut is ready once the controller of a workload has seen its newest spec, observed of generation, and
-// updated its pods, and none before: the ready pods of the older spec must not hide a new one that fails.
-func readyIfRolledOut(ready int32, observed, generation int64, updated bool) int32 {
-	if observed < generation || !updated {
-		return 0
-	}
-	return ready
+	return ready, desired, rolledOut, nil
 }
 
 // replicasOrOne is the desired replicas of a Deployment or StatefulSet, which default to one.

@@ -1,8 +1,9 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hang, stubApi } from '../../setup/test-utils';
+import { POSITIONS_KEY } from './DeploymentMap';
 import { DeploymentPage } from './DeploymentPage';
 import { API, deployment, keystore, log } from './fixtures';
 
@@ -60,7 +61,8 @@ describe('DeploymentPage', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByLabelText('path')).toHaveTextContent(/^\/deployment$/);
 
-    await userEvent.click(screen.getByRole('link', { name: 'Keystore' }));
+    // The map's drag handling reads the press's window, which jsdom leaves out: the map is clicked without a press.
+    fireEvent.click(screen.getByRole('link', { name: 'Keystore' }));
     expect(await screen.findByRole('dialog', { name: 'Keystore' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.getByLabelText('path')).toHaveTextContent(/^\/deployment$/);
@@ -118,6 +120,17 @@ describe('DeploymentPage map', () => {
     expect(await screen.findByRole('dialog', { name: 'Keystore' })).toBeInTheDocument();
   });
 
+  it('shows the ready replicas of a degraded component and an ILM program on the map', async () => {
+    const counted = { ready: 2, desired: 3, state: 'degraded' as const };
+    const nodes = deployment.nodes.map((n) => (n.id === 'traefik' || n.id === 'ilm-core' ? { ...n, ...counted, blockedBy: undefined } : n));
+    stubApi({ [`GET ${API}`]: [200, { ...deployment, nodes }] });
+    renderAt('/deployment');
+    const traefik = await screen.findByRole('link', { name: /^Traefik/ });
+    expect(within(traefik).getByText('Degraded')).toBeInTheDocument();
+    expect(within(traefik).getByText('2/3 ready')).toBeInTheDocument();
+    expect(within(screen.getByRole('link', { name: /^core/ })).getByText('2/3 ready')).toBeInTheDocument();
+  });
+
   it('opens an ILM program from its row in the ILM box, whose header opens nothing', async () => {
     stubApi({ [`GET ${API}`]: [200, deployment] });
     renderAt('/deployment');
@@ -126,7 +139,31 @@ describe('DeploymentPage map', () => {
     expect(within(row).getByText('Waiting')).toBeInTheDocument();
     expect(row).toHaveTextContent('waiting for PostgreSQL');
     expect(within(row).getByTitle('waiting for PostgreSQL')).toBeInTheDocument();
-    await userEvent.click(row);
+    fireEvent.click(row);
     expect(screen.getByLabelText('path')).toHaveTextContent(/^\/deployment\/ilm-core$/);
+  });
+
+  it('keeps the positions of moved components until Reset layout', async () => {
+    localStorage.setItem(POSITIONS_KEY, JSON.stringify({ keystore: { x: 500, y: 400 } }));
+    stubApi({ [`GET ${API}`]: [200, deployment] });
+    renderAt('/deployment');
+    const node = () => screen.getByRole('link', { name: /^Keystore/ }).closest('.react-flow__node') as HTMLElement;
+    await screen.findByRole('link', { name: /^Keystore/ });
+    expect(node().style.transform).toBe('translate(500px, 400px)');
+    await userEvent.click(await screen.findByRole('button', { name: 'Reset layout' }));
+    expect(node().style.transform).not.toBe('translate(500px, 400px)');
+    expect(localStorage.getItem(POSITIONS_KEY)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reset layout' })).not.toBeInTheDocument();
+  });
+
+  it('opens another component from the map while a panel is open', async () => {
+    stubApi({ [`GET ${API}`]: [200, deployment], [`GET ${API}/components/ilm-core`]: hang, [`GET ${API}/components/keystore`]: hang });
+    renderAt('/deployment/ilm-core');
+    expect(await screen.findByRole('dialog', { name: 'core' })).toBeInTheDocument();
+    const keystore = await screen.findByRole('link', { name: /^Keystore/ });
+    fireEvent.pointerDown(keystore);
+    fireEvent.click(keystore);
+    expect(await screen.findByRole('dialog', { name: 'Keystore' })).toBeInTheDocument();
+    expect(screen.getByLabelText('path')).toHaveTextContent(/^\/deployment\/keystore$/);
   });
 });

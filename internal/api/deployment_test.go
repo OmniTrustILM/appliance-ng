@@ -240,6 +240,17 @@ func TestDeploymentMapsAManagedPlatform(t *testing.T) {
 	}
 }
 
+func TestDeploymentNodeCountsTheReplicasOfAWorkloadThatExists(t *testing.T) {
+	st := diagnostics.State{Node: diagnostics.Node{ID: diagnostics.NodeRabbitMQ}, State: diagnostics.StateDegraded, Ready: 2, Desired: 3}
+	if n := deploymentNode(st); n.State != ComponentStateDegraded || n.Ready == nil || *n.Ready != 2 || n.Desired == nil || *n.Desired != 3 {
+		t.Errorf("deploymentNode = %+v, want degraded with 2 of 3 ready", n)
+	}
+	st.Ready, st.Desired = 0, 0
+	if n := deploymentNode(st); n.Ready != nil || n.Desired != nil {
+		t.Errorf("deploymentNode = %+v, want no count without a workload", n)
+	}
+}
+
 func containsEdge(d Deployment, from, to string) bool {
 	for _, e := range d.Edges {
 		if e.From == from && e.To == to {
