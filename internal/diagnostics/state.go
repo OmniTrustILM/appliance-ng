@@ -274,7 +274,9 @@ func replicas(ctx context.Context, r client.Reader, w Workload) (ready, desired 
 		err = r.Get(ctx, key, u)
 		instances, _, _ := unstructured.NestedInt64(u.Object, "spec", "instances")
 		readyInstances, _, _ := unstructured.NestedInt64(u.Object, "status", "readyInstances")
-		ready, desired, rolledOut = int32(readyInstances), int32(instances), true
+		phase, _, _ := unstructured.NestedString(u.Object, "status", "phase")
+		// CloudNativePG names its phase while it replaces instances with a newer image or spec "Upgrading …".
+		ready, desired, rolledOut = int32(readyInstances), int32(instances), !strings.HasPrefix(phase, "Upgrading")
 	default:
 		d := &appsv1.Deployment{}
 		err = r.Get(ctx, key, d)

@@ -151,6 +151,26 @@ func TestStatesOfAReadyPlatform(t *testing.T) {
 	}
 }
 
+// While CloudNativePG upgrades PostgreSQL, the instances of the older image that stay ready do not hide a new one that
+// fails; once it upgrades no longer, the ones that are ready serve degraded.
+func TestStatesOfAnUpgradingPostgreSQL(t *testing.T) {
+	for phase, want := range map[string]State{
+		"Upgrading cluster":        {State: StateFailed, Problem: "the image cannot be pulled; check the registry credentials and the proxy"},
+		"Cluster in healthy state": {State: StateDegraded, Problem: "the image cannot be pulled; check the registry credentials and the proxy"},
+	} {
+		t.Run(phase, func(t *testing.T) {
+			db := readyWorkload(WorkloadsOf(NodePostgreSQL)[0], 2, 3).(*unstructured.Unstructured)
+			if err := unstructured.SetNestedField(db.Object, phase, "status", "phase"); err != nil {
+				t.Fatal(err)
+			}
+			r := cluster(t, db, podOf(NodePostgreSQL, "ilm-postgresql-3", time.Minute, "ImagePullBackOff")).Build()
+			if got := statesOf(t, r, appliance(nil), notProbed)[NodePostgreSQL]; got.State != want.State || got.Problem != want.Problem {
+				t.Errorf("postgresql = %+v, want %s %q", got, want.State, want.Problem)
+			}
+		})
+	}
+}
+
 // A Deployment that lost a pod, as to an eviction, has fewer pods than it wants; the ones it has are of its newest
 // spec, so it serves degraded rather than rolling out.
 func TestStatesOfADeploymentThatLostAPod(t *testing.T) {
