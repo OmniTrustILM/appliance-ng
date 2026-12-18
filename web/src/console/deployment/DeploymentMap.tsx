@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '../../components/Button';
 import { ComponentNode } from './ComponentNode';
 import { ILMNode } from './ILMNode';
-import { layout, type MapNode } from './layout';
+import { layout, type MapNode, ROW } from './layout';
 import type { Deployment } from './useDeployment';
 
 const nodeTypes = { ilm: ILMNode, component: ComponentNode };
@@ -32,6 +32,26 @@ function save(positions: Positions) {
   }
 }
 
+const overlap = (a: MapNode, b: MapNode) =>
+  a.position.x < b.position.x + (b.width ?? 0) && b.position.x < a.position.x + (a.width ?? 0) &&
+  a.position.y < b.position.y + (b.height ?? 0) && b.position.y < a.position.y + (a.height ?? 0);
+
+/**
+ * The nodes at their saved positions; a node without one, such as a connector added since, keeps its place in the
+ * layout unless a saved node covers it, and then moves down a row at a time until nothing does.
+ */
+export function arrange(nodes: MapNode[], saved: Positions): MapNode[] {
+  const placed = nodes.filter((n) => saved[n.id]).map((n) => ({ ...n, position: saved[n.id] }));
+  if (placed.length === 0) return nodes;
+  return nodes.map((n) => {
+    if (saved[n.id]) return placed.find((p) => p.id === n.id)!;
+    const free = { ...n };
+    while (placed.some((p) => overlap(p, free))) free.position = { x: free.position.x, y: free.position.y + ROW };
+    placed.push(free);
+    return free;
+  });
+}
+
 /** Puts every node back where the layout places it and fits the view to them. */
 function ResetLayout({ onReset }: Readonly<{ onReset: () => void }>) {
   const { fitView } = useReactFlow();
@@ -48,16 +68,13 @@ function ResetLayout({ onReset }: Readonly<{ onReset: () => void }>) {
 
 /**
  * The components on a computed map that can be panned, zoomed and rearranged. Once a node is dragged, every node keeps
- * its place in this browser until Reset layout, so that a refresh that reorders the layout moves none onto another. The links inside the nodes are what takes focus, so each node is one tab stop and
- * Enter opens its details.
+ * its place in this browser until Reset layout, so that a refresh that reorders the layout moves none onto another. The
+ * links inside the nodes are what takes focus, so each node is one tab stop and Enter opens its details.
  */
 export function DeploymentMap({ deployment }: Readonly<{ deployment: Deployment }>) {
   const laidOut = useMemo(() => layout(deployment.nodes, deployment.edges), [deployment]);
   const [moved, setMoved] = useState(savedPositions);
-  const nodes = useMemo(
-    () => laidOut.nodes.map((n) => (moved[n.id] ? { ...n, position: moved[n.id] } : n)),
-    [laidOut, moved],
-  );
+  const nodes = useMemo(() => arrange(laidOut.nodes, moved), [laidOut, moved]);
 
   useEffect(() => save(moved), [moved]);
 
