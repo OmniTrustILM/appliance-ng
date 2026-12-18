@@ -253,9 +253,10 @@ var textRecordStart = regexp.MustCompile(`^(?:\[[ \t]*)?(?:\d{4}-\d{2}-\d{2}[T ]
 var jsonRecordKeys = []string{"level", "lvl", "severity", "ts", "time", "timestamp", "@timestamp"}
 
 // recordStart reports whether the line that data starts with starts a log record: a text record, or a JSON object on a
-// line of its own with a time or level, which the scrubber sees whole. An indented line goes on with what is above it.
+// line of its own with a time or level that no comma or closing bracket or brace after it, past blank lines, makes an
+// item of a collection; the scrubber sees such a record whole. An indented line goes on with what is above it.
 func recordStart(data []byte) bool {
-	line, _, _ := bytes.Cut(data, []byte("\n"))
+	line, rest, _ := bytes.Cut(data, []byte("\n"))
 	if len(line) == 0 || line[0] == ' ' || line[0] == '\t' {
 		return false
 	}
@@ -264,6 +265,10 @@ func recordStart(data []byte) bool {
 	}
 	var record map[string]json.RawMessage
 	if json.Unmarshal(line, &record) != nil {
+		return false
+	}
+	next := bytes.TrimLeft(rest, " \t\r\n")
+	if len(next) > 0 && strings.IndexByte(",]}", next[0]) >= 0 {
 		return false
 	}
 	for _, key := range jsonRecordKeys {
