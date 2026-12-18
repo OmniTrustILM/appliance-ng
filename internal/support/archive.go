@@ -275,12 +275,16 @@ func nestedCollectionItem(line, next []byte) bool {
 		len(next) > 0 && (next[0] == ']' || next[0] == '}')
 }
 
-// jsonArrayStart reports whether line opens a JSON array of strings, objects or arrays, whitespace after its bracket
-// allowed, unlike a log line such as [INFO] started or [2026-12-17 12:00:00] started.
+// jsonScalarItem matches the start of a JSON array's first item that is a number, true, false or null: a complete
+// value followed by a comma or the closing bracket, which a timestamp such as 2026-12-17 is not.
+var jsonScalarItem = regexp.MustCompile(`^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)[ \t]*[,\]]`)
+
+// jsonArrayStart reports whether line opens a JSON array, whitespace after its bracket allowed, unlike a log line
+// such as [INFO] started or [2026-12-17 12:00:00] started.
 func jsonArrayStart(line []byte) bool {
 	if len(line) == 0 || line[0] != '[' {
 		return false
 	}
 	rest := bytes.TrimLeft(line[1:], " \t")
-	return len(rest) > 0 && strings.IndexByte(`"{[`, rest[0]) >= 0
+	return len(rest) > 0 && (strings.IndexByte(`"{[`, rest[0]) >= 0 || jsonScalarItem.Match(rest))
 }
