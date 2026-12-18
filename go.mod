@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	filippo.io/age v1.4.0
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/OmniTrustILM/operator v1.1.1-0.20261208085807-ac30830c176b
+	github.com/OmniTrustILM/operator v1.1.1-0.20261218123628-d9434b2a994a
 	github.com/cosi-project/runtime v1.17.1
 	github.com/foxboron/go-uefi v0.0.0-20261004203234-c7f1f57bdc6e
 	github.com/go-logr/logr v1.4.4

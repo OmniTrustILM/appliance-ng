@@ -20,6 +20,8 @@ github.com/Masterminds/sprig/v3 v3.3.0 h1:mQh0Yrg1XPo6vjYXgtf5OtijNAKJRNcTdOOGZe
 github.com/Masterminds/sprig/v3 v3.3.0/go.mod h1:Zy1iXRYNqNLUolqCpL4uhk6SHUMAOSCzdgBfDb35Lz0=
 github.com/OmniTrustILM/operator v1.1.1-0.20261208085807-ac30830c176b h1:4SKAKMQ2I0prL3ERRX4iYl4fGCosRBm/XbEJgB7ypJk=
 github.com/OmniTrustILM/operator v1.1.1-0.20261208085807-ac30830c176b/go.mod h1:heCdZA0dBaIeXI2ykppl8/Y60VQGVghDukfdvuFaYfM=
+github.com/OmniTrustILM/operator v1.1.1-0.20261218123628-d9434b2a994a h1:M/zTqm9EAo29vRdDd/t5Cg+l3mtXJXPYp6mCPGU1kcc=
+github.com/OmniTrustILM/operator v1.1.1-0.20261218123628-d9434b2a994a/go.mod h1:heCdZA0dBaIeXI2ykppl8/Y60VQGVghDukfdvuFaYfM=
 github.com/ProtonMail/go-crypto v1.5.2 h1:cucYnvqcY7UOXVD//mSyjeaPY0SSN3v5cDkYPxumINk=
 github.com/ProtonMail/go-crypto v1.5.2/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
 github.com/ProtonMail/gopenpgp/v3 v3.5.2 h1:XZ+sUVQbwFuXKW/dMyjvg8l3soRx/+HQ1XEzbBpsMxg=
