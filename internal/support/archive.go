@@ -286,5 +286,5 @@ func jsonArrayStart(line []byte) bool {
 		return false
 	}
 	rest := bytes.TrimLeft(line[1:], " \t")
-	return len(rest) > 0 && (strings.IndexByte(`"{[`, rest[0]) >= 0 || jsonScalarItem.Match(rest))
+	return len(rest) > 0 && (strings.IndexByte(`"{[]`, rest[0]) >= 0 || jsonScalarItem.Match(rest))
 }

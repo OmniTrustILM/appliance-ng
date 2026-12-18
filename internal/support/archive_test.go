@@ -379,6 +379,10 @@ func TestDropPartialFirstLineDropsOrphanedJSONCollectionContent(t *testing.T) {
 	if got, want := string(DropPartialFirstLine([]byte(in))), "[2026-12-17 12:00:00] kept\n[42 apples] kept\n"; got != want {
 		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
 	}
+	in = "ST-ONE\n[],\n[ ],\n\"EMPTYSECRET\"\n],\n[INFO] kept\n"
+	if got, want := string(DropPartialFirstLine([]byte(in))), "[INFO] kept\n"; got != want {
+		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+	}
 	in = "ST-ONE\n\"ARRAYSECRET\"\n2026-12-17 12:00:00 INFO started\n"
 	if got, want := string(DropPartialFirstLine([]byte(in))), "2026-12-17 12:00:00 INFO started\n"; got != want {
 		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
