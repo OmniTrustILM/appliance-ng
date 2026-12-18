@@ -109,7 +109,7 @@ type DrawerProps = Readonly<{
 
 /**
  * The details of one component in a panel on the right, beside the page, read when it opens and on Refresh.
- * Escape or Close closes it, and the focus goes back to what opened it. Where it covers the page, the page is inert.
+ * Escape, Close or a press outside it closes it, and the focus goes back to what opened it. Where it covers the page, the page is inert.
  */
 export function ComponentDrawer({ id, node: mapNode, nameOf, onClose }: DrawerProps) {
   // The details of an external service wait for its check, which the appliance gives up within minutes.
@@ -136,8 +136,18 @@ export function ComponentDrawer({ id, node: mapNode, nameOf, onClose }: DrawerPr
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
+    // A press outside the panel closes it. A link navigates by itself: a component's link opens its details in place
+    // of these, in one step of the history.
+    const onPress = (e: PointerEvent) => {
+      if (!(e.target instanceof Element) || panel.current?.contains(e.target) || e.target.closest('a')) return;
+      onClose();
+    };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPress);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPress);
+    };
   }, [onClose]);
 
   const problem = node && problemText(node, nameOf);

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -118,6 +118,30 @@ describe('ComponentDrawer', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes on a press outside it, not on one inside it', async () => {
+    stubApi({ [`GET ${API}/components/keystore`]: [404, { code: 'not_found', message: 'No such component.' }] });
+    const onClose = renderDrawer('keystore');
+    const alert = await screen.findByRole('alert');
+    await userEvent.click(alert);
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.click(document.body);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a press on a link outside it to the link', async () => {
+    stubApi({ [`GET ${API}/components/keystore`]: [404, { code: 'not_found', message: 'No such component.' }] });
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <a href="#elsewhere">Elsewhere</a>
+        <ComponentDrawer id="keystore" node={nodes.find((n) => n.id === 'keystore')} nameOf={nameOf} onClose={onClose} />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('alert');
+    fireEvent.pointerDown(screen.getByText('Elsewhere'));
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('waits for the check of an external service as long as the appliance may take for it', async () => {

@@ -133,3 +133,10 @@
     outline-offset: 2px;
   }
 }
+
+/* The deployment map's moving edges stand still for those who ask for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  .deployment-map .react-flow__edge.animated path {
+    animation: none;
+  }
+}

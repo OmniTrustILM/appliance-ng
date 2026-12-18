@@ -81,11 +81,13 @@ describe('layout', () => {
     expect(at('rabbitmq').data.problem).toBe('');
   });
 
-  it('draws an edge into a failed node red and the others plain', () => {
+  it('colours an edge by the state of the node it leads to and moves it unless that node failed', () => {
     const edge = (from: string, to: string) => placed.edges.find((e) => e.source === from && e.target === to)!;
     expect(edge('ilm', 'postgresql').style?.stroke).toBe('var(--color-danger)');
+    expect(edge('ilm', 'postgresql').animated).toBe(false);
     expect(edge('traefik', 'ilm').style?.stroke).toBe('var(--color-danger)');
-    expect(edge('ilm', 'rabbitmq').style).toBeUndefined();
+    expect(edge('ilm', 'rabbitmq').style?.stroke).toBe('var(--color-brand)');
+    expect(edge('ilm', 'rabbitmq').animated).toBe(true);
     expect(placed.edges).toHaveLength(5);
   });
 
