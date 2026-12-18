@@ -355,6 +355,7 @@ func TestDropPartialFirstLineKeepsFromTheFirstRecordStart(t *testing.T) {
 		"  SECOND\n\tTHIRD\n", "next: x\n", "\"ARRAYSECRET\",\n42,\nnull\n", "{\n\"password\": \"x\"\n},\n],\n",
 		"{\"value\":\"LASTSECRET\"}\n\n]}\n", "{\"value\":\"FIRSTSECRET\"}\n,\n", "[123456, \"NESTEDSECRET\"],\n[],\n",
 		"{\"msg\": \"no time\"}\n", "[\"INFO\"]\n", "information\n", "[42 apples]\n", "2026-12-17\n",
+		"  INFO ORPHANED_VALUE_492\n", "\t2026-12-17T12:00:00Z x\n", "  {\"level\":\"info\"}\n",
 	}
 	for _, partial := range dropped {
 		in := "ST-ONE\n" + partial + "[INFO] kept\n"

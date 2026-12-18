@@ -245,17 +245,20 @@ func DropPartialFirstLine(data []byte) []byte {
 }
 
 // textRecordStart matches the start of a text log record: a date and time, a klog header, a log level or a logfmt time
-// or level, optionally in brackets.
-var textRecordStart = regexp.MustCompile(`^\[?[ \t]*(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|[IWEF]\d{4} \d{2}:\d{2}:\d{2}|` +
+// or level, at the start of the line or in brackets there.
+var textRecordStart = regexp.MustCompile(`^(?:\[[ \t]*)?(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|[IWEF]\d{4} \d{2}:\d{2}:\d{2}|` +
 	`(?i:trace|debug|info|notice|warn|warning|error|fatal|critical|panic)\b|(?:time|ts|level)=)`)
 
 // jsonRecordKeys are the keys that make a JSON object on a line of its own a log record.
 var jsonRecordKeys = []string{"level", "lvl", "severity", "ts", "time", "timestamp", "@timestamp"}
 
 // recordStart reports whether the line that data starts with starts a log record: a text record, or a JSON object on a
-// line of its own with a time or level, which the scrubber sees whole.
+// line of its own with a time or level, which the scrubber sees whole. An indented line goes on with what is above it.
 func recordStart(data []byte) bool {
 	line, _, _ := bytes.Cut(data, []byte("\n"))
+	if len(line) == 0 || line[0] == ' ' || line[0] == '\t' {
+		return false
+	}
 	if textRecordStart.Match(line) {
 		return true
 	}
