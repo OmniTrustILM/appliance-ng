@@ -53,11 +53,12 @@ export function arrange(nodes: MapNode[], saved: Positions): MapNode[] {
 }
 
 /**
- * The positions to keep once nodes were dragged: every node's, so that a refresh that reorders the layout moves none,
- * with the dragged ones at their new places.
+ * The positions to keep once nodes were dragged: every node's on the map, so that a refresh that reorders the layout
+ * moves none, with the dragged ones at their new places. A node no longer on the map is dropped, so that when it comes
+ * back it is placed clear of the others rather than where another may have been put since.
  */
 export function recordMoves(current: Positions, nodes: MapNode[], dragged: { id: string; position?: XYPosition }[]): Positions {
-  const next = { ...Object.fromEntries(nodes.map((n) => [n.id, n.position])), ...current };
+  const next = Object.fromEntries(nodes.map((n) => [n.id, current[n.id] ?? n.position]));
   for (const c of dragged) if (c.position) next[c.id] = c.position;
   return next;
 }

@@ -36,6 +36,10 @@ describe('recordMoves', () => {
     });
   });
 
+  it('drops the position of a node no longer on the map', () => {
+    expect(recordMoves({ gone: { x: 0, y: 0 } }, nodes, [])).toEqual({ alpha: { x: 0, y: 0 }, beta: { x: 0, y: ROW } });
+  });
+
   it('keeps the positions saved before and ignores a change without a position', () => {
     expect(recordMoves({ alpha: { x: 50, y: 50 } }, nodes, [{ id: 'beta' }])).toEqual({
       alpha: { x: 50, y: 50 },
