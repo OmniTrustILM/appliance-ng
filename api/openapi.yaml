@@ -6316,7 +6316,10 @@ components:
           description: Must be true; what the appliance holds now is replaced by the backup.
     ComponentState:
       type: string
-      enum: [ready, waiting, failed]
+      enum: [ready, degraded, waiting, failed]
+      description: >-
+        `degraded` is a component that serves with some of its replicas ready and others missing, as while a node is
+        down or in maintenance.
     Deployment:
       type: object
       required: [nodes, edges]
@@ -6345,7 +6348,7 @@ components:
           $ref: '#/components/schemas/ComponentState'
         problem:
           type: string
-          description: A fixed text, set only for a failed node.
+          description: A fixed text, set for a failed node and for a degraded one whose pods show a problem.
         blockedBy:
           type: string
           description: The id of the first failed node a waiting node depends on.
@@ -6356,6 +6359,14 @@ components:
         external:
           type: boolean
           description: A service the platform uses but does not run; it has no pods.
+        ready:
+          type: integer
+          format: int32
+          description: The ready replicas of a node that runs in the cluster, set with desired.
+        desired:
+          type: integer
+          format: int32
+          description: The replicas a node that runs in the cluster should have, set when it should have at least one.
         group:
           type: string
           enum: [ilm]

@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { Badge } from '../../components/Badge';
 import { cx } from '../../components/cx';
 import type { MapNode } from './layout';
-import { type ComponentState, StateMark } from './StateMark';
+import { type ComponentState, Replicas, StateMark } from './StateMark';
 
 const hidden = { opacity: 0 };
 
@@ -13,6 +13,7 @@ export const NODE_LINK = 'nopan hover:bg-surface-hover focus-visible:outline-2 f
 /** The border of a node by its state. */
 export const stateBorder: Record<ComponentState, string> = {
   ready: 'border-border',
+  degraded: 'border-warning',
   waiting: 'border-warning',
   failed: 'border-danger',
 };
@@ -39,7 +40,8 @@ export function Handles() {
 }
 
 /**
- * A component on the map: its name, state and problem in one line; a click or Enter opens its details, and a drag moves
+ * A component on the map: its name and state in one line, its ready replicas when it should have several, and its
+ * problem; a click or Enter opens its details, and a drag moves
  * it.
  */
 export function ComponentNode({ data: { node, problem } }: NodeProps<MapNode>) {
@@ -54,6 +56,7 @@ export function ComponentNode({ data: { node, problem } }: NodeProps<MapNode>) {
           <span className="truncate font-medium">{node.displayName}</span>
           <MapStateMark state={node.state} />
         </span>
+        <Replicas ready={node.ready} desired={node.desired} />
         {node.external && <Badge tone="muted">external</Badge>}
         {node.kind === 'operator' && <span className="truncate text-xs text-content-subtle">deploys the platform and the connectors</span>}
         {problem && <span className="truncate text-xs text-content-muted" title={problem}>{problem}</span>}

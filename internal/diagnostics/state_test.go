@@ -36,21 +36,26 @@ func TestWorkloadState(t *testing.T) {
 	cases := []struct {
 		name           string
 		ready, desired int32
+		rolledOut      bool
 		pods           []corev1.Pod
 		state, problem string
 	}{
-		{"all ready", 2, 2, nil, StateReady, ""},
-		{"none desired", 0, 0, nil, StateWaiting, ""},
-		{"pod problem", 0, 1, []corev1.Pod{crashing}, StateFailed, "the service keeps restarting; see its log"},
-		{"young pod", 0, 1, []corev1.Pod{podCreated(time.Minute)}, StateWaiting, ""},
-		{"at ten minutes", 0, 1, []corev1.Pod{podCreated(NotReadyAfter)}, StateWaiting, ""},
-		{"past ten minutes", 0, 1, []corev1.Pod{podCreated(NotReadyAfter + time.Second)}, StateFailed, ProblemNotReady},
-		{"newest pod decides", 1, 2, []corev1.Pod{podCreated(time.Hour), podCreated(time.Minute)}, StateWaiting, ""},
-		{"no pods", 0, 1, nil, StateWaiting, ""},
+		{"all ready", 2, 2, true, nil, StateReady, ""},
+		{"none desired", 0, 0, true, nil, StateWaiting, ""},
+		{"pod problem", 0, 1, true, []corev1.Pod{crashing}, StateFailed, "the service keeps restarting; see its log"},
+		{"young pod", 0, 1, true, []corev1.Pod{podCreated(time.Minute)}, StateWaiting, ""},
+		{"at ten minutes", 0, 1, true, []corev1.Pod{podCreated(NotReadyAfter)}, StateWaiting, ""},
+		{"past ten minutes", 0, 1, true, []corev1.Pod{podCreated(NotReadyAfter + time.Second)}, StateFailed, ProblemNotReady},
+		{"some ready", 2, 3, true, []corev1.Pod{podCreated(time.Hour)}, StateDegraded, ""},
+		{"some ready, one crashing", 1, 2, true, []corev1.Pod{crashing}, StateDegraded, "the service keeps restarting; see its log"},
+		{"some ready long ago stays degraded", 1, 2, true, []corev1.Pod{podCreated(time.Hour)}, StateDegraded, ""},
+		{"all ready of an older spec", 2, 2, false, []corev1.Pod{podCreated(time.Minute)}, StateWaiting, ""},
+		{"some ready while rolling out", 1, 2, false, []corev1.Pod{podCreated(time.Hour), podCreated(time.Minute)}, StateWaiting, ""},
+		{"no pods", 0, 1, true, nil, StateWaiting, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			state, problem := workloadState(tc.ready, tc.desired, tc.pods, stateNow)
+			state, problem := workloadState(tc.ready, tc.desired, tc.rolledOut, tc.pods, stateNow)
 			if state != tc.state || problem != tc.problem {
 				t.Errorf("workloadState = %q, %q, want %q, %q", state, problem, tc.state, tc.problem)
 			}
@@ -90,10 +95,10 @@ func readyWorkload(w Workload, ready, desired int32) client.Object {
 	switch w.Resource {
 	case ResourceDaemonSets:
 		return &appsv1.DaemonSet{ObjectMeta: meta, Status: appsv1.DaemonSetStatus{NumberReady: ready, DesiredNumberScheduled: desired,
-			UpdatedNumberScheduled: desired}}
+			CurrentNumberScheduled: desired, UpdatedNumberScheduled: desired}}
 	case ResourceStatefulSets:
 		return &appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(desired)},
-			Status: appsv1.StatefulSetStatus{ReadyReplicas: ready, UpdatedReplicas: desired}}
+			Status: appsv1.StatefulSetStatus{ReadyReplicas: ready, Replicas: desired, UpdatedReplicas: desired}}
 	case ResourceCNPGClusters:
 		u := &unstructured.Unstructured{Object: map[string]any{
 			"spec": map[string]any{"instances": int64(desired)}, "status": map[string]any{"readyInstances": int64(ready)}}}
@@ -146,6 +151,17 @@ func TestStatesOfAReadyPlatform(t *testing.T) {
 	}
 }
 
+// A Deployment that lost a pod, as to an eviction, has fewer pods than it wants; the ones it has are of its newest
+// spec, so it serves degraded rather than rolling out.
+func TestStatesOfADeploymentThatLostAPod(t *testing.T) {
+	d := readyWorkload(WorkloadsOf(NodeOperator)[0], 1, 2).(*appsv1.Deployment)
+	d.Status.Replicas, d.Status.UpdatedReplicas = 1, 1
+	got := statesOf(t, cluster(t, d, podOf(NodeOperator, "operator-old", time.Hour, "")).Build(), appliance(nil), notProbed)
+	if s := got[NodeOperator]; s.State != StateDegraded || s.Ready != 1 || s.Desired != 2 {
+		t.Errorf("operator = %+v, want degraded with 1 of 2 ready", s)
+	}
+}
+
 func TestStatesReadEveryResource(t *testing.T) {
 	cases := []struct {
 		id   string
@@ -153,8 +169,9 @@ func TestStatesReadEveryResource(t *testing.T) {
 		want string
 	}{
 		{NodeTraefik, readyWorkload(WorkloadsOf(NodeTraefik)[0], 0, 0), StateWaiting},
-		{NodePostgreSQL, readyWorkload(WorkloadsOf(NodePostgreSQL)[0], 1, 2), StateWaiting},
+		{NodePostgreSQL, readyWorkload(WorkloadsOf(NodePostgreSQL)[0], 1, 2), StateDegraded},
 		{NodeRabbitMQ, readyWorkload(WorkloadsOf(NodeRabbitMQ)[0], 0, 1), StateWaiting},
+		{NodeKeycloak, readyWorkload(WorkloadsOf(NodeKeycloak)[0], 2, 3), StateDegraded},
 		{NodeOperator, readyWorkload(WorkloadsOf(NodeOperator)[0], 0, 1), StateWaiting},
 	}
 	for _, tc := range cases {
@@ -162,6 +179,9 @@ func TestStatesReadEveryResource(t *testing.T) {
 			got := statesOf(t, cluster(t, tc.obj).Build(), appliance(nil), notProbed)
 			if got[tc.id].State != tc.want {
 				t.Errorf("%s = %+v, want %s", tc.id, got[tc.id], tc.want)
+			}
+			if tc.want == StateDegraded && (got[tc.id].Ready == 0 || got[tc.id].Ready >= got[tc.id].Desired) {
+				t.Errorf("%s counts %d of %d ready, want some of them", tc.id, got[tc.id].Ready, got[tc.id].Desired)
 			}
 		})
 	}

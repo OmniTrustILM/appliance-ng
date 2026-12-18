@@ -1,6 +1,6 @@
 import { Link } from 'react-router';
 import { Badge } from '../../components/Badge';
-import { StateMark } from './StateMark';
+import { Replicas, StateMark } from './StateMark';
 import type { DeploymentNode } from './useDeployment';
 
 const CELL = 'px-3 py-2.5 align-top';
@@ -56,7 +56,9 @@ export function DeploymentList({ nodes, nameOf }: Readonly<{ nodes: DeploymentNo
                 {node.external && <span className="ml-2"><Badge tone="muted">external</Badge></span>}
               </td>
               <td className={CELL}>{kindLabels[node.kind]}</td>
-              <td className={CELL}><StateMark state={node.state} /></td>
+              <td className={CELL}>
+                <span className="inline-flex items-center gap-2"><StateMark state={node.state} /><Replicas ready={node.ready} desired={node.desired} /></span>
+              </td>
               <td className={`${CELL} text-content-muted`}>{problemText(node, nameOf)}</td>
             </tr>
           ))}

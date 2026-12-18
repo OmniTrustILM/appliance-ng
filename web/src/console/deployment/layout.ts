@@ -18,10 +18,11 @@ export type MapNodeData = { node: DeploymentNode; problem: string; rows: MapRow[
 export type MapNode = Node<MapNodeData, 'ilm' | 'component'>;
 
 const columns: Record<DeploymentNode['kind'], number> = { connector: 0, edge: 1, ilm: 2, operator: 2, service: 3 };
-const stateOrder: Record<DeploymentNode['state'], number> = { failed: 0, waiting: 1, ready: 2 };
+const stateOrder: Record<DeploymentNode['state'], number> = { failed: 0, waiting: 1, degraded: 2, ready: 3 };
 /** The colour of an edge by the state of the node it leads to. */
 const edgeColour: Record<DeploymentNode['state'], string> = {
   ready: 'var(--color-brand)',
+  degraded: 'var(--color-warning)',
   waiting: 'var(--color-warning)',
   failed: 'var(--color-danger)',
 };

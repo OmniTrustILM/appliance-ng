@@ -709,14 +709,17 @@ func (e ComponentProbeResult) Valid() bool {
 
 // Defines values for ComponentState.
 const (
-	ComponentStateFailed  ComponentState = "failed"
-	ComponentStateReady   ComponentState = "ready"
-	ComponentStateWaiting ComponentState = "waiting"
+	ComponentStateDegraded ComponentState = "degraded"
+	ComponentStateFailed   ComponentState = "failed"
+	ComponentStateReady    ComponentState = "ready"
+	ComponentStateWaiting  ComponentState = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the ComponentState enum.
 func (e ComponentState) Valid() bool {
 	switch e {
+	case ComponentStateDegraded:
+		return true
 	case ComponentStateFailed:
 		return true
 	case ComponentStateReady:
@@ -2888,7 +2891,7 @@ type ComponentRefusal struct {
 	Time   time.Time `json:"time"`
 }
 
-// ComponentState defines model for ComponentState.
+// ComponentState `degraded` is a component that serves with some of its replicas ready and others missing, as while a node is down or in maintenance.
 type ComponentState string
 
 // ComponentStep defines model for ComponentStep.
@@ -3080,8 +3083,11 @@ type DeploymentEdge struct {
 // DeploymentNode defines model for DeploymentNode.
 type DeploymentNode struct {
 	// BlockedBy The id of the first failed node a waiting node depends on.
-	BlockedBy   *string `json:"blockedBy,omitempty"`
-	DisplayName string  `json:"displayName"`
+	BlockedBy *string `json:"blockedBy,omitempty"`
+
+	// Desired The replicas a node that runs in the cluster should have, set when it should have at least one.
+	Desired     *int32 `json:"desired,omitempty"`
+	DisplayName string `json:"displayName"`
 
 	// External A service the platform uses but does not run; it has no pods.
 	External bool `json:"external"`
@@ -3091,11 +3097,16 @@ type DeploymentNode struct {
 	Id    string               `json:"id"`
 	Kind  DeploymentNodeKind   `json:"kind"`
 
-	// Problem A fixed text, set only for a failed node.
+	// Problem A fixed text, set for a failed node and for a degraded one whose pods show a problem.
 	Problem *string `json:"problem,omitempty"`
 
+	// Ready The ready replicas of a node that runs in the cluster, set with desired.
+	Ready *int32 `json:"ready,omitempty"`
+
 	// Since The time of the last change of state, when known.
-	Since *time.Time     `json:"since,omitempty"`
+	Since *time.Time `json:"since,omitempty"`
+
+	// State `degraded` is a component that serves with some of its replicas ready and others missing, as while a node is down or in maintenance.
 	State ComponentState `json:"state"`
 }
 
@@ -4275,8 +4286,10 @@ type StatusConnector struct {
 	Name string `json:"name"`
 
 	// Problem A fixed text, set only for a failed connector.
-	Problem *string        `json:"problem,omitempty"`
-	State   ComponentState `json:"state"`
+	Problem *string `json:"problem,omitempty"`
+
+	// State `degraded` is a component that serves with some of its replicas ready and others missing, as while a node is down or in maintenance.
+	State ComponentState `json:"state"`
 }
 
 // SupportBundleRequest defines model for SupportBundleRequest.

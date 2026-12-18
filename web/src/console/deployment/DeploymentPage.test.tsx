@@ -120,6 +120,17 @@ describe('DeploymentPage map', () => {
     expect(await screen.findByRole('dialog', { name: 'Keystore' })).toBeInTheDocument();
   });
 
+  it('shows the ready replicas of a degraded component and an ILM program on the map', async () => {
+    const counted = { ready: 2, desired: 3, state: 'degraded' as const };
+    const nodes = deployment.nodes.map((n) => (n.id === 'traefik' || n.id === 'ilm-core' ? { ...n, ...counted, blockedBy: undefined } : n));
+    stubApi({ [`GET ${API}`]: [200, { ...deployment, nodes }] });
+    renderAt('/deployment');
+    const traefik = await screen.findByRole('link', { name: /^Traefik/ });
+    expect(within(traefik).getByText('Degraded')).toBeInTheDocument();
+    expect(within(traefik).getByText('2/3 ready')).toBeInTheDocument();
+    expect(within(screen.getByRole('link', { name: /^core/ })).getByText('2/3 ready')).toBeInTheDocument();
+  });
+
   it('opens an ILM program from its row in the ILM box, whose header opens nothing', async () => {
     stubApi({ [`GET ${API}`]: [200, deployment] });
     renderAt('/deployment');

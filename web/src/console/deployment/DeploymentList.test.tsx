@@ -35,4 +35,12 @@ describe('DeploymentList', () => {
     expect(screen.getByRole('link', { name: 'core' })).toHaveAttribute('href', '/deployment/ilm-core');
     expect(screen.queryByRole('link', { name: 'ILM' })).not.toBeInTheDocument();
   });
+
+  it('shows a degraded component with its ready replicas', () => {
+    const rabbitmq = { id: 'rabbitmq', displayName: 'RabbitMQ', kind: 'service', state: 'degraded', ready: 2, desired: 3, external: false } as const;
+    render(<MemoryRouter><DeploymentList nodes={[rabbitmq]} nameOf={nameOf} /></MemoryRouter>);
+    const row = screen.getAllByRole('row')[1];
+    expect(within(row).getByText('Degraded')).toBeInTheDocument();
+    expect(within(row).getByText('2/3 ready')).toBeInTheDocument();
+  });
 });

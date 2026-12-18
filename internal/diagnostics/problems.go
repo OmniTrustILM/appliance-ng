@@ -9,9 +9,12 @@ import (
 
 // States of a component.
 const (
-	StateReady   = "ready"
-	StateWaiting = "waiting"
-	StateFailed  = "failed"
+	StateReady = "ready"
+	// StateDegraded is a component that serves with some of its replicas ready and others missing, as while a node
+	// is down or in maintenance.
+	StateDegraded = "degraded"
+	StateWaiting  = "waiting"
+	StateFailed   = "failed"
 )
 
 // ProblemNotReady is the problem of a component that is not ready for longer than expected and shows no other cause.

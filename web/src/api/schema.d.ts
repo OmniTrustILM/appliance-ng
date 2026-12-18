@@ -3799,8 +3799,11 @@ export interface components {
             /** @description Must be true; what the appliance holds now is replaced by the backup. */
             confirm: boolean;
         };
-        /** @enum {string} */
-        ComponentState: "ready" | "waiting" | "failed";
+        /**
+         * @description `degraded` is a component that serves with some of its replicas ready and others missing, as while a node is down or in maintenance.
+         * @enum {string}
+         */
+        ComponentState: "ready" | "degraded" | "waiting" | "failed";
         Deployment: {
             nodes: components["schemas"]["DeploymentNode"][];
             edges: components["schemas"]["DeploymentEdge"][];
@@ -3811,7 +3814,7 @@ export interface components {
             /** @enum {string} */
             kind: "edge" | "ilm" | "service" | "operator" | "connector";
             state: components["schemas"]["ComponentState"];
-            /** @description A fixed text, set only for a failed node. */
+            /** @description A fixed text, set for a failed node and for a degraded one whose pods show a problem. */
             problem?: string;
             /** @description The id of the first failed node a waiting node depends on. */
             blockedBy?: string;
@@ -3822,6 +3825,16 @@ export interface components {
             since?: string;
             /** @description A service the platform uses but does not run; it has no pods. */
             external: boolean;
+            /**
+             * Format: int32
+             * @description The ready replicas of a node that runs in the cluster, set with desired.
+             */
+            ready?: number;
+            /**
+             * Format: int32
+             * @description The replicas a node that runs in the cluster should have, set when it should have at least one.
+             */
+            desired?: number;
             /**
              * @description Set on the rows of the `ilm` node, whose state is the worst of its rows.
              * @enum {string}

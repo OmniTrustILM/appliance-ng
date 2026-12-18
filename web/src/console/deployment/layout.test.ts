@@ -23,6 +23,7 @@ const nodes: DeploymentNode[] = [
   node('zeta', 'connector'),
   node('alpha', 'connector'),
   node('waiter', 'connector', 'waiting'),
+  node('mid', 'connector', 'degraded'),
   node('broken', 'connector', 'failed'),
 ];
 
@@ -62,10 +63,10 @@ describe('layout', () => {
     expect(at('ilm-operator').position.y).toBeGreaterThan(ilm.position.y + ilm.height!);
   });
 
-  it('stacks the connectors failed, waiting, ready, then by name', () => {
+  it('stacks the connectors failed, waiting, degraded, ready, then by name', () => {
     const connectors = placed.nodes.filter((n) => n.data.node.kind === 'connector').sort((a, b) => a.position.y - b.position.y);
-    expect(connectors.map((n) => n.id)).toEqual(['broken', 'waiter', 'alpha', 'zeta']);
-    expect(connectors.map((n) => n.position.y)).toEqual([0, ROW, 2 * ROW, 3 * ROW]);
+    expect(connectors.map((n) => n.id)).toEqual(['broken', 'waiter', 'mid', 'alpha', 'zeta']);
+    expect(connectors.map((n) => n.position.y)).toEqual([0, ROW, 2 * ROW, 3 * ROW, 4 * ROW]);
   });
 
   it('gives every node a fixed size, so that it is placed before it is measured', () => {
@@ -89,6 +90,12 @@ describe('layout', () => {
     expect(edge('ilm', 'rabbitmq').style?.stroke).toBe('var(--color-brand)');
     expect(edge('ilm', 'rabbitmq').animated).toBe(true);
     expect(placed.edges).toHaveLength(5);
+  });
+
+  it('moves an edge into a degraded node in the warning colour', () => {
+    const [edge] = layout([node('alpha', 'connector'), node('rabbitmq', 'service', 'degraded')], [{ from: 'alpha', to: 'rabbitmq' }]).edges;
+    expect(edge.style?.stroke).toBe('var(--color-warning)');
+    expect(edge.animated).toBe(true);
   });
 
   it('runs an edge within a column from the top of the lower node to the bottom of the upper one', () => {

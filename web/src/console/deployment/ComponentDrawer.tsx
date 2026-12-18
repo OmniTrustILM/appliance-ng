@@ -9,7 +9,7 @@ import { useLoaded } from '../shared/useLoaded';
 import { ComponentLog } from './ComponentLog';
 import { Events, Ilm, Pods, ProbeResult, Section, Steps } from './ComponentSections';
 import { problemText } from './DeploymentList';
-import { StateMark } from './StateMark';
+import { Replicas, StateMark } from './StateMark';
 import type { DeploymentNode } from './useDeployment';
 import { when } from './when';
 
@@ -166,6 +166,7 @@ export function ComponentDrawer({ id, node: mapNode, nameOf, onClose }: DrawerPr
           {node && (
             <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-content-muted">
               <StateMark state={node.state} />
+              <Replicas ready={node.ready} desired={node.desired} />
               {node.external && 'external'}
               {node.since && <span>since {when(node.since)}</span>}
             </p>

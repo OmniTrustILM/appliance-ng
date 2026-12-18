@@ -2,6 +2,7 @@ import type { NodeProps } from '@xyflow/react';
 import { Link } from 'react-router';
 import { cx } from '../../components/cx';
 import { Handles, MapStateMark, NODE_LINK, stateBorder } from './ComponentNode';
+import { Replicas } from './StateMark';
 import { ILM_HEADER, ILM_ROW, type MapNode } from './layout';
 
 /**
@@ -28,7 +29,10 @@ export function ILMNode({ data: { node, rows } }: NodeProps<MapNode>) {
               <span className="truncate">{row.displayName}</span>
               <MapStateMark state={row.state} />
             </span>
-            {problem && <span className="truncate text-xs text-content-muted" title={problem}>{problem}</span>}
+            <span className="flex min-w-0 gap-2">
+              <Replicas ready={row.ready} desired={row.desired} />
+              {problem && <span className="truncate text-xs text-content-muted" title={problem}>{problem}</span>}
+            </span>
           </Link>
         ))}
       </div>
