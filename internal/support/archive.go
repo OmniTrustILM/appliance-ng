@@ -252,23 +252,29 @@ var jsonCollectionContent = regexp.MustCompile(`^[ \t]*(?:["\]},]|[\[{][ \t]*\r?
 // goesOnWithACutValue reports whether the line that data starts with may go on with a value whose key was cut away: an
 // indented, blank or comment line, a sequence item, or JSON collection content.
 func goesOnWithACutValue(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
 	line, rest, _ := bytes.Cut(data, []byte("\n"))
-	next, _, _ := bytes.Cut(bytes.TrimLeft(rest, " \t\r\n"), []byte("\n"))
-	return len(data) > 0 && strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- ")) ||
-		jsonCollectionContent.Match(line) || nestedCollectionItem(line, next)
+	return strings.IndexByte(" \t\r\n#", data[0]) >= 0 || bytes.HasPrefix(data, []byte("- ")) ||
+		jsonCollectionContent.Match(line) || nestedCollectionItem(line, rest)
 }
 
 // nestedCollectionItem reports whether a line that starts with an object or array is an item of a collection around
 // it: one that is not a JSON value on its own, as an item with a comma, an item left open to go on on the next line or
-// one that closes the collection around it is not, or that is followed by the line that closes the collection. A
-// complete JSON log record is a JSON value on its own, and a [INFO] log line starts with a word.
-func nestedCollectionItem(line, next []byte) bool {
+// one that closes the collection around it is not, or whose collection goes on in the lines after it, past blank ones,
+// with a comma or its closing bracket or brace. A complete JSON log record is a JSON value on its own, and a [INFO]
+// log line starts with a word.
+func nestedCollectionItem(line, rest []byte) bool {
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 || line[0] != '{' && !jsonArrayStart(line) {
 		return false
 	}
-	next = bytes.TrimSpace(next)
-	return !json.Valid(line) || len(next) > 0 && (next[0] == ']' || next[0] == '}')
+	if !json.Valid(line) {
+		return true
+	}
+	next := bytes.TrimLeft(rest, " \t\r\n")
+	return len(next) > 0 && strings.IndexByte(",]}", next[0]) >= 0
 }
 
 // jsonScalarItem matches the start of a JSON array's first item that is a number, true, false or null: a complete

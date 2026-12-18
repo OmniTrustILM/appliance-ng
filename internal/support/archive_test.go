@@ -391,9 +391,24 @@ func TestDropPartialFirstLineDropsOrphanedJSONCollectionContent(t *testing.T) {
 	if got, want := string(DropPartialFirstLine([]byte(in))), "{\"msg\": \"kept\"}\n"; got != want {
 		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
 	}
+	in = "ST-ONE\n{\"value\":\"FIRSTSECRET\"}\n,\n{\"value\":\"OTHER\"}\n]\n{\"msg\": \"kept\"}\n"
+	if got, want := string(DropPartialFirstLine([]byte(in))), "{\"msg\": \"kept\"}\n"; got != want {
+		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+	}
 	in = "ST-ONE\n\"ARRAYSECRET\"\n2026-12-17 12:00:00 INFO started\n"
 	if got, want := string(DropPartialFirstLine([]byte(in))), "2026-12-17 12:00:00 INFO started\n"; got != want {
 		t.Errorf("DropPartialFirstLine(%q) = %q, want %q", in, got, want)
+	}
+}
+
+func TestDropPartialFirstLineIsLinearInBlankLines(t *testing.T) {
+	in := append([]byte("ST-ONE\n"), bytes.Repeat([]byte("\n"), 1<<20)...)
+	start := time.Now()
+	if got := DropPartialFirstLine(in); len(got) != 0 {
+		t.Errorf("DropPartialFirstLine of blank lines kept %d bytes", len(got))
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("DropPartialFirstLine of 1 MiB of blank lines took %v", elapsed)
 	}
 }
 
