@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrange } from './DeploymentMap';
+import { arrange, recordMoves } from './DeploymentMap';
 import { type MapNode, NODE_HEIGHT, NODE_WIDTH, ROW } from './layout';
 
 const at = (id: string, x: number, y: number) =>
@@ -23,5 +23,23 @@ describe('arrange', () => {
   it('leaves a node without a saved position where nothing covers it', () => {
     const [, free] = arrange([at('alpha', 0, 0), at('zeta', 0, ROW)], { alpha: { x: 600, y: 0 } });
     expect(free.position).toEqual({ x: 0, y: ROW });
+  });
+});
+
+describe('recordMoves', () => {
+  const nodes = [at('alpha', 0, 0), at('beta', 0, ROW)];
+
+  it('keeps every node where it is and the dragged one where it was dropped', () => {
+    expect(recordMoves({}, nodes, [{ id: 'beta', position: { x: 400, y: 10 } }])).toEqual({
+      alpha: { x: 0, y: 0 },
+      beta: { x: 400, y: 10 },
+    });
+  });
+
+  it('keeps the positions saved before and ignores a change without a position', () => {
+    expect(recordMoves({ alpha: { x: 50, y: 50 } }, nodes, [{ id: 'beta' }])).toEqual({
+      alpha: { x: 50, y: 50 },
+      beta: { x: 0, y: ROW },
+    });
   });
 });

@@ -12,7 +12,7 @@ const nodeTypes = { ilm: ILMNode, component: ComponentNode };
 /** Where the browser keeps the positions of the nodes the user moved. */
 export const POSITIONS_KEY = 'deployment-map-positions';
 
-type Positions = Record<string, XYPosition>;
+export type Positions = Record<string, XYPosition>;
 
 function savedPositions(): Positions {
   try {
@@ -52,6 +52,16 @@ export function arrange(nodes: MapNode[], saved: Positions): MapNode[] {
   });
 }
 
+/**
+ * The positions to keep once nodes were dragged: every node's, so that a refresh that reorders the layout moves none,
+ * with the dragged ones at their new places.
+ */
+export function recordMoves(current: Positions, nodes: MapNode[], dragged: { id: string; position?: XYPosition }[]): Positions {
+  const next = { ...Object.fromEntries(nodes.map((n) => [n.id, n.position])), ...current };
+  for (const c of dragged) if (c.position) next[c.id] = c.position;
+  return next;
+}
+
 /** Puts every node back where the layout places it and fits the view to them. */
 function ResetLayout({ onReset }: Readonly<{ onReset: () => void }>) {
   const { fitView } = useReactFlow();
@@ -81,11 +91,7 @@ export function DeploymentMap({ deployment }: Readonly<{ deployment: Deployment 
   const onNodesChange: OnNodesChange<MapNode> = useCallback((changes) => {
     const dragged = changes.getByType('position').filter((c) => c.position);
     if (dragged.length === 0) return;
-    setMoved((current) => {
-      const next = { ...Object.fromEntries(nodes.map((n) => [n.id, n.position])), ...current };
-      for (const c of dragged) if (c.position) next[c.id] = c.position;
-      return next;
-    });
+    setMoved((current) => recordMoves(current, nodes, dragged));
   }, [nodes]);
   const reset = useCallback(() => setMoved({}), []);
 

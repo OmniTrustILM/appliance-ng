@@ -136,7 +136,11 @@ describe('DeploymentPage map', () => {
     localStorage.setItem(POSITIONS_KEY, JSON.stringify({ keystore: { x: 500, y: 400 } }));
     stubApi({ [`GET ${API}`]: [200, deployment] });
     renderAt('/deployment');
+    const node = () => screen.getByRole('link', { name: /^Keystore/ }).closest('.react-flow__node') as HTMLElement;
+    await screen.findByRole('link', { name: /^Keystore/ });
+    expect(node().style.transform).toBe('translate(500px, 400px)');
     await userEvent.click(await screen.findByRole('button', { name: 'Reset layout' }));
+    expect(node().style.transform).not.toBe('translate(500px, 400px)');
     expect(localStorage.getItem(POSITIONS_KEY)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reset layout' })).not.toBeInTheDocument();
   });
