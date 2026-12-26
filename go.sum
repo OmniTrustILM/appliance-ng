@@ -1,5 +1,7 @@
 c2sp.org/CCTV/age v0.0.0-20260829155415-4448f2097b2d h1:Blprhc2SbChNZtWcU+BLTM4YdoqYAS9V7cJgOwJKyAs=
 c2sp.org/CCTV/age v0.0.0-20260829155415-4448f2097b2d/go.mod h1:SrHC2C7r5GkDk8R+NFVzYy/sdj0Ypg9htaPXQq5Cqeo=
+cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
+cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
 cel.dev/expr v0.27.0 h1:wYJSFWPfKIyTPn3HWzUz6yxRH9TQpIQfUuC3SOYWuYM=
 cel.dev/expr v0.27.0/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
 dario.cat/mergo v1.0.2 h1:85+piFYR1tMbRrLcDwR18y4UKJ3aH1Tbzi24VRW1TK8=
@@ -192,6 +194,8 @@ github.com/johannesboyne/gofakes3 v1.4.0 h1:o5Q0km6m/Eg91qPPt3QuFVNm6xJIzzq7YWzF
 github.com/johannesboyne/gofakes3 v1.4.0/go.mod h1:UHhRZRod9rENGFrUWTYnQHZqlNgSmjOq8DaD/ATQYRM=
 github.com/jsimonetti/rtnetlink/v2 v2.3.0 h1:RcO6g+rsiPuHB5oGXi4V1Gnq1FW3wY/OeJFxq/mDoEA=
 github.com/jsimonetti/rtnetlink/v2 v2.3.0/go.mod h1:vhjO1m9rZR3EhuoaiTJy+pTfcFn2911lLXs2++/syos=
+github.com/jsimonetti/rtnetlink/v2 v2.3.1-0.20261201114230-2a87fb8014a4 h1:bOElLQ/XjZGP+By6yJO+q3nDIku/u4bQ3VA4jaD2LoA=
+github.com/jsimonetti/rtnetlink/v2 v2.3.1-0.20261201114230-2a87fb8014a4/go.mod h1:3aqLpPnePE99AHTbvqKUaoxBIhs2M6ZXm2etzuGO5d4=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
 github.com/juju/gnuflag v0.0.0-20171113085948-2ce1bb71843d/go.mod h1:2PavIy+JPciBPrBUjwbNvtwB6RQlve+hkpll6QSNmOE=
@@ -314,6 +318,8 @@ github.com/siderolabs/protoenc v0.2.4 h1:D3Fpn2nQSQOhl8ZlAxijZAf7K6F8CM1uZq0afIG
 github.com/siderolabs/protoenc v0.2.4/go.mod h1:i5XLHjfv5vyi7LhQrSEo19HCA+lYtDd7CWxsoWp9XE8=
 github.com/siderolabs/talos/pkg/machinery v1.14.8 h1:bdLHS4KrEAypPmj94w0u6jBx9aY4S9s8/nKQpzuULz4=
 github.com/siderolabs/talos/pkg/machinery v1.14.8/go.mod h1:Xpqf4j02CiOuRUhUIfSAmjZncZ4qw/7JziUC6ZoiIxs=
+github.com/siderolabs/talos/pkg/machinery v1.15.0 h1:G0wWIbjCZpC/LSpD2vuX+swNo9IVqcNFf0+SiifP0Fc=
+github.com/siderolabs/talos/pkg/machinery v1.15.0/go.mod h1:+apprdqeNugO3lqmi0mJvcxZ3ARCMe2un77VdVWrvmg=
 github.com/sirupsen/logrus v1.10.2 h1:G2SED73/qrAu6YwbdxOD6peLkCBI3z7L+ykJFTXJBBo=
 github.com/sirupsen/logrus v1.10.2/go.mod h1:SLEg8TqYulVKKfIGHldVp2K2aYz2DKSVBq4g/H5bR7Q=
 github.com/spf13/afero v1.16.1 h1:3J6xR0LbGJ/XS0gcwrRzUK5vLGQFbt6PmO/VeWtx3jQ=
