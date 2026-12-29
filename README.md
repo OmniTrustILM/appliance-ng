@@ -710,9 +710,10 @@ Hosts: macOS on Apple silicon for arm64 (QEMU from Homebrew, HVF), Linux with KV
 ## CI
 
 `.github/workflows/ci.yaml` runs on every pull request and every push to `main`, with a read-only token: the Go
-tests with coverage and the SonarCloud scan, the check that generated files are committed, golangci-lint, the
-console's lint, tests, build and licence checks, the type check and licence check of the browser test in `test/e2e`,
-and a server-side dry run of the add-on manifests on a kind cluster.
+tests with coverage, the check that generated files are committed, golangci-lint, the console's lint, tests, build and
+licence checks, the type check and licence check of the browser test in `test/e2e`, and a server-side dry run of the
+add-on manifests on a kind cluster. When the run succeeds, `.github/workflows/sonar.yaml` analyses the commit with the
+coverage reports of the run.
 
 `.github/workflows/build.yaml` builds the images on every pull request and every push to `main`, for amd64
 (`ubuntu-latest`) and arm64 (`ubuntu-24.04-arm`), and boot-tests the amd64 ISO with KVM and `E2E=1`; for that it

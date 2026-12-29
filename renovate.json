@@ -52,6 +52,12 @@
   ],
   "packageRules": [
     {
+      "description": "Shared workflows and actions of the organization follow their main branch.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["OmniTrustILM/.github"],
+      "pinDigests": false
+    },
+    {
       "description": "Update the console dependencies together",
       "matchManagers": ["npm"],
       "matchFileNames": ["web/package.json"],
